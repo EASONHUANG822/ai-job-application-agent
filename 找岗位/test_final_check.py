@@ -1,0 +1,179 @@
+"""总核对说清楚是哪道题有问题，下次只重新作答那几道。"""
+import board  # noqa: F401  先把 EasonPilot 放进路径
+import final_check
+from jobagent.apply import answers, runner
+
+
+class LLM:
+    def __init__(self, reply):
+        self.reply = reply
+
+    def json_chat(self, system, user, max_tokens):
+        return self.reply
+
+
+def test_stop_names_its_questions(monkeypatch):
+    monkeypatch.setattr(final_check.config, "profile", lambda: {})
+    monkeypatch.setattr(final_check.config, "settings", lambda: {})
+    monkeypatch.setattr(final_check, "knowledge", lambda p: "")
+    monkeypatch.setattr(answers, "job_profile", lambda p, row: p)
+    monkeypatch.setattr(answers, "facts_text", lambda p: "")
+    monkeypatch.setattr(final_check.audit, "_resume_summary", lambda row: "")
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: final_check.Path("r.pdf"))
+    job = {"company": "Acme", "title": "Intern", "location": "", "url": "", "jd": ""}
+    sheet = {"files": [{"label": "Resume", "what": "resume", "file": "r.pdf"}], "fields": [], "page_title": "", "text": ""}
+    reply = {"stop": [{"why": "问答里写错了公司名", "fields": ["Why us?"]}, {"why": "岗位只收公民", "fields": []}, "没按格式说的"], "notes": ["提醒"]}
+    stop, notes = final_check.check(job, {}, sheet, LLM(reply))
+    assert stop == ["问答里写错了公司名", "岗位只收公民", "没按格式说的"] and notes == ["提醒"]
+    assert [s.fields for s in stop] == [["Why us?"], [], None]
+    assert final_check.summary(stop, notes) == "有问题：问答里写错了公司名；岗位只收公民；没按格式说的。提醒：提醒"
+
+
+def test_the_checker_reads_every_confirmed_resume(monkeypatch, tmp_path):
+    """“带领四人小组”写在上传的简历里，总核对只看得到整理过的数据，当成编的拦下了。"""
+    texts = {"da.pdf": "Led a team of four", "ds.pdf": "Seven classifiers", "no.pdf": "Not confirmed yet"}
+    monkeypatch.setattr(final_check.config, "ROOT", tmp_path)
+    monkeypatch.setattr(final_check, "PdfReader", lambda p: type("R", (), {"pages": [type("P", (), {"extract_text": lambda self: texts[p.name]})()]})())
+    for name in texts:
+        (tmp_path / name).write_text("x")
+    got = final_check.resume_texts({"resumes": {"BA": {"pdf": "da.pdf", "reviewed": True}, "DS": {"pdf": "ds.pdf"}, "X": {"pdf": "no.pdf", "reviewed": False}, "Y": {"pdf": "gone.pdf"}}})
+    assert "Led a team of four" in got and "Seven classifiers" in got and "Not confirmed" not in got
+    assert final_check.resume_texts({}) == "(none)"
+
+
+JD = "Hex is hiring a data intern for Summer 2027. " + "You will build dashboards and talk to customers about them. " * 6 + "You plan to graduate in December 2027 or in 2028."
+ONLY = "We are only considering Juniors/Rising Seniors for our current internship openings."
+
+
+class Gate:
+    """假的大模型：记下问了几次、问了什么，照给定的答。"""
+    def __init__(self, *problems, who=""):
+        self.asked, self.reply = [], {"complete": True, "problems": [dict(zip(("kind", "verdict", "quote", "why"), p)) for p in problems], "who_may_apply": who}
+
+    def json_chat(self, system, user, **kw):
+        self.asked.append(user)
+        return self.reply
+
+
+def _page(monkeypatch, llm, posting="", fields=(), jd=JD):
+    monkeypatch.setattr(final_check.config, "profile", lambda: {
+        "education": [{"degree": "Master of Science", "level": "master", "end": "2027-12", "expected": True}],
+        "work_authorization": {"us_citizen_or_permanent_resident": False, "visa_status": "F-1"}})
+    job = {"company": "Hex", "title": "Data Intern", "location": "", "jd": jd}
+    return final_check.check_page(job, {"posting": posting, "fields": list(fields)}, llm)
+
+
+def test_a_condition_printed_only_on_the_form_stops_the_application(monkeypatch):
+    llm = Gate(("degree", "fail", ONLY, "只收大三和即将升大四的本科生"))
+    stop, notes = _page(monkeypatch, llm, JD, [{"label": "Graduation Year", "note": ONLY}])
+    assert len(stop) == 1 and ONLY in stop[0] and "只收大三" in stop[0] and notes == []
+    assert ONLY in llm.asked[0]
+    # 招聘系统没给出正文时，用总表的 JD 加上申请表里的话
+    assert _page(monkeypatch, Gate(("degree", "fail", ONLY, "x")), "", [{"label": "Graduation Year", "note": ONLY}])[0]
+
+
+def test_nothing_new_on_the_page_is_not_asked_again(monkeypatch):
+    llm = Gate(("degree", "fail", "You plan to graduate in December 2027 or in 2028.", "x"))
+    asks = [{"label": "Are you currently pursuing a Bachelor's degree at an accredited university?*", "note": "Please choose the degree you are pursuing."},
+            {"label": "Will you, now or in the future, require sponsorship for employment visa status (e.g. H-1B visa status)?", "note": ""},
+            {"label": "Highest degree", "note": "Only select No degree if you are not enrolled and have not previously earned a degree."},
+            {"label": "I am a U.S. citizen", "note": ""}]
+    eeo = JD + "\nWe hire without regard to race, citizenship or age.\nSenior Software Engineer, Payments Platform\nReply STOP to opt out of future messaging."
+    assert _page(monkeypatch, llm, eeo, asks) == ([], []) and llm.asked == []
+
+
+def test_what_the_gate_already_judged_is_not_overturned(monkeypatch):
+    """总表 JD 里就有的那句关卡判过了，本人也可能已经点头；这里再判一次不同，不能翻案。"""
+    old = "You plan to graduate in December 2027 or in 2028."
+    page = JD + "\nThe internship lasts 12 weeks in our San Francisco office."
+    assert _page(monkeypatch, Gate(("graduation", "fail", old, "x")), page) == ([], [])
+
+
+def test_only_a_plain_hard_condition_stops(monkeypatch):
+    for line, problem in ((f"Rising seniors are preferred for this internship role.", ("degree", "fail", "Rising seniors are", "x")),
+                          ("Ideally you are enrolled in a Bachelor's program right now.", ("degree", "fail", "enrolled in a Bachelor's program", "x")),
+                          ("Candidates must be enrolled in a relevant university program.", ("degree", "unclear", "must be enrolled in a relevant university program", "x")),
+                          ("You are pursuing a degree in mechanical engineering.", ("major", "fail", "a degree in mechanical engineering", "x"))):
+        stop, notes = _page(monkeypatch, Gate(problem), f"{JD}\n{line}")
+        assert stop == [] and len(notes) == 1, line
+    # 模型编出来的原句，页面上没有，不能停
+    assert _page(monkeypatch, Gate(("status", "fail", "U.S. citizens only please", "x")), JD + "\nThe internship lasts 12 weeks in our office.")[0] == []
+    # 要求写成短句、没有主语的，也是条件，不是在问
+    assert _page(monkeypatch, Gate(("degree", "fail", "Are currently enrolled in a Bachelor's program", "x")), JD + "\n- Are currently enrolled in a Bachelor's program")[0]
+    # 页面上今天多出来的一句，明确不符合
+    line = "Applicants must be U.S. citizens to be considered for this role."
+    assert _page(monkeypatch, Gate(("status", "fail", line, "只收公民")), f"{JD}\n{line}")[0] == [f"硬性条件不符合：只收公民（页面原句：“{line}”）"]
+
+
+def test_a_stop_on_the_page_ends_the_check_there(monkeypatch):
+    monkeypatch.setattr(final_check, "check_page", lambda job, sheet, llm=None: (["硬性条件不符合：x"], ["y"]))
+    monkeypatch.setattr(final_check.config, "profile", lambda: {})
+    monkeypatch.setattr(answers, "job_profile", lambda p, row: p)
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: final_check.Path("r.pdf"))
+    sheet = {"files": [{"label": "Resume", "what": "resume", "file": "r.pdf"}], "fields": []}
+    assert final_check.check({}, {}, sheet, None) == (["硬性条件不符合：x"], ["y"])
+
+
+def test_a_question_that_explains_itself_is_not_a_condition():
+    """某公司：题里自己把 CPT 算作担保，照规矩答 Yes 照投，不是条件。"""
+    ask = ("At any time in the future, will you require employer sponsorship to legally work in the United States "
+           "(e.g. CPT/OPT would require visa; F-1 OPT EAD holders may require sponsorship)?")
+    assert final_check.form_conditions([{"label": ask, "note": ""}]) == ""
+    note = "This program is only open to rising seniors."
+    assert final_check.form_conditions([{"label": ask, "note": note}]) == note
+
+
+LETTER = {"label": "Cover Letter", "what": "cover_letter", "file": "Alex_Rivera_Cover_Letter.pdf", "text": "Dear Hiring Team, I screened 14,005 records."}
+
+
+def test_the_checker_reads_the_letter_that_is_sent_along(monkeypatch):
+    monkeypatch.setattr(final_check.config, "profile", lambda: {})
+    monkeypatch.setattr(final_check.config, "settings", lambda: {})
+    monkeypatch.setattr(final_check, "knowledge", lambda p: "")
+    monkeypatch.setattr(answers, "job_profile", lambda p, row: p)
+    monkeypatch.setattr(answers, "facts_text", lambda p: "")
+    monkeypatch.setattr(final_check.audit, "_resume_summary", lambda row: "")
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: final_check.Path("r.pdf"))
+    job = {"company": "Acme", "title": "Intern", "location": "", "url": "", "jd": ""}
+    resume = {"label": "Resume", "what": "resume", "file": "r.pdf"}
+    asked = []
+
+    class Reads(LLM):
+        def json_chat(self, system, user, max_tokens):
+            asked.append(user)
+            return self.reply
+    says = Reads({"stop": [{"why": "求职信里的公司名写错了", "fields": ["Cover Letter"]}], "notes": []})
+    stop, _ = final_check.check(job, {}, {"files": [resume, LETTER], "fields": []}, says)
+    assert stop[0].fields == ["Cover Letter"] and "<cover_letter>\nDear Hiring Team, I screened 14,005 records.\n</cover_letter>" in asked[0]
+    final_check.check(job, {}, {"files": [resume], "fields": []}, says)
+    assert "cover_letter" not in asked[1] and "Cover letter" not in asked[1]  # 没有求职信，和以前一字不差
+
+
+def test_a_letter_that_cannot_be_read_stops_and_never_stands_in_for_the_resume():
+    resume = {"label": "Resume", "what": "resume", "file": "r.pdf"}
+    assert final_check.check_files([resume, LETTER], "r.pdf") == [] == final_check.check_files([resume], "r.pdf")
+    assert "读不到它的正文" in final_check.check_files([resume, {**LETTER, "text": ""}], "r.pdf")[0]
+    assert final_check.check_files([LETTER], "r.pdf") == ["没有看到上传了简历"]
+
+
+def test_a_waiver_answered_not_applicable_was_not_signed():
+    """“California Applicants only … I waive my right …”答的是“不适用”，总核对却停下要他同意。"""
+    waives = "By checking the following box, I waive my right to receive copies of public records obtained by the Company."
+    ask = {"label": "California Applicants only: I understand. " + waives, "kind": "combobox", "value": "Not applicable"}
+    def stops(*fields, text=ask["label"] + "* Not applicable", binds=waives + "*", more=()):
+        return final_check.check_agreements({"company": "Nowhere Inc"}, {"binds": [binds], "fields": list(fields), "text": "", "printed": [text, *more]})
+    assert not stops(ask) and not stops(ask, more=["Review " + ask["label"] + "* Not applicable"]), "the Review page prints it again, with the answer"
+    assert stops(ask, more=[waives + " First & Last Name"]), "a signature on another page"
+    assert stops({**ask, "value": "Yes"}) and stops({"label": "Pronouns", "kind": "combobox", "value": "N/A"})
+    assert stops(ask, {**ask, "value": "I agree"}), "asked twice, agreed to once"
+    assert stops({**ask, "kind": "text", "label": waives + " Middle Name (N/A if none)", "value": "N/A"})
+    assert stops(ask, text=f"{ask['label']} … {waives} First & Last Name"), "printed once more above a signature"
+    assert stops(ask, text=None) and stops(ask, text=""), "a page that couldn't be read"
+    either = "By checking the following box or submitting this application, I waive my right to a trial by jury."
+    assert stops({**ask, "label": either}, text=either + " Not applicable", binds=either)
+    for way in ("or clicking Next", "or typing my name below", "or accepting employment", "below and signing", ", or clicking Next", ", typing my name below, or accepting employment"):
+        either = f"By checking the following box {way}, I waive my right to a trial by jury."
+        assert stops({**ask, "label": either}, text=either + " Not applicable", binds=either), way
+    trial = "By submitting this application, I waive my right to a trial by jury."
+    q = {"label": trial + " Do you live in California?", "kind": "combobox", "value": "Not applicable"}
+    assert stops(q, text=q["label"], binds=trial), "binds whatever is picked"

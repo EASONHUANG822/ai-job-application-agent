@@ -1,0 +1,1 @@
+{ "name": "job-panel", "version": "0.1.0", "description": "岗位面板：在对话旁边看岗位总表和投递进度", "types": "./types/index.d.ts" }

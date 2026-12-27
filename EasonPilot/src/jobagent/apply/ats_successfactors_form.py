@@ -1,0 +1,230 @@
+"""SAP SuccessFactors' application form, once signed in (ats_successfactors.py).
+
+One page of folded sections. Every question is on the page from the start, but
+nothing in a folded section can be seen or filled, and an unfilled one would pass for "no such question": so all of them are
+opened first and must be open at the end. The resume goes next: the site reads it, draws the whole form anew and adds a row
+for each job and school it found. Those rows are then brought to the number the resume has, and filled like everywhere else.
+
+The button at the end is called "Apply", as on the posting; it sends the application. Only the runner presses it.
+"""
+from __future__ import annotations
+
+import logging
+import re
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page
+
+from . import answers, forms
+from . import ats_successfactors_wizard as wizard
+from .adapters import Adapter, Failed, entry_problems, resume_targets, settle
+from .forms import Snapshot
+
+log = logging.getLogger("jobagent")
+
+FOLDED = '.rcmFormSectionTopBar[aria-expanded="false"]:visible'
+
+# the title of the page after it was sent is "Career Opportunities: Successfully Applied to <job>" (the site's own messages)
+# A page comes as one line, menus included ("... Connect With Us Your application has been sent. Thank you!", an employer), so where a
+# sentence begins shows only in its capital: "A code for your application was sent to a***@mail.com" says nothing was sent off yet.
+_SENT = re.compile(r"(?i:\bsuccessfully applied (?:to|for)\b)|"
+                   r"\b(?:Your|The) application (?:has been|was) (?:successfully )?(?:(?:re)?submitted\b|sent\b(?!\s+(?:to you|back|an?)\b))|"
+                   r"(?<!for )\bYour Application has been sent\.?\s*Thank you\b|"  # An employer; "A code for Your Application was sent to ..." is no such thing
+                   r"(?i:\bwe(?:'ve| have) received your application\b|\bthank you for (?:applying|your application)\b)")
+_NOT_YET = re.compile(r"(?i)\b(after|once|until|when|if|before|unless|as soon as)\b[^.!?\n]*$")
+# still a step to go, whatever else the page says: "Thank you for applying. Enter the code we sent to your email"
+_ONE_MORE_STEP = re.compile(r"(?i)\b(pass ?code|(verification|security|access|one[ -]?time|confirmation) (code|pin)|enter (the|your|this) code|"
+                            r"(verify|confirm|validate) (your|the) e-?mail|verif\w+ (e-?mail|link)|code (to|for) \w+ your application|to (complete|finish|confirm|submit|continue) your application)\b")
+
+
+def _sent(title: str, text: str) -> bool:
+    """The page says the application is in. "Once your application was submitted, ..." is only advice."""
+    said = lambda t: any(not _NOT_YET.search(t[:m.start()]) for m in _SENT.finditer(t))  # noqa: E731
+    return said(title) or said(text) and not _ONE_MORE_STEP.search(text)
+
+
+# sections of jobs and schools: how many rows each has, and its Add button and rows tagged for the calls below
+_ROWS_JS = """() => { const out = {};
+  for (const s of document.querySelectorAll('.rcmFormSection')) {
+    const add = s.querySelector('.addRowButton'), title = s.querySelector('.rcmFormSectionTitle');
+    const name = ((title && title.innerText) || '').trim();
+    const kind = /education/i.test(name) ? 'edu' : /employment|work|experience/i.test(name) ? 'work' : '';
+    if (!add || !kind || out[kind] !== undefined) continue;
+    s.setAttribute('data-ja-rows', kind);
+    out[kind] = s.querySelectorAll('[id$=":_rowNum"]').length;
+  }
+  return out; }"""
+
+
+# the site's own complaint under a box ("Invalid number."), shown as soon as the cursor leaves it
+_REFUSED_JS = """() => [...document.querySelectorAll('.RCMFormField .rcmValidationMsgArea')].map((m) => {
+    const said = (m.innerText || '').replace(/\\s+/g, ' ').trim(), box = m.closest('.RCMFormField').querySelector('input, textarea');
+    if (!said || m.getBoundingClientRect().height < 2 || !box) return null;
+    return {id: box.dataset.jaId || '', said, text: box.getAttribute('role') !== 'combobox' && !box.readOnly}; }).filter(Boolean)"""
+
+
+def _still(page: Page) -> None:
+    """Until the form has stopped being drawn: after an upload the site replaces every control, in more than one go."""
+    last, same = None, 0
+    for _ in range(40):
+        try:
+            now = page.evaluate("() => [document.querySelectorAll('.RCMFormField').length, document.querySelectorAll('.RCMFormField [id]').length,"
+                                " (document.querySelector('.RCMFormField [id]') || {}).id, !!document.querySelector('.sfloadingIcon')]")
+        except PlaywrightError:
+            now = None
+        same = same + 1 if now and now == last and not now[3] else 0
+        if same >= 3:
+            return
+        last = now
+        page.wait_for_timeout(300)
+
+
+class SuccessFactorsForm(Adapter):
+    root = "#rcmJobApplicationCtr, body"  # not the language list and the menus above the form
+
+    def submit_button(self, snap: Snapshot) -> dict | None:
+        if snap.wizard:
+            return wizard.submit_button(snap)
+        return next((b for b in snap.buttons if b.get("dom", "").endswith(":_submitBtn") or b.get("dom") == "fbqa_apply"), None)
+
+    def back_button(self, snap: Snapshot) -> dict | None:
+        return wizard.back_button(snap) if snap.wizard else None
+
+    def next_button(self, snap: Snapshot) -> dict | None:
+        if snap.wizard:
+            return wizard.next_button(snap)
+        return None if self.submit_button(snap) else super().next_button(snap)
+
+    def is_success(self, snap: Snapshot) -> bool:
+        """Never while the form is still there: an employer's own form says "Thank you for your interest in this position!", and a
+        form sent back for a missing answer would pass for an application."""
+        if snap.wizard:
+            return wizard.sent(snap)
+        return self.submit_button(snap) is None and not any(f.get("codeField") for f in snap.fields) and _sent(snap.title, snap.text)
+
+    def unfold(self, page: Page) -> bool:
+        """Open every section. True if one was closed."""
+        opened = False
+        for _ in range(3):
+            folded = page.locator(FOLDED)
+            if not (n := folded.count()):
+                return opened
+            opened = True
+            every = page.locator('[id$=":_expandAllSections"]:visible')
+            if every.count():
+                every.first.click(timeout=8000)
+            else:
+                for i in reversed(range(n)):
+                    folded.nth(i).click(timeout=8000)
+            page.wait_for_timeout(600)
+            _still(page)
+        return opened
+
+    def filled(self, f: dict) -> bool:
+        return wizard.filled(f)
+
+    def check_before_submit(self, page: Page, ctx) -> list[str]:
+        return wizard.check_review(page, ctx) if forms.snapshot(page, self.root).wizard else super().check_before_submit(page, ctx)
+
+    def prepare(self, page: Page, ctx) -> bool:
+        if (snap := forms.snapshot(page, self.root)).wizard:
+            return wizard.prepare(page, snap, ctx, self.root)
+        changed = self.unfold(page)
+        changed = self._resume_first(page, ctx) or changed
+        changed = self._own_rows(page, ctx) or changed
+        return self.unfold(page) or changed
+
+    def _resume_first(self, page: Page, ctx) -> bool:
+        if getattr(ctx, "resume_pdf", None) is None or getattr(ctx, "dialog_upload", False):
+            return False
+        tile = lambda: next((f for f in forms.snapshot(page, self.root).fields if f.get("tile") and "resume" in f["label"].lower()  # noqa: E731
+                             or f.get("tile") and f["label"].lower().startswith("cv")), None)
+        if not (box := tile()):
+            return False
+        ctx.dialog_upload = True
+        # left by an earlier application to this employer: maybe another resume under the same name. A required one has no bin.
+        if box["value"] and page.locator(f'[data-ja-id="{box["id"]}"]').first.evaluate("e => e.matches('.removeAttachments')"):
+            page.locator(f'[data-ja-id="{box["id"]}"]').click(timeout=8000)
+            page.locator('[role="dialog"]:visible').get_by_role("button", name="OK", exact=True).first.click(timeout=8000)
+            for _ in range(30):
+                page.wait_for_timeout(500)
+                if (box := tile()) and not box["value"]:
+                    break
+            else:
+                raise Failed(f"上次留在 {ctx.row['company']} 档案里的简历删不掉，没有接着填")
+            _still(page)
+            box = tile() or box
+        if err := forms.fill_field(page, box, "resume", lambda v: ctx.resume_pdf):
+            raise Failed(f"简历没传上去：{err}")
+        _still(page)
+        settle(page, 500)
+        self._own_rows(page, ctx)
+        self._blank_rows(page, ctx)
+        log.info("   先传了简历，网站按它填了一遍，再逐格改对")
+        return True
+
+    def _blank_rows(self, page: Page, ctx) -> None:
+        """The site's reading of the resume runs lines together: an employer's first school was "WASHINGTON UNIVERSITY IN ST. LOUIS
+        ...; SHENZHEN UNIVERSITY ...", which contains the right name and so was kept. The resume's own words go in instead."""
+        want = resume_targets(ctx)
+        for f in forms.snapshot(page, self.root).fields:
+            kind = "edu" if f["label"].startswith("Education ") else "work" if f["label"].startswith("Work Experience ") else ""
+            if kind and want[kind] and f["kind"] in ("text", "textarea") and f.get("value"):
+                page.locator(f'[data-ja-id="{f["id"]}"]').first.fill("", timeout=5000)
+
+    def _own_rows(self, page: Page, ctx) -> bool:
+        """As many rows of jobs and schools as the resume has. The site read three jobs and one of the two schools."""
+        want, changed = resume_targets(ctx), False
+        for kind, n in page.evaluate(_ROWS_JS).items():
+            for _ in range(20):
+                if not want[kind] or n == want[kind]:
+                    break
+                section = page.locator(f'[data-ja-rows="{kind}"]').first
+                if n < want[kind]:
+                    section.locator(".addRowButton").first.click(timeout=8000)
+                else:
+                    section.locator('[title="Delete Row"]').last.click(timeout=8000)
+                page.wait_for_timeout(500)
+                _still(page)
+                if (now := page.evaluate(_ROWS_JS).get(kind)) == n:
+                    raise Failed(f"{'工作' if kind == 'work' else '教育'}经历的行数改不了（现在 {n} 行，简历上 {want[kind]} 条）")
+                n, changed = now, True
+        return changed
+
+    def _refused(self, page: Page, snap: Snapshot, ctx) -> list[str]:
+        """Answers the site won't take. One it doesn't need is left out."""
+        out, fields = [], {f["id"]: f for f in snap.fields}
+        page.evaluate("() => document.activeElement && document.activeElement.blur()")  # a complaint stays until the box is left
+        page.wait_for_timeout(400)
+        for r in page.evaluate(_REFUSED_JS):
+            f = fields.get(r["id"])
+            if f is not None and r["text"] and (pay := answers.pay_number(f["label"], f.get("value"), getattr(ctx, "profile", None) or {})
+                                                     or answers.bare_pay(f["label"], f.get("value"))):
+                box = page.locator(f'[data-ja-id="{r["id"]}"]').first
+                box.fill(pay, timeout=5000)
+                box.press("Tab")
+                page.wait_for_timeout(400)
+                if not any(x["id"] == r["id"] for x in page.evaluate(_REFUSED_JS)):
+                    log.info("   「%s」只收数字，填了 %s", f["label"][:50], pay)
+                    for q in ctx.qa:
+                        if q["label"] == f["label"] and q.get("nth", 0) == f.get("nth", 0):
+                            q.update(value=pay, error=None)
+                    continue
+            if f is None or f.get("required") or not r["text"]:
+                out.append(f"「{(f or {}).get('label', '?')[:60]}」网站不收：{r['said'][:80]}")
+                continue
+            box = page.locator(f'[data-ja-id="{r["id"]}"]').first
+            box.fill("", timeout=5000)
+            box.press("Tab")
+            log.info("   「%s」网站不收（%s），这题选填，留空", f["label"][:50], r["said"][:60])
+            for q in ctx.qa:
+                if q["label"] == f["label"] and q.get("nth", 0) == f.get("nth", 0):
+                    q.update(value="（留空）", basis=f"网站不收原来的答案：{r['said'][:60]}")
+        return out
+
+    def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
+        if snap.wizard:
+            return wizard.check(page, snap, ctx, self.root)
+        refused = self._refused(page, snap, ctx)
+        folded = [" ".join(t.split()) for t in page.locator(FOLDED).all_inner_texts()]
+        return super().check(page, snap, ctx) + refused + entry_problems(snap, ctx) + ([f"这几节还折叠着，里面的题没看到：{'、'.join(folded[:5])}"] if folded else [])

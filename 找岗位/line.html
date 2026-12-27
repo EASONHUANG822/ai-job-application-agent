@@ -1,0 +1,42 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>投递线</title><style>
+:root{color-scheme:light dark;--bg:#f6f7f8;--card:#fff;--fg:#1c1f23;--dim:#5d6670;--line:#dfe3e7;--acc:#0b5cad;--good:#1b7a3d;--bad:#b3261e;--warn:#8a5300}
+@media(prefers-color-scheme:dark){:root{--bg:#16181b;--card:#1e2125;--fg:#e8eaed;--dim:#a0a8b1;--line:#33383e;--acc:#7db8f5;--good:#79cf96;--bad:#f2978f;--warn:#e5b567}}
+*{box-sizing:border-box}body{margin:0 auto;max-width:900px;padding:16px 14px 40px;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,"PingFang SC",sans-serif;overflow-wrap:anywhere}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:21px;margin:0}h2{font-size:16px;margin:24px 0 8px}h2 span{font-weight:400}p{margin:0}a{color:var(--acc)}.d{color:var(--dim);font-size:13.5px}
+#at::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:6px}body.off #at{color:var(--bad)}body.off #at::before{background:var(--bad)}body.off main{opacity:.45}
+.nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-top:12px}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px}.nums b{display:block;font-size:22px;line-height:1.3;font-variant-numeric:tabular-nums}.nums small{font-size:14px;font-weight:400;color:var(--dim)}
+#block{margin-top:8px;color:var(--warn);font-weight:600}#block:empty{display:none}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.steps b{display:block}.on{color:var(--good);font-weight:600}
+.lane{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:0 8px;margin-top:8px}.lane>b{font-size:18px;color:var(--dim);font-variant-numeric:tabular-nums}.lane.idle{border-style:dashed;background:none;color:var(--dim)}.lane .top{display:flex;justify-content:space-between;gap:10px}.lane .top .d{white-space:nowrap;font-variant-numeric:tabular-nums}
+.bar{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:7px;font-size:12px;color:var(--dim)}.bar span{border-top:4px solid var(--line);padding-top:3px}.bar .was{border-color:var(--good)}.bar .is{border-color:var(--acc);color:var(--fg);font-weight:600}
+.hrs{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:3px;align-items:end;height:96px}.hrs div{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:11.5px;color:var(--dim);font-variant-numeric:tabular-nums}.hrs i{display:block;width:100%;background:var(--acc);border-radius:3px 3px 0 0;min-height:1px}
+ul{list-style:none;margin:0;padding:0}li{display:grid;grid-template-columns:5em minmax(0,1fr) auto;gap:0 8px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}li:first-child{border:0}li time,li .d{font-variant-numeric:tabular-nums}li .good{color:var(--good)}li .bad{color:var(--warn)}li.none{display:block}#ready li:not(.none){grid-template-columns:1.6em minmax(0,1fr)}li p{grid-column:2/-1;color:var(--dim);font-size:13px}
+@media(max-width:520px){.nums{grid-template-columns:repeat(2,minmax(0,1fr))}.steps{grid-template-columns:1fr}}:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+</style></head><body><header><h1>投递线</h1><span class="d"><a href="/room">作战室</a> · <a href="/team">谁在干活</a> · <a href="/sent">已投的岗位</a> · <span id="at" role="status">正在连……</span></span></header><main>
+<div class="nums" id="nums"></div><p id="block"></p>
+<h2>同时在填 <span class="d" id="how"></span></h2><div id="lanes"></div>
+<h2>前面几步</h2><div class="steps" id="steps"></div>
+<h2>马上要投的 <span class="d" id="rn"></span></h2><div class="card"><ul id="ready"></ul></div>
+<h2>今天每小时投成几份</h2><div class="card"><div class="hrs" id="hrs"></div></div>
+<h2>刚投的</h2><div class="card"><ul id="done"></ul></div></main><script>
+const $=i=>document.getElementById(i),el=(t,c,...k)=>{const e=document.createElement(t);if(c)e.className=c;e.append(...k);return e},now=()=>Date.now()/1000;
+const clock=s=>new Date(s*1000).toLocaleTimeString("zh-CN",{hour12:false}),span=s=>{s=Math.max(0,Math.round(s));return s<60?s+" 秒":s<3600?Math.floor(s/60)+" 分 "+s%60+" 秒":Math.floor(s/3600)+" 小时 "+Math.floor(s%3600/60)+" 分"};
+const run=e=>{e.textContent=e.dataset.pre+span(now()-+e.dataset.at)+e.dataset.post},timer=(at,pre="",post="")=>{const e=el("span","d");Object.assign(e.dataset,{at,pre,post});run(e);return e};
+const link=(u,t)=>{if(!/^https?:/.test(u))return t;const a=el("a","",t);a.href=u;a.target="_blank";a.rel="noreferrer";return a};
+const num=(n,small,t)=>el("div","card",el("b","",String(n),small?el("small",""," "+small):""),el("span","d",t));
+const P=["打开网站","填表","两道核对","提交","等确认"];let es,beat=Date.now(),look="";
+function lane(x,i){if(!x.company)return el("div","card lane idle",el("b","",String(i+1)),el("p","","空着，等有能投的"));
+return el("div","card lane",el("b","",String(i+1)),el("div","",el("div","top",el("span","",link(x.link,x.text)),timer(x.since)),el("p","d",x.step+"，",timer(x.step_at,"这一步 ")),el("div","bar",...P.map((p,k)=>el("span",k<x.phase?"was":k===x.phase?"is":"",p)))))}
+function draw(d){const on=d.lanes.filter(x=>x.company).length;
+$("nums").replaceChildren(num(d.good,"份",`今天投成（上限 ${d.cap}，还能投 ${Math.max(0,d.cap-d.sent)}）`),num(d.hour,"份","最近一小时投成"),num(on,"/ "+d.lanes.length,"这一刻同时在填"),num(d.each||"—",d.each?"秒":"","投一份要多久"));
+$("block").textContent=d.block;$("how").textContent=on?"":"现在没有在投。有能投的，半分钟内自动开始";$("lanes").replaceChildren(...d.lanes.map(lane));
+const f=d.find,m=d.match;$("steps").replaceChildren(el("div","card",el("b","","找岗位"),f.now.length?el("p","on",f.now.join("，")):f.scanned?el("p","d",timer(f.scanned,"上次扫 "+f.boards+" 家公司是 "," 前")):"",el("p","d","今天新找到 "+f.today+" 个")),
+el("div","card",el("b","","核对条件、配简历"),el("p",m.waiting?"on":"d",m.waiting?m.waiting+" 个等着配":"能投的都配好了"),m.shut?el("p","d","另有 "+m.shut+" 个在还没打通的网站上，不急着配"):""),
+el("div","card",el("b","","被安全检查挡着"),el("p","d",d.walled+" 个 Workday 岗位，不绕过，每轮只试一家")));
+$("rn").textContent=d.ready_n+" 个";$("ready").replaceChildren(...(d.ready.length?d.ready.map((x,i)=>el("li","",el("span","d",String(i+1)),el("span","",link(x.link,x.text)))):[el("li","none",el("span","d","现在没有。新岗位一找到就排进来"))]));
+const top=Math.max(1,...d.hours.map(x=>x.n));$("hrs").replaceChildren(...d.hours.map(x=>{const i=el("i");i.style.height=x.n/top*68+"%";return el("div","",x.n?String(x.n):"",i,x.h+"点")}));
+$("done").replaceChildren(...d.done.map(x=>el("li","",el("time","d",clock(x.at)),el("span","",x.text),el("span",x.ok?"good":"bad",x.say+" · "+x.seconds+" 秒"),...(x.why?[el("p","",x.why)]:[]))))}
+function listen(){if(es)es.close();beat=Date.now();es=new EventSource("/line/live");es.onmessage=e=>{beat=Date.now();draw(JSON.parse(e.data))};es.addEventListener("tick",e=>{beat=Date.now();if(look&&look!==e.data)location.reload();look=look||e.data})}
+function tick(){const off=Date.now()-beat>8000;document.body.classList.toggle("off",off);$("at").textContent=off?"断开了，下面是旧画面，正在重连":"实时";if(!off)document.querySelectorAll("[data-at]").forEach(run);if(off&&Date.now()-beat>12000&&!document.hidden)listen()}
+document.addEventListener("visibilitychange",()=>{if(document.hidden){es&&es.close();es=null}else listen()});listen();tick();setInterval(tick,1000);
+</script></body></html>

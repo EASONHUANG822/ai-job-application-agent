@@ -1,0 +1,221 @@
+"""Avature's application pages, once signed in or past the sign-in (ats_avature.py).
+
+Every employer has the same kinds of page: how to give the resume (/ApplicationMethods), the person's details with the password
+of a new account among them (/Register), then the employer's questions. A bar above them names the steps, and that bar says
+which button sends the application: the one on the last step, whatever is written on it. Where
+the bar is missing, the form's own note of the page that comes after it says so.
+Only the runner presses that button."""
+from __future__ import annotations
+
+import logging
+import re
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Page
+
+from ..resume import structured
+from . import accounts, answers, forms
+from .adapters import Adapter, Failed, looks_like_application
+from .forms import Snapshot
+
+log = logging.getLogger("jobagent")
+
+_INSIDE = re.compile(r"(?i)/(ApplicationMethods|Register|Login|ApplicationForm\d*)\b")
+_SENT = re.compile(r"(?i)thank(s| you) for (applying|submitting|your (application|submission)\b(?! so far))|application (has been |was |is )?(successfully )?(received|submitted|complete)\b|"
+                   r"received your application\b|submission (was |is )?successful|taking the time to apply\b|successfully (submitted|applied)")  # "Thank you for your interest in Acme." is on the employer's first page as well
+_LAST = re.compile(r"(?i)^(next|continue|save( (and|&) (continue|submit))?|apply( now)?|submit.*|send.*|finish|done|confirm|complete.*)$")
+
+# the bar's items, and which of them is marked as the one we are at. Counted, not read: an employer's says "/6" and has five
+_STEPS_JS = """() => { const bar = document.querySelector('ul.list--steps, ul.registrationSteps'); if (!bar) return null;
+  const at = [...bar.children].findIndex((li) => /--current\\b|\\bregStepCurrent\\b/.test(li.className));
+  return at < 0 ? null : [at + 1, bar.children.length]; }"""
+# which page of the form this is, by the form's own count; '' where there is no form
+_PAGE_JS = """() => { const n = document.querySelector('input[name="currentStepIndex"]');
+  return n ? `${location.pathname.split('/').pop()} ${n.value}` : ''; }"""
+_AFTER_JS = """() => { const n = document.querySelector('input[name="currentStepIndex"]'), r = n && n.form && n.form.querySelector('input[name="referer"]');
+  try { return new URL(JSON.parse(r.value)).pathname.split('/').pop(); } catch { return ''; } }"""
+_MORE_PAGES = re.compile(r"(?i)^(AdditionalQuestions|Questionnaire|ApplicationForm|Register|Compliance|SelfId|Voluntary|EEO|Review)\w*$")
+
+
+# the site's own names for things on the resume
+_SAME_SKILL = {"structured query language": "sql", "pandas library": "pandas", "hadoop distributed file system": "hdfs", "amazon web services": "aws",
+               "microsoft excel": "excel", "microsoft powerpoint": "powerpoint", "bourne again shell": "bash", "numerical python": "numpy"}
+ENOUGH_SKILLS = 5
+_MIDDLE = re.compile(r"\bdo you have an? (legal )?middle name\b", re.I)  # also given to the browser, which knows no (?i)
+
+# the skills box the site filled from the resume: a hidden list with every tag as a chosen option. Koch and an employer have one
+# on the page that nobody is shown, box and all: that one is left alone
+_SKILLS_JS = """(keep) => { const box = [...document.querySelectorAll('select.select2-hidden-accessible[multiple]')].find((s) => {
+    const name = document.getElementById(`${s.id}-label`) || (s.labels || [])[0]; return s.parentElement.getClientRects().length && name && /\\bskills?\\b/i.test(name.innerText || ''); });
+  if (!box) return null;
+  if (keep) { const seen = new Set();  // Lenovo's reading had "Backtesting" twice
+    for (const o of box.options) if (o.selected) { o.selected = keep.includes(o.text) && !seen.has(o.text); seen.add(o.text); }
+    box.dispatchEvent(new Event('change', {bubbles: true})); }
+  return {id: box.id, tags: [...box.selectedOptions].map((o) => o.text)}; }"""
+
+
+def own_skills(data: dict | None) -> list[str]:
+    """The resume's skills one by one: "Python (pandas, NumPy)" is three."""
+    out = [part.strip() for group in ((data or {}).get("skills") or {}).values() for s in group or [] for part in re.split(r"[(),]", str(s))]
+    return list(dict.fromkeys(s for s in out if s))
+
+
+class AvatureForm(Adapter):
+    name = "avature"
+    step = None        # [2, 3]: the second of three steps; None where the site shows no bar
+    after = ""         # "AdditionalQuestions2", "Success": where the site goes once this form is through
+    page_no = ""       # the page that was filled last, by the form's own count
+    new_account = None # (site, address) beside a new password: the account exists once the site shows us as signed in, or took the application
+
+    def has_form(self, snap: Snapshot) -> bool:
+        """On the posting's page the boxes are the site's search."""
+        return bool(_INSIDE.search(urlsplit(snap.url).path)) or looks_like_application([f for f in snap.fields if self.relevant(f)])
+
+    def relevant(self, f: dict) -> bool:
+        return not f.get("chrome") and not f.get("secret")  # the new account's password: _new_account
+
+    def prepare(self, page: Page, ctx) -> bool:
+        changed = super().prepare(page, ctx)
+        changed = self._no_middle_name(page, ctx) or changed
+        changed = self._new_account(page, ctx) or changed
+        return self._own_skills(page, ctx) or changed
+
+    def _no_middle_name(self, page: Page, ctx) -> bool:
+        """An employer's "Do you have a legal middle name?" starts at Yes, and the name it then asks for is required: a page with
+        a required question that can't be answered is not filled at all."""
+        if ctx.profile["name"].get("middle") or not page.get_by_text(_MIDDLE).count():
+            return False
+        f = next((f for f in forms.snapshot(page, self.root).fields if _MIDDLE.search(f["label"]) and f["kind"] in forms.CHOICE_KINDS), None)
+        if f is None or re.match(r"(?i)no\b", str(f.get("value") or "")):
+            return False
+        forms.load_dropdown_options(page, [f])
+        if err := forms.fill_field(page, f, "No", lambda v: None):
+            log.info("   「%s」没选上 No：%s", f["label"][:50], err)
+            return False
+        page.wait_for_timeout(800)
+        return True
+
+    def filled(self, f: dict) -> bool:
+        return f["kind"] == "combobox" and bool(f.get("value")) and bool(re.search(r"(?i)\bskills?\b", f.get("label") or ""))  # _own_skills
+
+    def _where(self, page: Page) -> None:
+        self.step, self.after, self.page_no = page.evaluate(_STEPS_JS), page.evaluate(_AFTER_JS), page.evaluate(_PAGE_JS)
+
+    def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
+        self._where(page)
+        self._resume_there(page, ctx)
+        self._yearly_pay(page, snap, ctx)
+        return super().check(page, snap, ctx)
+
+    def _resume_there(self, page: Page, ctx) -> None:
+        """A draft goes on after the page that takes the resume, and shows the file it has: "CV / Resume * Resume_….pdf". Noted when it is this job's file by its whole name, so that the last check knows which one is sent."""
+        if ctx.resume_pdf is None or any(q["kind"] == "file" and q["value"] == "resume" and not q.get("error") for q in ctx.qa):
+            return
+        shown = re.search(r"(?i)\b(?:resume|cv)\b[\s*:]{0,6}([^\n/\\]{0,120}?[\w)\]]\.(?:pdf|docx?|rtf))(?![\w.])", page.inner_text("body"))
+        if self.drafted and shown and shown[1].strip() != ctx.resume_pdf.name and "..." not in shown[1] and "…" not in shown[1]:
+            raise Failed(f"草稿里的简历是 {shown[1].strip()}，这个岗位该用 {ctx.resume_pdf.name}，没有继续")
+        if re.search(r"(?i)\b(resume|cv)\b[\s*:]{0,6}" + re.escape(ctx.resume_pdf.name), page.inner_text("body")):
+            ctx.qa.append({"label": "CV / Resume（草稿里已经有的文件）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
+
+    def _yearly_pay(self, page: Page, snap: Snapshot, ctx) -> None:
+        """An employer asks for the "Annual Gross Salary Expectation" in a box that keeps only the digits: "$38 per hour" became 38 a year."""
+        for f in snap.fields:
+            if f["kind"] not in ("text", "number") or not re.search(r"(?i)\b(annual(ly)?|year(ly)?)\b.*\b(salary|pay|compensation)\b", f["label"]) \
+                    or not re.search(r"(?i)expect|desire|require|request|target", f["label"]) or re.search(r"(?i)\b(current|previous|last|recent|thousands?|bonus|hour(ly)?)\b", f["label"]) \
+                    or not re.fullmatch(r"\d{1,3}(\.\d+)?", str(f.get("value") or "").strip()):
+                continue
+            if not (pay := answers.pay_number(f["label"], (ctx.profile.get("defaults") or {}).get("salary_expectation"), ctx.profile)):
+                continue
+            page.locator(f'[data-ja-id="{f["id"]}"]').first.fill(pay, timeout=5000)
+            log.info("   「%s」问的是年薪，格子里只剩 %s，改成 %s", f["label"][:50], f["value"], pay)
+            for q in ctx.qa:
+                if q["label"] == f["label"] and q.get("nth", 0) == f.get("nth", 0):
+                    q.update(value=pay, error=None)
+
+    def next_button(self, snap: Snapshot) -> dict | None:
+        return super().next_button(snap) if self._more_to_come(snap) else None
+
+    def submit_button(self, snap: Snapshot) -> dict | None:
+        named = super().submit_button(snap)
+        if self._more_to_come(snap):  # An employer: "Submit" on the fourth of five steps, a survey after it. It may well send the application
+            return named if self.page_no and not self.next_button(snap) else None
+        return named or next((b for b in reversed(snap.buttons) if _LAST.match(b["text"]) and not b.get("overlay")), None)
+
+    def _more_to_come(self, snap: Snapshot) -> bool:
+        """The site itself says that another page follows. Without that, the button at the end may be the one that sends the
+        application, whatever is written on it."""
+        return not self.page_no or bool(_MORE_PAGES.match(self.after)) or bool(self.step) and 0 < self.step[0] < self.step[1]
+
+    def is_success(self, snap: Snapshot) -> bool:
+        """Never while the form is there: a form sent back for a missing answer may say "Thank you for your interest"."""
+        path = urlsplit(snap.url).path
+        done = bool(re.search(r"(?i)/(success|thanks|thank-?you)\b", path))
+        page = next((p for p in reversed(path.split("/")) if p and not p.isdigit()), "")
+        if _INSIDE.search(path) and any(self.relevant(f) and f["kind"] != "file" for f in snap.fields):
+            return False
+        if not done and (snap.form_step or re.match(r"(?i)(my)?(profile|applications)$", page)  # a list of all applications, of other jobs too
+                         or _MORE_PAGES.match(page) and not self.page_no  # a form that never counted its pages: can't tell
+                         or not _SENT.search(snap.text) or any(_LAST.match(b["text"]) and not b.get("chrome") for b in snap.buttons)):
+            return False
+        if self.new_account:
+            accounts.remember(*self.new_account, "程序注册")
+            self.new_account = None
+        return True
+
+    def save(self, page: Page, ctx) -> None:
+        """An employer has its "I'm not a robot" box on the page with the new password, long before the end: the person ticks it."""
+        from . import runner
+        runner._person_ticks_box(page, self, ctx, lambda tag: None)
+
+    def another_page(self, page: Page) -> bool:
+        """The last step of the bar can hold several pages, each with a "Next", and nothing
+        says beforehand which one is the last. Pressing it is taken for sending the application; a new page of the same form says
+        it wasn't."""
+        return bool(self.page_no) and page.evaluate(_PAGE_JS) not in ("", self.page_no)
+
+    def _own_skills(self, page: Page, ctx) -> bool:
+        """The site reads the resume and tags 59 skills, "Hardwood Flooring" and "Debt" among them. Only
+        those the resume names stay; when few do, the resume's own are looked up."""
+        if not (box := page.evaluate(_SKILLS_JS, None)) or not (mine := own_skills(structured(dict(ctx.row).get("resume")))):
+            return False
+        is_mine = lambda tag: forms.norm(_SAME_SKILL.get(forms.norm(tag), tag)) in {forms.norm(s) for s in mine}  # noqa: E731
+        wrong = [t for t in box["tags"] if not is_mine(t)]
+        if not wrong and len(box["tags"]) >= ENOUGH_SKILLS and len(set(box["tags"])) == len(box["tags"]):
+            return False
+        have = page.evaluate(_SKILLS_JS, [t for t in box["tags"] if is_mine(t)])["tags"]
+        for skill in mine if len(have) < ENOUGH_SKILLS else ():
+            if len(have) >= ENOUGH_SKILLS:
+                break
+            self._add_skill(page, box["id"], skill)
+            have = page.evaluate(_SKILLS_JS, None)["tags"]
+        if wrong:
+            log.info("   网站从简历认出的技能里去掉了 %d 个简历上没有的（%s …），留下：%s", len(wrong), "、".join(wrong[:3]), "、".join(have))
+        return True
+
+    def _add_skill(self, page: Page, box: str, skill: str) -> None:
+        search = page.locator(f'[id="{box}-search__field"]')
+        search.click(timeout=5000)
+        search.press_sequentially(skill, delay=20)
+        shown = page.locator(".select2-results__option[aria-selected]")
+        for _ in range(12):
+            page.wait_for_timeout(300)
+            texts = [" ".join(t.split()) for t in shown.all_inner_texts()]
+            if texts and not texts[0].startswith("Searching"):
+                hit = next((i for i, t in enumerate(texts) if forms.norm(_SAME_SKILL.get(forms.norm(t), t)) == forms.norm(skill)), None)
+                if hit is not None and shown.nth(hit).get_attribute("aria-selected") != "true":
+                    shown.nth(hit).click(timeout=5000)
+                break
+        page.keyboard.press("Escape")
+
+    def _new_account(self, page: Page, ctx) -> bool:
+        """Password boxes among the questions: the account is made when this page is sent (ats_avature.Avature._account_made)."""
+        parts = page.evaluate(accounts._FORMS_JS)
+        if not parts.get("register") or parts.get("signin") or \
+                not page.locator('input[type="password"]:visible').evaluate_all("es => es.some(e => !e.value)"):
+            return False
+        here = self.site(ctx)
+        address, password = accounts.login(ctx, here)
+        accounts.fill_new_account(page, ctx, here, address, password, every=False)
+        self.new_account = here, address
+        log.info("   %s 上还没有账号：填这一页会顺带注册", here.name)
+        return True

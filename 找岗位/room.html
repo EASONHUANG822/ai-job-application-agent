@@ -1,0 +1,164 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>作战室</title><style>
+:root{color-scheme:light dark;--bg:#f6f7f8;--card:#fff;--fg:#1c1f23;--dim:#5d6670;--line:#dfe3e7;--acc:#0b5cad;--on:#fff;--good:#1b7a3d;--bad:#b3261e;--warn:#8a5300;--hot:#fff6e8;--hotline:#e0a549;--edge:#aab2ba}
+@media(prefers-color-scheme:dark){:root{--bg:#16181b;--card:#1e2125;--fg:#e8eaed;--dim:#a0a8b1;--line:#33383e;--acc:#7db8f5;--on:#10233a;--good:#79cf96;--bad:#f2978f;--warn:#e5b567;--hot:#2a241a;--hotline:#8f6a2c;--edge:#59626b}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:820px;padding:16px 14px 0;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,"PingFang SC",sans-serif;overflow-wrap:anywhere}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:21px;margin:0}
+h2{font-size:16px;margin:26px 0 8px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}h2 .d{font-weight:400}
+p{margin:0}.d{color:var(--dim);font-size:13.5px}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}.card+.card{margin-top:8px}.nums .card+.card{margin-top:0}.nums+.card{margin-top:8px}
+.calm{color:var(--good);font-weight:600}.hot{background:var(--hot);border-color:var(--hotline)}.q{font-weight:600;margin:2px 0 4px}
+.tag{font-size:12.5px;font-weight:600;color:var(--warn)}.tag.bad{color:var(--bad)}.tag.good{color:var(--good)}
+a{color:var(--acc)}button,input,textarea{font:inherit;font-size:14.5px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:inherit;padding:6px 12px}
+button{cursor:pointer;white-space:nowrap}button:hover{border-color:var(--acc)}button.main{background:var(--acc);border-color:var(--acc);color:var(--on)}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}.row textarea{flex:1 1 150px;min-width:0}textarea{resize:none;height:38px;line-height:1.5;max-height:180px}.row{align-items:flex-end}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}.nums .card{padding:7px 10px}.nums b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;font-size:20px;line-height:1.3;font-variant-numeric:tabular-nums}.nums b small{font-size:14px;font-weight:400;color:var(--dim)}
+.bar{height:5px;border-radius:3px;background:var(--line);margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:var(--good)}
+/* 组织图：左边督办和书记员，中间 CEO 和七个部门，分了组的下面再画组，右边导师和研究员；窄栏也放得下一整张 */
+#org{position:relative;display:grid;grid-template-columns:minmax(46px,1fr) minmax(0,6.2fr) minmax(46px,1fr);gap:26px 8px;margin-top:12px;padding:2px 0 4px}#org svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+#org path{fill:none;stroke:var(--edge);stroke-width:1.5}#org path.peer{stroke-dasharray:4 4}#org path.on{stroke:var(--acc);stroke-width:2}
+#org .wide{grid-column:1/-1;justify-self:center}#org .mid{justify-self:center}#org .row7{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;align-items:start}#org .teams{display:grid;gap:4px;margin-top:9px}#org .teams .node{font-size:12px;padding:3px 0;color:var(--dim)}#org .teams .node[aria-pressed=true]{color:inherit}
+.node{position:relative;padding:7px 2px;font-size:13px;line-height:1.35;border-radius:8px;background:var(--card);text-align:center;width:100%}.wide .node,.mid .node{padding:7px 20px;font-weight:600;font-size:14px}
+.node[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}.node i{position:absolute;top:-4px;right:-3px;width:10px;height:10px;border-radius:50%;background:var(--good);border:2px solid var(--bg)}.node i[hidden]{display:none}.node i.stop{background:var(--bad)}
+.node em{position:absolute;top:-8px;right:-9px;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--bad);color:var(--card);font:600 12px/19px -apple-system,sans-serif}.node em[hidden]{display:none}
+.rel{position:absolute;font-size:11.5px;color:var(--dim);background:var(--bg);padding:0 3px;transform:translate(-50%,-50%);white-space:nowrap;line-height:1.2}
+.legend{font-size:12.5px;color:var(--dim);margin-top:4px}.legend i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:4px}.legend i.stop{background:var(--bad);margin-left:10px}
+#who{min-height:230px;margin-top:10px}#who h2{margin:0 0 2px}#who .sec{font-weight:600;margin:14px 0 4px}#who .card{margin-top:8px}#who .said{margin-top:8px}
+table{border-collapse:collapse;width:100%;font-size:13.5px;margin-top:6px}td,th{text-align:left;padding:5px 8px 5px 0;border-top:1px solid var(--line);vertical-align:top;font-weight:400}th{color:var(--dim);border:0}
+.still{color:var(--dim)}#at::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:6px}#at.off{color:var(--bad)}#at.off::before{background:var(--bad)}body.off main{opacity:.45}#lost{display:none;margin:0 0 12px;color:var(--bad);font-weight:600}body.off #lost{display:block}
+.live{color:var(--good);font-weight:600}.live::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:6px}
+details>summary{cursor:pointer}summary .n{font-weight:600}ul{list-style:none;margin:6px 0 0;padding:0}li{padding:9px 0;border-top:1px solid var(--line)}li:last-child{padding-bottom:0}
+.view{display:grid;grid-template-columns:3em minmax(0,1fr);gap:0 8px;margin-top:3px}.view>:first-child{color:var(--dim)}
+.talk{margin-top:6px;padding-left:12px;border-left:2px solid var(--line)}.talk p{margin:6px 0;font-size:14px;white-space:pre-wrap}
+.chat p{padding:5px 0;white-space:pre-wrap}#new[hidden]{display:none!important}#new{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:4px}#new b{color:var(--good)}.chat .me{color:var(--acc);font-weight:600}
+#say{position:sticky;bottom:0;margin:14px -14px 0;padding:10px 14px 12px;background:var(--card);border-top:1px solid var(--line)}#say form{display:flex;gap:8px;align-items:flex-end}#say textarea{flex:1;min-width:0}#say .d{margin-bottom:5px}
+.mic{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-width:40px;height:38px;padding:0 10px;font-variant-numeric:tabular-nums}.mic svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.mic.on{background:var(--bad);border-color:var(--bad);color:var(--card)}.hint{color:var(--bad);font-size:13.5px;margin-top:6px}.card>.hint{margin:0 0 6px}.hint:empty{display:none}#say .hint{margin:0 0 5px}
+</style></head><body><header><h1>作战室</h1><span class="d"><a href="/line">投递线</a> · <a href="/team">谁在干活</a> · <a href="/sent">看已投的岗位</a> · <span id="at">正在连……</span></span></header><p id="lost" role="status">页面和后台断开了，下面是断开前的旧画面，不是现在的情况。会自己重连，最多等 5 分钟。</p><main><div id="org" role="group" aria-label="组织图"></div><p class="legend"><i></i>正在干活<i class="stop"></i>停着<span id="tip">　鼠标移上去看，点一下固定</span></p><div id="nums"></div><section id="who" aria-live="off"></section></main>
+<section id="say"><p id="new" hidden></p><p class="d" id="ear"></p><p class="hint" id="hint" role="status"></p><form id="form"><textarea id="text" maxlength="2000" rows="1" placeholder="跟 CEO 说句话" aria-label="跟 CEO 说句话"></textarea><span id="mic"></span><button class="main">发送</button></form></section><script>
+const T="__TOKEN__",$=id=>document.getElementById(id),opened=new Map(),drafts=new Map();let last="",data=null;
+const el=(t,c,...kids)=>{const e=document.createElement(t);if(c)e.className=c;kids.flat().forEach(k=>k!=null&&k!==""&&e.append(k));return e};
+const link=(u,x)=>{if(!/^https?:\/\//.test(u||""))return null;const a=el("a","",x);a.href=u;a.target="_blank";a.rel="noopener noreferrer";return a};
+const host=u=>{try{return new URL(u).hostname}catch{return ""}};
+/* 展开过的，重画以后还开着；自己收起来的，也不再打开 */
+const fold=(key,head,body,byDefault)=>{const d=el("details","",el("summary","",...[head].flat()),body);d.open=opened.has(key)?opened.get(key):!!byDefault;d.addEventListener("toggle",()=>opened.set(key,d.open));return d};
+const talk=(key,t)=>t.length?fold(key,el("span","d",`看完整讨论（${t.length} 条）`),el("div","talk",t.map(x=>el("p","",el("b","",x.who)," ",el("span","d",x.at),"\n"+x.text)))):null;
+/* 框跟着字数变高：说了一长段，也能整段看到再发 */
+const grow=e=>{e.style.height="38px";if(e.value)e.style.height=Math.min(e.scrollHeight+2,180)+"px"};
+/* 语音输入：点一下开始，再点一下停；转成文字填进输入框，由你看过再发。voice 有值的时候页面不重画 */
+let voice=null;const LONG=120,NOMIC="没有麦克风权限。打开：系统设置 → 隐私与安全性 → 麦克风 → Orca，再试一次";
+const micIcon=()=>{const n="http://www.w3.org/2000/svg",s=document.createElementNS(n,"svg");s.setAttribute("viewBox","0 0 24 24");s.setAttribute("aria-hidden","true");["M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z","M5.5 11a6.5 6.5 0 0 0 13 0","M12 17.5V21"].forEach(d=>{const p=document.createElementNS(n,"path");p.setAttribute("d",d);s.append(p)});return s};
+function mic(input,hint,reveal){const b=el("button","mic");b.type="button";
+const rest=()=>{b.className="mic";b.disabled=false;b.replaceChildren(micIcon());b.setAttribute("aria-label","语音输入");b.title="语音输入"};rest();
+const done=msg=>{const v=voice;voice=null;if(v){clearInterval(v.tick);v.stream&&v.stream.getTracks().forEach(t=>t.stop());v.ctx&&v.ctx.close()}rest();hint.textContent=msg||"";if(!msg)load()};
+b.onclick=async()=>{if(voice){if(voice.b===b&&voice.rec)voice.rec.stop();else hint.textContent="先停掉另一段录音";return}
+hint.textContent="";const v=voice={b,chunks:[],peak:0,s:0,cancel:null};if(reveal)reveal();b.disabled=true;
+fetch("/room/voice/warm",{method:"POST",headers:{"X-Token":T}}).catch(()=>{});
+try{if(!navigator.mediaDevices)throw 0;v.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
+catch(e){return done(e&&e.name==="NotFoundError"?"没找到麦克风，插上或打开以后再试":e&&e.name==="NotReadableError"?"麦克风被别的程序占着，关掉以后再试":NOMIC)}
+try{v.ctx=new AudioContext();const a=v.ctx.createAnalyser(),buf=new Float32Array(a.fftSize);v.ctx.createMediaStreamSource(v.stream).connect(a);
+const type=["audio/webm;codecs=opus","audio/mp4"].find(t=>MediaRecorder.isTypeSupported(t));v.rec=new MediaRecorder(v.stream,{mimeType:type,audioBitsPerSecond:64000});
+v.rec.ondataavailable=e=>v.chunks.push(e.data);v.rec.onstop=()=>send(v);v.cancel=()=>{v.off=true;v.rec.stop()};v.rec.start();const t0=Date.now();
+const face=()=>b.replaceChildren(micIcon(),`${v.s} 秒`);b.disabled=false;b.className="mic on";b.setAttribute("aria-label","正在录音，再点一下停");b.title="再点一下停，按 Esc 取消";face();
+v.tick=setInterval(()=>{a.getFloatTimeDomainData(buf);for(const x of buf)v.peak=Math.max(v.peak,Math.abs(x));const s=Math.floor((Date.now()-t0)/1000);if(s!==v.s){v.s=s;face()}if(s>=LONG&&v.rec.state==="recording")v.rec.stop()},100)}
+catch{done("录音没开起来，再试一次；还不行就先打字")}};
+async function send(v){clearInterval(v.tick);v.stream.getTracks().forEach(t=>t.stop());if(v.off)return done();
+if(v.peak<.004)return done("没录到声音。看看麦克风是不是静音，或者 Orca 有没有权限：系统设置 → 隐私与安全性 → 麦克风");
+v.rec=null;v.cancel=null;b.className="mic";b.disabled=true;b.replaceChildren("在听写…");
+try{const r=await fetch("/room/voice",{method:"POST",headers:{"X-Token":T,"Content-Type":v.chunks[0].type.split(";")[0]||"audio/webm"},body:new Blob(v.chunks)});
+if(r.status===403)return done("页面太旧了，刷新一下再说");const j=await r.json().catch(()=>({}));if(!r.ok||!j.text)return done(j.error||"语音没转成文字，再说一次；还不行就先打字");
+const old=input.value,gap=/[A-Za-z0-9,.]$/.test(old)&&/^[A-Za-z0-9]/.test(j.text)?" ":"";input.value=(old+gap+j.text).slice(0,2000);input.dispatchEvent(new Event("input"));
+done();input.focus();input.setSelectionRange(input.value.length,input.value.length)}catch{done("没连上，再说一次；还不行就先打字")}}
+return b}
+addEventListener("keydown",e=>{if(e.key==="Escape"&&voice&&voice.cancel){e.preventDefault();voice.cancel()}});
+/* 没记下来之类的话，写在最下面，留几秒 */
+let hush=0;const tell=t=>{const h=$("hint");h.textContent=t;clearTimeout(hush);hush=setTimeout(()=>{if(h.textContent===t)h.textContent=""},8000)};
+async function say(ref,text,btn){text=text.trim();if(!text)return false;if(voice){tell("先等录音弄完");return false}if(btn)btn.disabled=true;
+try{const r=await fetch("/room/say",{method:"POST",headers:{"X-Token":T,"Content-Type":"application/json"},body:JSON.stringify({ref,text})});
+if(r.status===403){location.reload();return false}if(!r.ok){tell(r.status===409?"这个问题已经不用答了":"没记下来，再试一次");if(btn)btn.disabled=false;if(r.status===409)load(true);return false}
+drafts.delete(ref);await load(true);return true}catch{tell("没连上，没记下来，再试一次");if(btn)btn.disabled=false;return false}}
+/* 过了多久：一秒一秒自己走，不等服务器 */
+const span=s=>s<60?`${s} 秒`:s<3600?`${Math.floor(s/60)} 分 ${s%60} 秒`:`${Math.floor(s/3600)} 小时 ${Math.floor(s%3600/60)} 分`;
+const since=at=>{const e=el("span");e.dataset.at=at;run(e);return e},run=e=>{e.textContent=span(Math.max(0,Math.round((Date.now()-new Date(e.dataset.at))/1000)))};
+/* 只换变了的块：随时会来新数据，整片重画会打断正在点的、正在看的 */
+const patch=(box,kids)=>{kids.forEach((k,i)=>{const o=box.childNodes[i];if(!o)box.append(k);else if(!o.isEqualNode(k))o.replaceWith(k)});while(box.childNodes.length>kids.length)box.lastChild.remove()};
+function need(x){const c=el("div","card hot",el("div","tag"+(x.urgent?" bad":""),x.from+(x.urgent?" · 快截止了":"")),el("p","q",x.text),el("p","d",x.why));
+if(x.link){const a=link(x.link,`打开 ${host(x.link)}`);if(a)c.append(el("p","d",a," · 做完了在最下面说一声"))}
+if(x.ref){const row=el("div","row");x.options.forEach(o=>{const b=el("button","",o);b.onclick=()=>say(x.ref,o,b);row.append(b)});
+const i=el("textarea");i.rows=1;i.maxLength=2000;i.placeholder=x.options.length?"或者写一句":"写一句回答";i.setAttribute("aria-label","回答："+x.text);i.value=drafts.get(x.ref)||"";i.dataset.ref=x.ref;
+i.oninput=()=>{drafts.set(x.ref,i.value);grow(i)};const b=el("button","main","回答"),go=()=>say(x.ref,i.value,b);b.onclick=go;i.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();go()}};
+const hint=el("p","hint");hint.setAttribute("role","status");c.dataset.q=x.ref;
+if(!x.options.length||i.value||opened.get("w"+x.ref))row.append(i,mic(i,hint),b);else{const w=el("button","","自己写"),show=()=>{opened.set("w"+x.ref,true);w.replaceWith(i);m.after(b)},m=mic(i,hint,()=>w.isConnected&&show());w.onclick=()=>{show();i.focus()};row.append(w,m)}c.append(row,hint)}return c}
+const views=x=>[el("div","view",el("span","","导师"),el("span","",x.mentor)),el("div","view",el("span","","CEO"),el("span","",x.ceo))];
+const issue=x=>el("li","",el("div","q",x.title),x.who?el("p","d",`影响 ${x.jobs} 个岗位：${x.who}`):null,views(x),talk("t"+x.n,x.talk));
+function some(key,items,make,most){const u=el("ul","",items.slice(0,most).map(make));if(items.length<=most)return u;return el("div","",u,fold(key,el("span","d",`还有 ${items.length-most} 个`),el("ul","",items.slice(most).map(make))))}
+const job=x=>el("li","",link(x.link,x.text)||x.text,el("p","d",x.note));
+const part=(t,...kids)=>[el("p","sec",t),...kids];
+const list=(key,items,most=6)=>items.length?some(key,items,job,most):null;
+const problems=(d,name,most=4)=>{const g=d.groups.find(g=>g.name===name);return g&&g.items.length?part(`${name}（${g.items.length}）：${g.note}`,some("m"+name,g.items,issue,most)):[]};
+const said=x=>x.said.map(r=>el("p","said",x.said.length>1&&r.team?el("b","",r.team+"："):null,r.text,el("span","d",`（${r.at}）`)));
+/* 每个人下面显示什么 */
+const more={
+"你":d=>[...(d.need.length?d.need.map(need):[el("div","card calm","现在不用你，去忙别的。")]),d.hand.length?fold("hand",[el("span","n",`只能你自己投（${d.hand.length}）`)," ",el("span","d","要人机验证或登录，有空再投")],el("ul","",d.hand.map(job))):null],
+"CEO":d=>part("你们说过的",el("div","chat",d.chat.length?[...d.chat].reverse().map(m=>el("p","",el("span",m.who==="你"?"me":"n",m.who)," ",el("span","d",m.at+(m.who==="你"&&!m.seen?" · CEO 还没看到":"")),m.who==="你"&&m.about?el("span","d",` · 回答“${m.about.slice(0,40)}${m.about.length>40?"…":""}”`):null,el("br"),m.text)):el("p","d","还没有。下面写一句就行。"))),
+"导师":d=>[...(d.topics.length?part("和 CEO 争的大事",...d.topics.map(x=>el("div","card",el("div","tag"+(x.open?"":" good"),x.open?"还没定":"已经谈拢"),el("div","q",x.title),x.decision?el("p","",(x.open?"目前的结论：":"结论：")+x.decision):null,views(x),talk("t"+x.n,x.talk)))):[]),...problems(d,"讨论中"),...problems(d,"先放着",2)],
+"研究员":(d,x)=>x.found.length?part("最近找到的",some("found",x.found.map(f=>({text:f.text,link:f.link,note:f.result})),job,5)):[],
+"督办":(d,x)=>[...(x.log.length?part(`他报过的（还没解决 ${x.log.filter(r=>!r.done).length} 件）`,some("log",x.log,r=>el("li","",el("span","tag "+(r.done?"good":"bad"),(r.done?"解决了":r.status)+" "),r.text,el("span","d",`（${r.at}）`),r.talk.map(t=>el("p","d",`${t.who} ${t.at}：${t.text}`))),6)):[el("p","calm said",x.live?"现在没发现卡点":"")]),...(x.steps.length?part("每一步花多久",el("table","",el("tr","",el("th","","哪一步"),el("th","","一般要"),el("th","","正在等")),x.steps.map(s=>el("tr","",el("td","",s.name),el("td","",s.typical||"没有记录",s.note?el("p","d",s.note):null),el("td","",s.waiting?`${s.waiting} 个`:"没有"))))):[])],
+"书记员":(d,x)=>x.found.length?part("最近每份花了多久",some("clerk",x.found.map(f=>({text:f.text,note:[f.at,f.note].filter(Boolean).join(" · ")})),job,8)):[],
+"填表":d=>problems(d,"正在修",5),
+"质检":d=>[...(d.checks.length?part("验收结果",some("checks",d.checks,c=>el("li","",el("span","tag "+(c.passed?"good":"bad"),c.passed?"通过 ":"退回 "),c.text,el("p","d",`${c.note} · ${c.at}`)),4)):[]),...problems(d,"修好等验证")],
+"投递":d=>[d.block?el("p","hint","自动投现在停着："+d.block):null,...part(`接下来会自动投的（${d.next.length}）：试填通过就投，不用你点头`,list("next",d.next)||el("p","d",d.untried.length?"这一刻没有，下一批正要试填，见下面":"现在没有排着的")),...(d.untried.length?part(`马上要试填的（${d.untried.length}）：通过的就排到上面去投`,list("untried",d.untried,4)):[]),...(d.fell.length?part(`今天没投出去的，和原因（${d.fell.length}）`,list("fell",d.fell,4)):[]),...part(`今天投出去的（${d.sent.length}）`,list("sent",d.sent)||el("p","d","还没有")),d.unsure?el("p","d said",`一共有 ${d.unsure} 个没确认投成功，在查邮箱，不会重投。`):null]};
+const nodes=new Map();let shown="你",pinned=false,timer=0;
+const person=(d,name)=>name==="你"?{who:"",what:"老板，只跟 CEO 对接",live:"",said:[],number:""}:d.heads[name]||d.desks.find(x=>x.name===name)||d.desks.flatMap(x=>x.teams).find(x=>x.name===name);
+/* 录音或者正在写回答的时候，鼠标扫过别人不切换；点了才切 */
+const writing=()=>{const f=document.activeElement;return voice||(f&&f.dataset&&f.dataset.ref&&f.value)};
+function pick(name,pin){if(pin!==undefined)pinned=pin;if(name===shown&&pin===undefined)return;shown=name;detail()}
+function node(name,label){const b=el("button","node",label||name,el("i"),el("em"));b.type="button";b.dataset.who=name;
+b.onmouseenter=()=>{clearTimeout(timer);if(!pinned)timer=setTimeout(()=>{if(!pinned&&!writing())pick(name)},130)};b.onmouseleave=()=>clearTimeout(timer);
+b.onfocus=()=>{if(b.matches(":focus-visible")&&!pinned&&!writing())pick(name)};b.onclick=()=>{clearTimeout(timer);if(!voice)pick(name,!(pinned&&shown===name))};nodes.set(name,b);return b}
+function build(d){const o=$("org"),box=(c,...k)=>el("div",c,...k);
+o.replaceChildren(document.createElementNS(NS,"svg"),box("wide",node("你")),box("",node("督办")),box("mid",node("CEO")),box("",node("导师")),box("",node("书记员")),box("row7",d.desks.map(x=>box("",node(x.name),x.teams.length?box("teams",x.teams.map(t=>node(t.name,t.short))):null))),box("",node("研究员")),el("span","rel","盯着改"),el("span","rel","互相挑错"));
+new ResizeObserver(lines).observe(o)}
+const NS="http://www.w3.org/2000/svg";
+function lines(){const o=$("org"),s=o.querySelector("svg"),R=o.getBoundingClientRect(),at=n=>{const r=nodes.get(n).getBoundingClientRect();return{x:(r.left+r.right)/2-R.left,l:r.left-R.left,r:r.right-R.left,t:r.top-R.top,b:r.bottom-R.top,y:(r.top+r.bottom)/2-R.top}};
+if(!R.width)return;const paths=[],down=(a,b)=>{const p=at(a),q=at(b),m=(p.b+q.t)/2;paths.push([a,b,`M${p.x} ${p.b}V${m}H${q.x}V${q.t}`])};
+down("你","CEO");data.desks.forEach(x=>{down("CEO",x.name);if(x.teams.length)down(x.name,x.teams[0].name)});down("导师","研究员");down("督办","书记员");
+const w=at("督办"),c=at("CEO"),m=at("导师");paths.push(["督办","CEO",`M${w.r} ${w.y}H${c.l}`],["CEO","导师",`M${c.r} ${c.y}H${m.l}`,"peer"]);
+s.replaceChildren(...paths.map(([a,b,d,k])=>{const p=document.createElementNS(NS,"path");p.setAttribute("d",d);p.setAttribute("class",[k||"",a===shown||b===shown?"on":""].join(" ").trim());return p}).sort((a,b)=>a.classList.contains("on")-b.classList.contains("on")));
+const [x,y]=o.querySelectorAll(".rel");x.style.left=(w.r+c.l)/2+"px";y.style.left=(c.r+m.l)/2+"px";x.style.top=y.style.top=c.y+"px"}
+function detail(){const d=data,x=person(d,shown);nodes.forEach((b,n)=>b.setAttribute("aria-pressed",n===shown));
+$("tip").textContent=pinned?`　固定在“${shown}”，再点一下松开`:"　鼠标移上去看，点一下固定";
+const body=(more[shown]||(()=>[]))(d,x);
+patch($("who"),[el("h2","",shown,el("span","d",[x.what,x.who].filter(Boolean).join(" · "))),...(x.live?[el("p",x.busy?"live":"still",x.live)]:[]),...said(x),...(shown!=="你"&&!x.live&&!x.said.length&&!x.busy?[el("p","d","现在没在跑")]:[]),...(x.number?[el("p","d said",x.number)]:[]),...body.filter(Boolean)]);
+$("who").querySelectorAll("[data-ref]").forEach(grow);lines()}
+function draw(d){if(!nodes.size)build(d);
+nodes.forEach((b,n)=>{const x=person(d,n),stop=n==="投递"&&d.block,i=b.querySelector("i"),e=b.querySelector("em"),k=n==="你"?d.need.length:0;i.hidden=n==="你"||!(x.busy||stop);i.className=stop&&!x.busy?"stop":"";e.hidden=!k;e.textContent=k||"";
+b.setAttribute("aria-label",n+(k?`，有 ${k} 件要你出手`:n==="你"?"":i.hidden?"，现在没在跑":i.className?"，停着":"，正在干活"))});
+const pct=Math.min(100,Math.round(100*d.done/d.cap)),bar=el("div","bar",el("i"));bar.firstChild.style.width=pct+"%";
+const f=d.filling,rest=d.desks.find(x=>x.name==="投递").live;patch($("nums"),[el("div","nums",el("div","card",el("span","d","今天投成功"),el("b","",String(d.done),el("small","",` / 上限 ${d.cap}`)),bar),el("div","card",el("span","d",d.now.length?"正在投":"排着要投"),el("b","",d.now.length?d.now.join("、"):String(d.next.length),d.now.length?null:el("small",""," 个")),el("span","d",d.now.length?`后面还排着 ${d.next.length} 个`:"试填通过就投")),el("div","card",el("span","d","马上试填"),el("b","",String(d.untried.length),el("small",""," 个")),el("span","d",`库存 ${d.ammo} 家`))),
+el("div","card",el("span","n",f.length>1?`正在填（${f.length} 家同时）`:"正在填"),f.length?el("ul","",f.map(x=>el("li","",link(x.link,x.text)||x.text,el("p","",el("span","tag "+(x.real?"bad":"good"),x.real?"真投，填完就提交":"试填，不提交")," ",el("span","d",`网站 ${x.site} · 在「${x.step}」`,since(x.step_at)," · 这份一共 ",since(x.since),` · ${x.who}`))))):el("p","d",(rest||"现在没有在填的")+(d.block?"。停着的原因："+d.block:"")))]);
+const m=d.chat[d.chat.length-1];$("new").hidden=!m||m.who!=="CEO";if(m)$("new").replaceChildren(el("b","","CEO 回你")," ",el("span","d",m.at)," ",m.text);  // 不用点开 CEO 也能看到
+detail()}
+/* 实时更新：服务器一有变化就推过来。正在录音、写回答、按着鼠标、选着字的时候先留着，弄完马上补上 */
+let es=null,beat=0,moved=0,look="",fresh=null,held=false;
+addEventListener("pointerdown",()=>held=true,true);["pointerup","pointercancel"].forEach(t=>addEventListener(t,()=>setTimeout(()=>{held=false;settle()},0),true));
+function take({listening,...rest},force){$("ear").textContent=listening?"CEO 在听，说了马上看到。":"CEO 现在没在听：先记下，看到后会回。";fresh=rest;settle(force)}
+function settle(force){if(!fresh||voice)return;const f=document.activeElement,s=getSelection();if(!force&&(held||(f&&f.dataset&&f.dataset.ref&&f.value)||(s&&!s.isCollapsed)))return;
+const d=fresh,x=JSON.stringify(d);fresh=null;if(x===last)return;const ref=f&&f.dataset?f.dataset.ref:"",y=scrollY;last=x;data=d;moved=Date.now();draw(d);scrollTo(0,y);
+if(ref&&document.activeElement!==f){const i=[...document.querySelectorAll("[data-ref]")].find(e=>e.dataset.ref===ref);if(i)i.focus({preventScroll:true})}}
+async function load(force){try{const r=await fetch("/room/data");if(!r.ok)throw 0;take(await r.json(),force)}catch{}}
+/* 页面自己改过就换新的；正在说、正在写的时候不换 */
+const idle=()=>!voice&&!$("text").value&&![...drafts.values()].some(Boolean);
+function listen(){if(es)es.close();beat=Date.now();es=new EventSource("/room/live");es.onmessage=e=>{beat=Date.now();take(JSON.parse(e.data))};
+es.addEventListener("tick",e=>{beat=Date.now();if(look&&look!==e.data&&idle())location.reload();look=look||e.data})}
+function clock(){const off=Date.now()-beat>8000,at=$("at");document.body.classList.toggle("off",off);/* 断开了就别再走秒，不然像是卡住了 */if(!off)document.querySelectorAll("[data-at]").forEach(run);settle();at.className=off?"off":"";
+at.textContent=off?"断开了，正在重连，下面可能不是最新的":!moved?"正在连……":Date.now()-moved<3000?"实时 · 刚刚有变化":`实时 · ${span(Math.round((Date.now()-moved)/1000))}前有变化`;
+if(off&&Date.now()-beat>12000&&!document.hidden)listen()}
+/* 看不见的时候不用推，回来马上接上 */
+document.addEventListener("visibilitychange",()=>{if(document.hidden){es&&es.close();es=null}else listen()});
+const box=$("text");box.oninput=()=>grow(box);
+box.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("form").requestSubmit()}};
+$("form").onsubmit=async e=>{e.preventDefault();const b=$("form").querySelector("button");if(await say("",box.value,b)){box.value="";grow(box)}b.disabled=false};
+$("mic").replaceWith(mic(box,$("hint")));
+listen();clock();setInterval(clock,1000);
+</script></body></html>

@@ -1,0 +1,256 @@
+"""ApplicantPro and isolved Hire. One "job profile" with a password for the whole system: made on one employer's site, it signs in on another's.
+The sign-up asks for no code. The form is a wizard at /apply/<job>-0.php that keeps every step as it is left.
+
+The pages were first described in atsfill's docs/adapters/isolvedhire.md (github.com/shbernal/atsfill, MIT)."""
+from __future__ import annotations
+
+import logging
+import re
+import time
+from urllib.parse import parse_qs, urlsplit
+
+from bs4 import BeautifulSoup
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Page
+
+from ..resume import structured
+from . import accounts
+from .adapters import Blocked, Failed, caption, settle
+from .answers import agreed_with, binding_sentences
+from .ats_tidy import TidyAdapter
+from .forms import Snapshot
+
+log = logging.getLogger("jobagent")
+
+JOB = re.compile(r"(?i)^(https://[a-z0-9-]+\.(?:applicantpro|isolvedhire)\.com)/(?:jobs|apply)/(\d+)")
+SIGNED_IN = 'a[href="/account/logout.php"]'
+POPUP = "#verify_contact_info_popup"
+NO_TEXTS, CELL = "2", "2"  # their lists' values for "don't text me" and "cell phone"
+
+
+def site(url: str) -> accounts.Site:
+    """The two names of the program don't know each other's accounts."""
+    isolved = (urlsplit(url).hostname or "").endswith("isolvedhire.com")
+    return accounts.Site("isolved Hire", "isolvedhire", ("isolvedhire.com",)) if isolved else accounts.Site("ApplicantPro", "applicantpro", ("applicantpro.com",))
+
+
+class ApplicantPro(TidyAdapter):
+    name = "applicantpro"
+    HOSTS = ("applicantpro.com", "isolvedhire.com")
+    root = "#landingStrip"
+    redraws_steps = True
+    _sent = False  # the site has the resume
+    _read = False  # so has the program the applicant statement
+    _resume: dict | None = None
+    _entry = ""    # the school or job that is being added
+    TIDY = r"""
+      let did = false;
+      const box = root.querySelector('#landingStrip');
+      if (!box) return false;
+      for (const e of box.querySelectorAll('input.required, select.required, textarea.required')) {
+        if (e.type !== 'hidden' && e.type !== 'radio' && e.type !== 'checkbox') did = set(e, 'aria-required', 'true') || did;
+      }
+      // the empty form under the list of employers or schools: "Education 2", as everywhere else (Python says which one it is).
+      // Not wanted, it is put away: a word in it and the site asks about unsaved information
+      const now = box.dataset.jaEntry || '';
+      for (const form of box.querySelectorAll('#employment_0 form, #education_0 form')) {
+        const show = now ? '' : 'none';
+        if (form.style.display !== show) { form.style.display = show; did = true; }
+        if (!now) continue;
+        let l = form.querySelector(':scope > .ja-entry');
+        if (!l) { l = document.createElement('span'); l.className = 'ja-entry'; l.id = 'ja-entry'; l.hidden = true; form.prepend(l); }
+        if (l.textContent !== now) { l.textContent = now; did = true; }
+        for (const e of form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="radio"]):not([type="checkbox"]), select, textarea')) {
+          const t = e.id && form.querySelector(`label[for="${CSS.escape(e.id)}"]`);
+          if (!t) continue;
+          t.id = t.id || 'ja-l-' + e.id;
+          did = set(e, 'aria-labelledby', l.id + ' ' + t.id) || did;
+        }
+      }
+      return did;"""
+
+    def start_url(self, row) -> str:
+        m = JOB.match(row["url"])
+        return f"{m[1]}/jobs/{m[2]}" if m else row["url"]
+
+    def form_url(self, page: Page, row) -> str:
+        if not (m := JOB.match(row["url"])):
+            raise Blocked("这个链接里没有岗位编号，请手动投")
+        self._form = f"{m[1]}/apply/{m[2]}-0.php"
+        return self._form
+
+    def next_button(self, snap: Snapshot) -> dict | None:
+        """Once a file is chosen, the resume step's button uploads it instead and the step loads again with the file listed."""
+        if self._entry and (save := next((b for b in snap.buttons if re.match(r"(?i)^save (employer|employment|education|school|institution)\b", caption(b))), None)):
+            return save
+        return next((b for b in reversed(snap.buttons) if b["tag"] == "button" and re.match(r"(?i)^(proceed to next step|upload files)$", caption(b))), None)
+
+    def relevant(self, f: dict) -> bool:
+        if f["kind"] == "file" and self._sent:
+            return False
+        return f.get("label") != "Text Resume" and super().relevant(f)  # the same resume again, as words
+
+    def submit_button(self, snap: Snapshot) -> dict | None:
+        """The list of steps on the left has a link "Submit Application" from the first page on."""
+        found = super().submit_button(Snapshot(**{**vars(snap), "buttons": [b for b in snap.buttons if b["tag"] == "button"]}))
+        return found if self.next_button(snap) is None else None
+
+    def is_success(self, snap: Snapshot) -> bool:
+        return "/apply/thanks.php" in snap.url or super().is_success(snap)
+
+    def tidy(self, page: Page) -> bool:
+        self._sent = page.locator(".uploaded-resumes-container .file").count() > 0
+        self._entry = self._next_entry(page)
+        return super().tidy(page)
+
+    def _next_entry(self, page: Page) -> str:
+        """"Education 2" while a list the site insists on ("You must provide at least 1 …") is shorter than the resume's. One it
+        doesn't insist on stays empty: its form wants a supervisor's name and title, which nobody has given us."""
+        kind, label = {"employment": ("experience", "Work Experience"), "education": ("education", "Education")}.get(self._step(page), ("", ""))
+        name = ""
+        if kind and page.locator("#landingStrip", has_text=re.compile(r"you must provide at least [1-9]", re.I)).count():
+            page.locator("#landingStrip form").first.wait_for(state="attached", timeout=15000)
+            have = page.locator("#landingStrip .panel a.edit").count()
+            if page.locator("#landingStrip .panel .glyphicon-flag").count():  # made by the site from the resume: "required fields missing"
+                raise Blocked("学校或工作经历要在网站自己拆出来的条目里逐条补全，程序还不会，请手动投")
+            if have < len((self._resume or {}).get(kind) or []):
+                name = f"{label} {have + 1}"
+        page.evaluate("(n) => { const b = document.querySelector('#landingStrip'); if (b) b.dataset.jaEntry = n; }", name)
+        return name
+
+    def _statement(self, page: Page, ctx) -> None:
+        """What only the applicant can give is asked for in the last steps: read before anything is filled. Tanimura & Antle's
+        statement releases the employer and everybody it asks from liability, and wants a signature drawn with the mouse; CHFA
+        wants three references."""
+        if self._read or not page.locator("#steps a.step").count():
+            return
+        self._read = True
+        if (people := self._view(page, "references")) and people.select_one("input.required"):
+            raise Blocked("这家必须填推荐人的姓名、电话和邮箱，资料里没有，请手动投")
+        if (said := self._view(page, "disclosure")) is None:
+            return
+        if (binds := binding_sentences(said.get_text("\n"))) and not agreed_with(ctx.row["company"]):
+            raise Blocked(f"申请声明里有约束条款，要你本人决定：{binds[0][:200]}")
+        if said.select_one("canvas.pad"):
+            raise Blocked("最后要用鼠标手写签名，请手动投")
+
+    def _view(self, page: Page, step: str) -> BeautifulSoup | None:
+        """A step as the page itself loads it, without going there."""
+        if not page.locator(f'#steps a.step[data-file="{step}"]').count():
+            return None
+        said = BeautifulSoup(page.evaluate("""async (f) => {
+          const q = new URLSearchParams({n: 'apply', f, csrf_token: (document.querySelector('input[name=csrf_token]') || {}).value || ''});
+          const r = await fetch('/apply/view.php?' + q, {credentials: 'include'});
+          return r.ok ? await r.text() : ''; }""", step), "html.parser")
+        for t in said(["script", "style"]):
+            t.decompose()
+        return said
+
+    def handle_auth(self, page: Page, snap: Snapshot, ctx) -> bool:
+        self._resume = structured(dict(ctx.row).get("resume"))
+        if urlsplit(page.url).path.startswith("/account"):
+            self._go_in(page, ctx)
+            return True
+        if self._contact(page):
+            return True
+        self._statement(page, ctx)
+        return super().handle_auth(page, snap, ctx) or self._pass_over(page, snap, ctx)
+
+    def _pass_over(self, page: Page, snap: Snapshot, ctx) -> bool:
+        """A step that asks nothing (the instructions, the resume once it is listed, a list that may stay empty)."""
+        step, go = self._step(page), page.locator("#landingStrip button#next")
+        if step in ("", "submit") or any(self.relevant(f) for f in snap.fields) or self._entry or not go.count() \
+                or "proceed" not in go.first.inner_text().lower():
+            return False
+        ctx.binds += binding_sentences(page.locator("#landingStrip").inner_text())
+        go.first.click(timeout=10000)
+        for _ in range(60):
+            page.wait_for_timeout(250)
+            if self._step(page) not in ("", step) and page.locator("#landingStrip #next, #landingStrip #previous").count():
+                return True
+        return False
+
+    def _step(self, page: Page) -> str:
+        at = page.locator("#steps a.step.current")
+        return (at.first.get_attribute("data-file") or "") if at.count() else ""
+
+    def _go_in(self, page: Page, ctx) -> None:
+        here = site(page.url)
+        address, password = accounts.login(ctx, here)
+        st = accounts._state(ctx, here)
+        st.passes += 1
+        if st.passes > 2:
+            raise Blocked("ApplicantPro 登录/注册没有成功，请手动投")
+        with accounts._turn(page, here, st):
+            if accounts.known(here, address):
+                form = page.locator("#login")
+                form.locator("#email").fill(address)
+                form.locator("#password").fill(password)
+                form.locator("[type=submit]").first.click()
+                self._signed(page, signing_in=True)
+            else:
+                self._sign_up(page, ctx, address, password)
+                accounts.remember(here, address, "程序注册")
+        page.goto(self._form, wait_until="domcontentloaded", timeout=45000)
+        settle(page, 2500)
+
+    def _sign_up(self, page: Page, ctx, address: str, password: str) -> None:
+        page.locator('a[href="/account/"]').first.click()
+        form, name, contact = page.locator("form#apply"), ctx.profile["name"], ctx.profile["contact"]
+        form.wait_for(timeout=30000)
+        if form.locator("iframe[title*=captcha i], .g-recaptcha, .h-captcha, .cf-turnstile").count():
+            raise Blocked("ApplicantPro 建账号要做真人验证，请手动投")
+        home = contact["address"]
+        for box, value in (("first_name", name["first"]), ("last_name", name["last"]), ("email", address), ("email_confirm", address),
+                           ("contact_number", re.sub(r"^\+1\s*", "", str(contact["phone"]))), ("street1", home["street"]),
+                           ("city", home["city"]), ("zip_code", str(home["zip"])), ("password", password), ("password_confirm", password)):
+            form.locator(f"#{box}").fill(value)
+        for box, want in (("country_id", {"label": home["country"]}), ("state_id", {"label": home["state"]}), ("contact_number_type", {"value": CELL}),
+                          ("applicant_consent_approval", {"value": NO_TEXTS})):
+            sel = form.locator(f"#{box}")
+            if box == "country_id" and sel.locator("option:checked").inner_text().strip() == want["label"]:
+                continue
+            sel.select_option(**want, timeout=10000)
+            page.wait_for_timeout(800 if box == "country_id" else 100)
+        form.locator("#info_use_consent").check()
+        form.locator("#submit_apply").click()
+        self._signed(page)
+        log.info("   ApplicantPro 建好了账号")
+
+    def _signed(self, page: Page, signing_in: bool = False) -> None:
+        end = time.monotonic() + accounts.ANSWER_WAIT
+        while time.monotonic() < end:
+            page.wait_for_timeout(500)
+            try:
+                if page.locator(SIGNED_IN).count():
+                    return
+                if parse_qs(urlsplit(page.url).query).get("error"):
+                    raise Blocked("ApplicantPro 不接受 credentials.txt 的密码，请手动投")
+                if signing_in and (box := page.locator("#login #email")).count() and not box.input_value():
+                    raise Blocked("ApplicantPro 登录没有成功（回到了空的登录页），请手动投")
+                if said := " ".join(page.locator("[id^=message_]:visible, .alert-danger:visible").all_inner_texts()).strip():
+                    raise Blocked(f"ApplicantPro 没有让登录/注册：{' '.join(said.split())[:160]}")
+            except PlaywrightError:
+                pass  # on its way to another page
+        raise Failed("ApplicantPro 登录/注册后没有动静")
+
+    def _contact(self, page: Page) -> bool:
+        """On an employer's site first visited: the profile's contact details again, no way round. Saved as they are, no text messages."""
+        popup = page.locator(POPUP)
+        if not popup.count():
+            return False
+        try:
+            popup.wait_for(state="visible", timeout=2500)
+        except PlaywrightError:
+            return False
+        texts = popup.locator("#applicant_consent_approval")
+        if texts.count() and not texts.input_value():
+            texts.select_option(NO_TEXTS)
+        popup.locator("#info_use_consent").check()
+        popup.locator("#verify_contact_info_button").click()
+        try:
+            popup.wait_for(state="hidden", timeout=20000)
+        except PlaywrightError:
+            raise Failed("ApplicantPro 的联系方式窗口保存不了：" + " ".join(popup.locator("[id^=message_]:visible").all_inner_texts())[:160]) from None
+        settle(page, 1500)
+        return True

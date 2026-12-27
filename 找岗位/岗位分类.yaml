@@ -1,0 +1,47 @@
+# 总表网页上的分类标签，只方便看，不决定收不收、投不投。
+# EasonPilot 清单里的岗位全部进总表，对不上任何一类的归到“其他”。要不要某个方向的岗位，改 EasonPilot 的 settings.yaml 的 focus。
+# 岗位名关键词：岗位名称里出现任意一个，就贴这个标签（不分大小写，写英文）。只贴最先匹配的一个，更具体的写在前面。
+# 搜索词：列表用完、要上网搜新岗位时用的说法。
+
+岗位要求: Summer 2027 实习，地点在美国     # 给 Claude 上网搜索时看的
+
+分类:
+  - 名称: 量化
+    岗位名关键词: [quant, quantitative, trading, trader, systematic]
+    搜索词: [quantitative analyst intern, quantitative research intern, trading analyst intern]
+
+  - 名称: 风险与信贷
+    岗位名关键词: [risk, credit, fraud, underwriting]
+    搜索词: [risk analyst intern, credit risk intern, model risk intern]
+
+  - 名称: 金融与财务
+    岗位名关键词: [finance, financial, fp&a, treasury, fintech, payments, investment, portfolio, pricing]
+    搜索词: [financial analyst intern, FP&A intern, investment analyst intern, fintech analyst intern]
+
+  - 名称: 商业分析
+    岗位名关键词: [business analyst, business analytics, business intelligence, bi, insights, operations analyst, strategy, strategic, consulting, business operations, planning, economic, economics, market intelligence, pmo]
+    搜索词: [business analyst intern, business intelligence intern, strategy analyst intern]
+
+  - 名称: 数据分析与数据科学
+    岗位名关键词: [data analyst, data analytics, data analysis, analytics, data science, data scientist, analyst, analysis, statistics, statistical, decision science, data]
+    搜索词: [data analyst intern, data science intern, analytics intern]
+
+  - 名称: 产品
+    岗位名关键词: [product]
+    搜索词: [product analyst intern, product manager intern]
+
+  - 名称: AI 与机器学习
+    岗位名关键词: [ai, aiml, ml, machine learning, llm, deep learning]
+    搜索词: [applied AI intern, machine learning intern]
+
+# 只用在上网搜到的和 EasonPilot 还没筛过的岗位上：岗位名称里出现这些词就不要
+排除: [investment banking, tax, audit, mba, phd, undergraduate, mechanical, electrical, chemical, civil, hardware, firmware,
+     nursing, clinical, laboratory, failure analysis, financial advisor, financial representative]
+
+只要美国: true        # false：其他国家的岗位也留下（EasonPilot 的列表只有美国岗位）
+# 弹药：总表里还没投、而且能自动投的岗位数。少了就自动去找新的
+低于多少个就去找: 200   # 马上能投的每天要在 200 个以上，不够就一直找；连着 10 小时一个新的都没有，停一天
+补到多少个: 300
+
+每类最多: 15        # 直接运行 find_jobs.py 时，每类最多加多少个还没筛过的
+每次最多读Workday: 10   # Workday 读太快会限流；没读到的仍会列出链接

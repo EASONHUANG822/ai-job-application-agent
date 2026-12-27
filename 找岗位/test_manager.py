@@ -1,0 +1,371 @@
+"""大总管和总核对：不联网，不碰真实数据。"""
+
+from pathlib import Path
+
+import apply_jobs
+import board
+import final_check
+import manager
+import pytest
+from jobagent import config
+from jobagent.apply import runner
+from jobagent.db import DB
+from test_board import b, fake, job  # noqa: F401
+
+PLAN = {**manager.load_plan(), "每天投几个": 3, "分类": [], "实习时间": [], "不投的公司": [], "同一家公司一次最多": 1,
+        "同一家公司一共最多": 1, "先停的系统": None, "Workday进得去的机房": None, "投要注册账号的网站": False, "拿不准也投的岗位": [], "备注": []}
+
+
+def put(b, name, **cols):  # noqa: F811
+    jid = job(b, name, cols.pop("status", board.NEW), cols.pop("ats", "greenhouse"))
+    cols = {"advice": "建议投", "hard": '{"verdict": "符合", "problems": [], "key": "x"}', **cols}
+    b.conn.execute(f"UPDATE jobs SET {', '.join(f'{k} = ?' for k in cols)} WHERE id = ?", (*cols.values(), jid))
+    return jid
+
+
+def test_plan_picks_by_the_rules_and_changes_nothing(b):  # noqa: F811
+    old, new = put(b, "old", found_at="2026-12-01"), put(b, "new", found_at="2026-12-20")
+    soon = put(b, "soon", found_at="2026-11-01", deadline="2026-12-25")
+    put(b, "expired", deadline="2026-12-01"), put(b, "ask", advice="先确认", hard='{"verdict": "拿不准", "problems": [], "key": "x"}'), put(b, "no", advice="不建议投"), put(b, "untagged", advice="")
+    put(b, "before", applied_before=1), put(b, "wd", ats="workday"), put(b, "hand", ats="icims"), put(b, "gone", status=board.CLOSED), put(b, "stuck", trial="12-22 18:11 试填没完成：有必填题答不了")
+    ids = lambda plan, n=9: [r["id"] for r in manager.pick(b, plan, n, "2026-12-23")]  # noqa: E731
+    assert ids(PLAN) == [soon, new, old] and ids(PLAN, 1) == [soon]
+    assert ids({**PLAN, "不投的公司": ["NEW"]}) == [soon, old] and ids({**PLAN, "分类": ["量化"]}) == []
+    assert len(ids({**PLAN, "投要注册账号的网站": True})) == 4
+    b.conn.execute("UPDATE jobs SET company = 'Same' WHERE id IN (?, ?)", (old, new))
+    assert ids(PLAN) == [soon, new]  # 同一家一次只投一个
+    b.conn.execute("UPDATE jobs SET ats = 'other' WHERE id = ?", (new,))
+    b.conn.execute("UPDATE jobs SET company = id")
+    assert ids(PLAN) == [soon, old, new]  # 投成功过的招聘系统排在前面
+    assert not b.rows(board.QUEUED)
+
+
+def test_a_site_that_let_us_in_counts_as_automatic(b, monkeypatch):  # noqa: F811
+    # Oracle 每家公司自己定：某公司让程序进，某公司返回 403
+    monkeypatch.setattr(board, "_UNSUPPORTED", {"oracle"})
+    monkeypatch.setattr(board, "_LET_IN", {"open.fa.ocs.oraclecloud.com"})
+    yes, no = (put(b, n, ats="oracle", url=f"https://{n}.fa.ocs.oraclecloud.com/hcmUI/job/1") for n in ("open", "shut"))
+    assert [r["id"] for r in manager.pick(b, PLAN, 9, "2026-12-23")] == [yes]
+    assert board.how_to_apply("oracle", b.get(yes)["url"]) == "auto" and board.how_to_apply("oracle") == "manual"
+    assert board.how_to_apply("oracle", b.get(no)["url"]) == "manual"
+
+
+def test_queue_takes_only_new_jobs_the_agent_can_send(b):  # noqa: F811
+    a, hand, dropped = put(b, "a"), put(b, "hand", ats="icims"), put(b, "x", status=board.DROPPED)
+    unread, bad = put(b, "unread", hard=""), put(b, "bad", hard='{"verdict": "不符合", "problems": [{"why": "只收本科生"}]}')
+    assert not {unread, bad} & {r["id"] for r in manager.pick(b, PLAN, 9, "2026-12-23")}
+    done, not_done = manager.queue(b, [a, a, hand, dropped, "nope", unread, bad])
+    assert len(done) == 1 and len(not_done) == 5 and "只收本科生" in not_done[-1] and b.get(hand)["status"] == board.NEW
+    assert b.conn.execute("SELECT who FROM log ORDER BY n DESC LIMIT 1").fetchone()[0] == manager.WHO
+
+
+def test_streak_breaks_on_anything_unclear(b, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("panel.running", lambda: [])
+    for name, result in (("a", "submitted"), ("b", "unconfirmed"), ("c", "submitted"), ("d", "submitted")):
+        job(b, name)
+        fake(monkeypatch, {name: result})
+        apply_jobs.run("submit", 99, checked=True)
+    assert manager.clean_streak(b) == 2 and "连续 2 份" in manager.brief(b, PLAN)
+
+
+class LLM:
+    def __init__(self, reply):
+        self.reply, self.asked = reply, []
+
+    def json_chat(self, system, user, max_tokens):
+        self.asked.append((system, user))
+        return self.reply
+
+
+def sheet(file, **kw):
+    return {"url": "https://x", "page_title": "Data Intern", "text": "", "files": [{"label": "Resume", "what": "resume", "file": file}],
+            "fields": [{"label": "Why us?", "kind": "textarea", "value": "I love Globex", "required": True}], **kw}
+
+
+def test_final_check_sees_the_posting_and_blocks_only_definite_mistakes(b):  # noqa: F811
+    jid = put(b, "Acme", jd="Must be graduating in 2028")
+    adb = DB(config.DB_PATH)
+    row = adb.get(jid)
+    adb.close()
+    name = runner.resolve_file(config.profile(), row, "resume", "").name
+    llm = LLM({"stop": ["Why us? 写成了 Globex"], "notes": ["薪资留空"]})
+    assert final_check.check(dict(b.get(jid)), row, sheet(name), llm) == (["Why us? 写成了 Globex"], ["薪资留空"])
+    assert "graduating in 2028" in llm.asked[0][1] and "I love Globex" in llm.asked[0][1]
+    none = LLM({})
+    assert "应该是" in final_check.check(dict(b.get(jid)), row, sheet("Other.pdf"), none)[0][0] and not none.asked
+    assert final_check.check(dict(b.get(jid)), row, sheet("x", files=[]), none)[0] == ["没有看到上传了简历"]
+    with pytest.raises(ValueError):  # 没给结论不算通过
+        final_check.check(dict(b.get(jid)), row, sheet(name), none)
+
+
+def test_blocked_by_the_final_check_goes_back_to_be_fixed(b, monkeypatch):  # noqa: F811
+    jid = job(b, "co")
+
+    def run_apply(db, mode, ids=None, reviewer=None, **kw):
+        assert callable(reviewer)
+        row, qa = db.get(ids[0]), [{"label": runner.REVIEW_LABEL, "kind": "audit", "value": "公司名写错了", "basis": "audit", "error": None}]
+        out = runner.Outcome("blocked", "总核对 agent 发现问题，没有提交：公司名写错了", qa, [], "u")
+        runner._record(db, row, out, mode)
+        return [(row, out)]
+    monkeypatch.setattr(runner, "run_apply", run_apply)
+    apply_jobs.run("submit", 9)
+    r = b.get(jid)
+    assert r["status"] == board.NEW and "公司名写错了" in r["trial"] and "有问题：公司名写错了" in r["final_check"] and b.submitted_today() == 0
+
+
+def test_past_applications_are_checked_from_their_record(b, capsys):  # noqa: F811
+    jid = job(b, "co", board.DONE)
+    adb = DB(config.DB_PATH)
+    qa = [{"label": "Resume", "kind": "file", "value": "resume", "basis": "fact", "error": None, "nth": 0},
+          {"label": "City", "kind": "text", "value": "wrong", "basis": "fact", "error": None, "nth": 0},
+          {"label": "City", "kind": "text", "value": "right", "basis": "fact", "error": None, "nth": 0}]
+    adb.add_attempt(jid, "submit", "submitted", "", qa, [], "u")
+    adb.commit()
+    llm = LLM({"stop": [], "notes": []})
+    assert final_check.past(b, adb, llm=llm) == 0 and "right" in llm.asked[0][1] and "wrong" not in llm.asked[0][1]
+    assert b.get(jid)["final_check"].endswith("通过") and b.get(jid)["status"] == board.DONE
+    adb.close()
+
+
+def test_companies_already_sent_to_are_not_picked_again(b):  # noqa: F811
+    put(b, "sent", status=board.DONE), put(b, "maybe", status=board.UNSURE)
+    again, maybe, other = put(b, "s2"), put(b, "m2"), put(b, "other")
+    b.conn.execute("UPDATE jobs SET company = 'Sent' WHERE id = ?", (again,))
+    b.conn.execute("UPDATE jobs SET company = 'maybe' WHERE id = ?", (maybe,))
+    b.conn.execute("UPDATE jobs SET title = 'BI Intern' WHERE id IN (?, ?)", (again, maybe))
+    assert [r["id"] for r in manager.pick(b, PLAN, 9)] == [other]
+    assert len(manager.pick(b, {**PLAN, "同一家公司一共最多": 3}, 9)) == 3
+
+
+def test_rehearsal_fills_many_and_submits_none(b, monkeypatch, tmp_path):  # noqa: F811
+    good, stuck, bad = put(b, "good"), put(b, "stuck"), put(b, "bad")
+
+    def run_apply(db, mode, ids=None, workers=None, reviewer=None, **kw):
+        assert mode == "dry_run" and set(ids) == {good, stuck, bad} and callable(reviewer)
+        out = {good: runner.Outcome("dry_run", ""), stuck: runner.Outcome("blocked", "有必填题答不了：Any  friends here?；Why?（可在 config/answers.yaml 补充答案后重新排队）"),
+               bad: runner.Outcome("blocked", "总核对 agent 发现问题", [{"label": runner.REVIEW_LABEL, "kind": "audit", "value": "学校错了", "basis": "audit", "error": None}])}
+        return [(db.get(i), out[i]) for i in ids]
+    monkeypatch.setattr(runner, "run_apply", run_apply)
+    monkeypatch.setattr(runner, "write_review", lambda *a: "x")
+    monkeypatch.setattr(apply_jobs, "HERE", tmp_path)  # 不和正在运行的投递抢锁
+    apply_jobs.rehearse([good, stuck, bad])
+    assert [r["id"] for r in manager.pick(b, PLAN, 9, trial="ok")] == [good] and not manager.pick(b, PLAN, 9, trial="none")
+    assert {b.get(i)["status"] for i in (good, stuck, bad)} == {board.NEW} and b.submitted_today() == 0
+    b.conn.execute("UPDATE jobs SET trial = '12-22 试填没完成：有必填题答不了：any friends here?（可在 config/answers.yaml 补充）' WHERE id = ?", (bad,))
+    assert [(q, len(who)) for q, who in manager.questions(b)] == [("Any  friends here?", 2), ("Why?", 1)]
+
+
+def test_auto_runs_without_a_list_but_stops_when_things_go_wrong(b):  # noqa: F811
+    off = {**PLAN, "投之前给我看一眼名单": False}
+    assert manager.auto_block(b, {**PLAN, "投之前给我看一眼名单": True}) and not manager.auto_block(b, off)
+    for k, new in enumerate([board.FAILED] * manager.BRAKE):
+        jid = put(b, f"f{k}", status=board.APPLYING)
+        assert not manager.auto_block(b, off)
+        b.move(jid, new, "投递 agent")
+    assert "先查原因" in manager.auto_block(b, off)
+    b.move(put(b, "hand", status=board.APPLYING), board.MANUAL, "投递 agent")  # 停在提交前的，不算出错，也不算好了
+    assert "先查原因" in manager.auto_block(b, off)
+    b.move(put(b, "good", status=board.APPLYING), board.DONE, "投递 agent")
+    assert not manager.auto_block(b, off)
+    put(b, "u", status=board.UNSURE), put(b, "u2", status=board.UNSURE)
+    assert not manager.auto_block(b, off)  # 一两份放一边，别的接着投
+    put(b, "u3", status=board.UNSURE)
+    assert "没确认" in manager.auto_block(b, off)
+
+
+@pytest.mark.parametrize("outcomes, sent", [
+    (["failed"] * 5, 3),                                     # 连着三份没投成就停
+    (["failed", "failed", "submitted", "failed", "failed"], 5),  # 中间投成一份，重新数
+    (["submitted", "unconfirmed", "submitted"], 3),  # 一份没看到确认：放一边、不重投，别的接着投
+    (["unconfirmed"] * 5, 3),                                # 攒到三份没确认就停，先查邮箱
+    (["blocked"] * 5, 5)])                                   # 停在提交前的不算出错，不到 6 份不停
+def test_a_batch_stops_midway_when_things_go_wrong(b, monkeypatch, outcomes, sent):  # noqa: F811
+    names = [f"co{k}" for k in range(len(outcomes))]
+    ids, calls = [job(b, n) for n in names], []
+    fake(monkeypatch, dict(zip(names, outcomes)), calls)
+    b.conn.execute("UPDATE jobs SET trial = '12-23 试填完成，没有提交'")  # 以前填通过的，这次没投成才算出错
+    apply_jobs.run("submit", 99)
+    assert len(calls) == sent and [b.get(i)["status"] for i in ids[sent:]] == [board.QUEUED] * (len(ids) - sent)
+
+
+def test_six_unfinished_in_a_row_stop_the_batch(b, monkeypatch):  # noqa: F811
+    """连着 6 份都没填完，多半是程序坏了：停下，免得把剩下的好岗位都记成没填完。"""
+    names, calls = [f"co{k}" for k in range(8)], []
+    ids = [job(b, n) for n in names]
+    fake(monkeypatch, dict.fromkeys(names, "failed"), calls)
+    apply_jobs.run("submit", 99)
+    assert len(calls) == 6 and [b.get(i)["status"] for i in ids] == [board.NEW] * 6 + [board.QUEUED] * 2
+
+
+def test_unclear_jobs_are_picked_only_when_listed_in_the_plan(b):  # noqa: F811
+    ask, no = '{"verdict": "拿不准", "problems": [], "key": "x"}', '{"verdict": "不符合", "problems": [], "key": "x"}'
+    yes, other, bad = (put(b, n, advice="先确认", hard=h) for n, h in (("yes", ask), ("other", ask), ("bad", no)))
+    plan = {**PLAN, "拿不准也投的岗位": [yes, bad]}
+    assert [r["id"] for r in manager.pick(b, plan, 9)] == [yes] and not manager.pick(b, {**PLAN, "拿不准也投的岗位": None}, 9) and other
+
+
+def test_stock_counts_only_what_can_really_be_sent(b, monkeypatch):  # noqa: F811
+    soft = put(b, "soft", advice="先确认")  # 没写季节这类，硬性条件符合：照投
+    assert [r["id"] for r in manager.pick(b, PLAN, 9)] == [soft]
+    put(b, "fresh", advice="", hard=""), put(b, "stuck", trial="12-23 试填没完成：x"), put(b, "hand", ats="icims"), put(b, "bad", advice="不建议投")
+    put(b, "ask", advice="先确认", hard='{"verdict": "拿不准", "problems": [], "key": "x"}'), put(b, "before", applied_before=1)
+    twin, done = put(b, "twin"), put(b, "done", status=board.DONE)
+    b.conn.execute("UPDATE jobs SET company = 'soft' WHERE id = ?", (twin,))  # 同一家的第二个，投了第一个就不投了
+    put(b, "again"), b.conn.execute("UPDATE jobs SET company = 'done' WHERE company = 'again'")
+    monkeypatch.setattr(manager, "load_plan", lambda: PLAN)
+    assert manager.stock(b, PLAN) == b.ammo() == 2 and done  # soft 一家，fresh 还没写标签
+
+
+def test_better_jobs_go_first_after_deadlines(b):  # noqa: F811
+    weak, good, unknown, sponsor = put(b, "weak", fit=30), put(b, "good", fit=90, ats="other"), put(b, "unknown", fit=None), put(b, "sponsor", fit=80, sponsor="A")
+    soon, later = put(b, "soon", fit=10, deadline="2026-12-28"), put(b, "later", fit=10, deadline="2027-01-05")
+    ready = put(b, "ready", fit=10, trial="12-23 试填完成，没有提交", final_check="12-23 通过")
+    assert [r["id"] for r in manager.pick(b, PLAN, 9, "2026-12-23")] == [soon, ready, sponsor, good, unknown, weak, later]
+
+
+def test_a_blocked_system_rests_until_its_time(b):  # noqa: F811
+    gh, _ = put(b, "gh"), put(b, "ash", ats="ashby")
+    plan = {**PLAN, "先停的系统": {"ashby": "2026-12-23 22:15"}}
+    assert manager.paused(plan, manager.datetime(2026, 12, 23, 22, 14)) == {"ashby"} and not manager.paused(plan, manager.datetime(2026, 12, 23, 22, 16))
+    plan["先停的系统"]["ashby"] = "2999-01-01 00:00"
+    assert [r["id"] for r in manager.pick(b, plan, 9)] == [gh]
+
+
+def test_three_jobs_per_company_counting_the_ones_already_sent(b):  # noqa: F811
+    jobs = [put(b, f"j{i}", found_at=f"2026-12-{20 - i}") for i in range(4)]
+    put(b, "sent", status=board.DONE), put(b, "mine", status=board.BY_HAND)
+    b.conn.execute("UPDATE jobs SET company = 'Acme', title = 'Data Intern ' || id")
+    plan = {**PLAN, "同一家公司一共最多": 3, "同一家公司一次最多": 9}
+    assert [r["id"] for r in manager.pick(b, plan, 9)] == jobs[:1] and manager.stock(b, plan) == 1  # 已经投了两个，只剩一个名额
+    b.conn.execute("UPDATE jobs SET company = 'Else', applied_before = 1 WHERE status = ?", (board.NEW,))
+    assert len(manager.pick(b, plan, 9)) == 2 == manager.stock(b, plan) and not manager.pick(b, PLAN, 9)  # 本人名单里投过的算一个
+
+
+def test_only_workday_sites_that_let_the_program_in_are_picked(b):  # noqa: F811
+    """wd12 和 myworkdaysite 每次都进得去，wd1、wd3、wd5 每次都要真人验证：先投进得去的，别一开头就撞墙、整个系统歇两小时。"""
+    plan = {**PLAN, "投要注册账号的网站": True, "Workday进得去的机房": ["wd12", "myworkdaysite"]}
+    at = {n: put(b, n, ats="workday", url=f"https://{h}/x/job/{n}_R1") for n, h in (("crowe", "crowe.wd12.myworkdayjobs.com"), ("rli", "wd1.myworkdaysite.com"), ("ge", "ge.wd1.myworkdayjobs.com"), ("nv", "nvidia.wd5.myworkdayjobs.com"))}
+    gh = put(b, "gh")
+    assert {r["id"] for r in manager.pick(b, plan, 9)} == {at["crowe"], at["rli"], gh}
+    assert {r["id"] for r in manager.pick(b, {**plan, "Workday进得去的机房": None}, 9)} == {*at.values(), gh}  # 没写就都投，和以前一样
+
+
+def test_workday_is_rehearsed_only_when_accounts_are_allowed(b, monkeypatch, tmp_path):  # noqa: F811
+    wd, other = put(b, "wd", ats="workday"), put(b, "odd", ats="other")
+    on = {**PLAN, "投要注册账号的网站": True}
+    assert [r["id"] for r in manager.pick(b, on, 9, trial="none")] == [wd] and not manager.pick(b, PLAN, 9, trial="none")
+    seen = {}
+    monkeypatch.setattr(runner, "run_apply", lambda db, mode, **kw: seen.update(kw, mode=mode) or [])
+    monkeypatch.setattr(apply_jobs, "HERE", tmp_path)
+    apply_jobs.rehearse([wd], accounts=True)
+    assert seen["allow_accounts"] is True and seen["mode"] == "dry_run"
+    apply_jobs.rehearse([wd])
+    assert seen["allow_accounts"] is False
+
+
+def test_the_same_job_listed_in_two_cities_is_sent_once(b):  # noqa: F811
+    # 某公司的 Data Science Intern 在纽约和旧金山各挂一条，内容一样
+    sent, twin, other, one, two = put(b, "ny", status=board.DONE), put(b, "sf"), put(b, "ml"), put(b, "a1"), put(b, "a2")
+    b.conn.execute("UPDATE jobs SET company = 'Lyft', title = 'Data Science Intern, Algorithms (SF/NYC)' WHERE id IN (?, ?)", (sent, twin))
+    b.conn.execute("UPDATE jobs SET company = 'Lyft', title = 'ML Intern' WHERE id = ?", (other,))
+    b.conn.execute("UPDATE jobs SET company = 'Acme' WHERE id IN (?, ?)", (one, two))
+    plan = {**PLAN, "同一家公司一共最多": 3, "同一家公司一次最多": 9}
+    got = [r["id"] for r in manager.pick(b, plan, 9)]
+    assert twin not in got and other in got and len({one, two} & set(got)) == 1 and len(got) == 2
+    assert manager.stock(b, plan) == 2
+
+
+def test_one_company_written_two_ways_is_one_company(b):  # noqa: F811
+    # 某公司的同一个岗位投了两次：另一条的公司名多了“LP”
+    sent, twin, other = put(b, "s1", status=board.DONE), put(b, "s2"), put(b, "s3")
+    b.conn.execute("UPDATE jobs SET company = 'Stevens Capital Management', title = 'Quant Intern' WHERE id = ?", (sent,))
+    b.conn.execute("UPDATE jobs SET company = 'Stevens Capital Management LP', title = 'Quant Intern' WHERE id = ?", (twin,))
+    b.conn.execute("UPDATE jobs SET company = 'Hubbell Incorporated / Hubbell Utility Solutions' WHERE id = ?", (other,))
+    plan = {**PLAN, "同一家公司一共最多": 3, "同一家公司一次最多": 9}
+    assert [r["id"] for r in manager.pick(b, plan, 9)] == [other]
+    assert manager.pick(b, {**plan, "不投的公司": ["Hubbell"]}, 9) == []
+
+
+def test_one_careers_page_is_one_company(b):  # noqa: F811
+    # 某公司投了 2 个，某公司投了 1 个，是同一个 Greenhouse 页面：已经满 3 个
+    ids = [put(b, f"p{n}", status=board.DONE if n < 3 else board.NEW) for n in range(4)]
+    for n, jid in enumerate(ids):
+        b.conn.execute("UPDATE jobs SET company = ?, title = title || id, url = ? WHERE id = ?", ("Acme Chips" if n % 2 else "Acme", f"https://job-boards.greenhouse.io/acmechips/jobs/{n}", jid))
+    plan = {**PLAN, "同一家公司一共最多": 3, "同一家公司一次最多": 9}
+    assert manager.pick(b, plan, 9) == [] and manager.stock(b, plan) == 0
+    assert [r["id"] for r in manager.pick(b, {**plan, "同一家公司一共最多": 4}, 9)] == [ids[3]]
+    for url in ("https://job-boards.greenhouse.io/embed/job_app?for=acme&token=1", "https://job-boards.eu.greenhouse.io/acme/jobs/1", "https://jobs.ashbyhq.com/Acme/1-2"):
+        assert manager.employer({"company": "X Inc", "url": url}) == {"x", "招聘页 acme"}
+    assert manager.employer({"company": "X", "url": "https://x.wd1.myworkdayjobs.com/a"}) == {"x"}
+    # 公司自己的招聘网站：几家公司是同一家；招聘系统自己的网址大家共用，不算
+    assert manager.employer({"company": "X", "ats": "successfactors", "url": "https://careers.x.com/job/1/"}) == {"x", "网站 careers.x.com"}
+    assert manager.employer({"company": "X", "ats": "icims", "url": "https://x.icims.com/jobs/1/job"}) == {"x"}
+
+
+def test_lever_waits_for_the_person():
+    # 放开过一次：某公司点提交弹出找图片的验证，本人也点不过去
+    assert board.how_to_apply("lever", "https://jobs.lever.co/acme/1") == "manual" and "lever" not in manager.CAN_REHEARSE
+
+
+def test_new_jobs_on_proven_sites_go_straight_to_submit(b):  # noqa: F811
+    fresh, ready, stuck, other = put(b, "fresh"), put(b, "ready", trial="12-23 试填完成，没有提交", final_check="12-23 通过"), put(b, "stuck", trial="12-23 试填没完成：x"), put(b, "other", ats="other")
+    assert {r["id"] for r in manager.pick(b, PLAN, 9, trial="go")} == {fresh, ready}
+    assert manager.stock(b, PLAN) == 2  # 还没打通的网站不算库存
+
+
+def test_a_limit_for_today_only_ends_by_itself(tmp_path, monkeypatch):
+    """本人只给今天定的上限：今天按小的算，日期过了自动恢复，--max 也不能超过。"""
+    from datetime import date, timedelta
+    path = tmp_path / "plan.yaml"
+    monkeypatch.setattr(manager, "PLAN", path)
+    for day, want in ((date.today(), 65), (date.today() - timedelta(days=1), 100)):
+        path.write_text(f"每天投几个: 100\n只管今天: {{日期: {day}, 最多投: 65}}\n", encoding="utf-8")
+        assert (manager.load_plan()["每天投几个"], manager.only_today(100), manager.only_today(3)) == (want, want, 3)
+    path.write_text("每天投几个: 100\n", encoding="utf-8")
+    assert manager.load_plan()["每天投几个"] == 100
+
+
+def test_refill_looks_beyond_the_known_boards_first(monkeypatch, tmp_path):
+    """补货也看公开职位搜索里新出的。"""
+    ran = []
+    monkeypatch.setattr(manager.subprocess, "run", lambda cmd, **k: ran.append(cmd[2:]) or type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(manager.board.Board, "ammo", lambda self: 10_000), monkeypatch.setattr(manager, "WHOLE", tmp_path / "whole")
+    left = [500]
+    monkeypatch.setattr(manager, "ready", lambda b, plan=None: left[0])
+    assert manager._refill() == 0
+    names = [Path(c[0]).name for c in ran]
+    assert names == ["boards.py", "more_boards.py", "find_jobs.py", "tag.py", "big_list.py", "ask_ahead.py"] and ran[1][1:] == ["--fresh"]
+    left[0] = 5  # 不够 200：整个翻一遍，四小时内只翻一次
+    assert manager._refill() == 0 and ran[7][1:] == ["--sites", "0"] and manager._refill() == 0 and ran[13][1:] == ["--fresh"]
+
+
+def test_a_firm_that_stopped_us_is_not_tried_again_with_its_other_jobs():
+    """INITECH 的同一条款撞了 4 次、某公司的同一题 3 次：条款撞一次、答不了的题撞两次，这家别的岗位就等着；试填通过的照投。"""
+    class B:
+        def __init__(self, *rows): self.all = rows
+        def rows(self, *status): return [r for r in self.all if r["status"] in status]
+    row = lambda who, trial="", status=board.NEW, reason="": {"company": who, "url": f"https://careers.{who.lower()}.com/job/x/1", "ats": "successfactors", "status": status, "trial": trial, "reason": reason}  # noqa: E731
+    q = "12-25 05:21 试填没完成：有必填题答不了：Supervisor Name"
+    got = manager.stuck(B(row("INITECH", "试填没完成：总核对 agent 发现问题：声明里有约束力的条款，要你同意才能签"), row("Once", q), row("Compass", q), row("Compass", q), row("Ferrara"),
+                          row("Hawaii", status=board.MANUAL, reason="表单里有“我是真人”的勾选框，只能你本人点"), row("Done", status=board.DONE, reason="声明里有约束力的条款")))
+    assert {manager.name_key(x) for x in ("INITECH", "Compass", "Hawaii")} <= got and not {manager.name_key(x) for x in ("Once", "Ferrara", "Done")} & got
+
+
+def test_a_site_under_maintenance_is_tried_again_some_hours_later(b):  # noqa: F811
+    from datetime import datetime
+    shut, stuck = put(b, "shut", trial="12-25 21:27 试填没完成：网站在维护，过几个小时程序自己再试"), put(b, "stuck", trial="12-25 21:27 试填没完成：有必填题答不了")
+    assert manager.after_maintenance(b, datetime(2026, 12, 25, 23, 0)) == 0
+    assert manager.after_maintenance(b, datetime(2026, 12, 26, 3, 30)) == 1
+    assert b.get(shut)["trial"] == "" and b.get(stuck)["trial"]
+    b.conn.execute("UPDATE jobs SET trial = '12-31 22:00 试填没完成：网站在维护' WHERE id = ?", (shut,))
+    assert manager.after_maintenance(b, datetime(2027, 1, 1, 5, 0)) == 1
+
+
+def test_sites_under_maintenance_dont_stop_the_line(b, monkeypatch):  # noqa: F811
+    """网站维护不是程序坏了：不算进“连着没填完”，试填通过过的也放回去等着再投。"""
+    names = [f"co{k}" for k in range(8)]
+    ids = [job(b, n) for n in names]
+    b.conn.execute("UPDATE jobs SET trial = '12-23 试填完成，没有提交' WHERE id = ?", (ids[0],))
+    monkeypatch.setattr(apply_jobs.runner, "run_apply", lambda db, mode, ids=None, **kw: [(db.get(ids[0]), apply_jobs.runner.Outcome("failed", "网站在维护，过几个小时程序自己再试", [], [], "u"))])
+    apply_jobs.run("submit", 99)
+    assert {b.get(i)["status"] for i in ids} == {board.NEW} and all("试填没完成：网站在维护" in b.get(i)["trial"] for i in ids)

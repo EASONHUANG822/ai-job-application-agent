@@ -1,0 +1,140 @@
+"""每天读一次公开职位数据集，把名单以外的公司也找一遍：Workday 五千多家，加上程序投得了的另外几个招聘系统。
+
+    EasonPilot/.venv/bin/python 找岗位/dataset.py              # 下载（约 1.6 GB，一两分钟，读完就删）、挑、放进总表。接着运行 tag.py
+    EasonPilot/.venv/bin/python 找岗位/dataset.py --dry        # 只看挑出哪些，什么都不写
+    EasonPilot/.venv/bin/python 找岗位/dataset.py --keep <文件夹>   # 下载好的留在这里，已经有的不再下载
+
+数据是 stapply 公开职位数据集（CC0，不用账号，每天更新一次），带正文，所以不用去问各家网站。来历见 找岗位来源.md。
+方向、排除词、学期、地点都照 more_boards.sift 的规矩；一家公司连总表里还没投的、投过的一起，不超过“同一家公司一共最多”。
+要先装 duckdb：uv pip install --python EasonPilot/.venv/bin/python duckdb
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import tempfile
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import date, timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import boards  # 它先把 EasonPilot/src 放进 sys.path
+import board
+import find_jobs
+import manager
+import more_boards
+import sponsor
+
+DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
+SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "bamboohr", "greenhouse", "ashby")  # 程序真投成过的
+LISTED = ("workday", "greenhouse", "ashby")  # 招聘页名单.json 里收的系统
+STALE = 4  # 数据集几天没重新看过的，可能已经关了
+TAKEN = (board.NEW, board.QUEUED, board.APPLYING, board.DONE, board.UNSURE, board.BY_HAND)
+_US_LINK = re.compile(r"(?i)united-states|\bUSA?\b")
+_INSIDE = re.compile(r"(?i)non-?public|/private\b|/internal|confidential")  # 不对外的招聘页
+_NAMES = {"jobs.bmwgroup.com": "BMW Group"}  # 数据集写错的公司名
+_ENTRY = re.compile(r"\s*\((?:external|college|campus|intern|student|early)[^)]*\)\s*$", re.I)  # An employer (CollegeInternships)
+
+
+def american(place: str, country: str, title: str, url: str) -> bool:
+    """数据集写了国家的听它的；没写的，地点或网址里要看得出在美国。什么都看不出的不要：里面混着马来西亚、新加坡、中国的。"""
+    if country:
+        return country == "US"
+    if place.strip():
+        return bool(sponsor.in_us(place, title) and more_boards._HERE.search(place)) or bool(re.search(r",\s*(%s)\b" % "|".join(sorted(more_boards.rules.US_STATES)), place))
+    return bool(_US_LINK.search(url))
+
+
+def posting(system: str, row: dict, oldest: str) -> dict | None:
+    """数据集的一行 → more_boards.sift 认得的岗位；不是美国实习、太久没更新的是 None。"""
+    title, place, url = " ".join((row["title"] or "").split()), row["location"] or "", row["url"] or ""
+    if not url or not sponsor.INTERN.search(title) or str(row["fetched_at"] or "9") < oldest or _INSIDE.search(url) or not american(place, row["country_iso"] or "", title, url):
+        return None
+    return {"ats": system, "company": _ENTRY.sub("", (row["company"] or "").strip()), "title": title, "url": url, "location": place, "posted": str(row["posted_at"] or ""), "us": True,
+            "from": f"公开职位数据集 stapply（{date.today()}）", "text": row["description"] or ""}
+
+
+def download(folder: Path) -> None:
+    import requests
+
+    def one(system: str) -> None:
+        to = folder / f"{system}.parquet"
+        if to.exists():
+            return
+        part = to.with_suffix(".part")
+        with requests.get(DATA.format(system), headers={"User-Agent": "job-finder/1.0"}, timeout=(10, 120), stream=True) as r, part.open("wb") as f:
+            r.raise_for_status()
+            for block in r.iter_content(1 << 20):
+                f.write(block)
+        part.replace(to)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(one, SYSTEMS))
+
+
+def rows(file: Path):
+    import duckdb
+    with duckdb.connect() as c:
+        cur = c.execute("SELECT url, title, company, location, country_iso, posted_at, fetched_at, description FROM read_parquet(?) WHERE regexp_matches(title, '(?i)intern|co-?op|summer')", [str(file)])
+        names = [d[0] for d in cur.description]
+        while got := cur.fetchmany(5000):
+            yield from (dict(zip(names, r)) for r in got)
+
+
+def opening(url: str) -> str:
+    """Workday 的同一个岗位会挂在校招、社招几个入口上，编号一样：ameren …_034623 和 …_034623-1。别的系统是空的。"""
+    p = urlsplit(url)
+    m = re.search(r"_([A-Za-z]*-?[\d-]*?\d{4,})(?:-\d{1,2})?/?$", p.path) if (p.hostname or "").endswith(".myworkdayjobs.com") else None
+    return f"{p.hostname.split('.')[0]} {m[1]}" if m else ""
+
+
+def cap(new: list[dict], had: list[dict], most: int) -> list[dict]:
+    """一家公司最多 most 个，总表里还没投的、投过的都算。先要标题写明 2027 的。"""
+    room, seen = Counter(), {opening(r["url"]) for r in had} - {""}
+    for r in had:
+        if r["status"] in TAKEN:
+            room.update(manager.employer(r))
+    out = []
+    for j in sorted(new, key=lambda j: ("2027" not in j["title"], "portal" in j["company"].lower())):
+        if (key := opening(j["url"])) in seen:
+            continue
+        who = manager.employer(j)
+        if max(room[k] for k in who) < most:
+            room.update(who)
+            seen |= {key} - {""}
+            out.append(j)
+    return out
+
+
+def with_text(j: dict, get=None) -> dict:
+    """正文就用数据集里的，不去问网站。"""
+    return {**{k: v for k, v in j.items() if k != "text"}, "jd": more_boards.plain(j["text"])}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry", action="store_true", help="只看，不写")
+    ap.add_argument("--keep", type=Path, help="数据留在这个文件夹")
+    a = ap.parse_args()
+    oldest = str(date.today() - timedelta(days=STALE))
+    with tempfile.TemporaryDirectory() as tmp, closing(board.Board()) as b:
+        folder = a.keep or Path(tmp)
+        folder.mkdir(parents=True, exist_ok=True)
+        download(folder)
+        plan, wants = manager.load_plan(), boards.Wants(b)
+        found = (j for s in SYSTEMS for r in rows(folder / f"{s}.parquet") if (j := posting(s, r, oldest)))
+        every, pages, why = more_boards.sift(found, wants, plan, reader=with_text)
+        every = [{**j, "company": _NAMES.get(urlsplit(j["url"]).hostname or "") or j["company"]} for j in every]  # 总表里以前就写错的，sift 会照着写回来
+        new = cap(every, wants.rows, wants.most)
+        print("，".join(f"{k} {n}" for k, n in why.most_common()) + f"；每家最多 {wants.most} 个，留下 {len(new)} 个")
+        for j in new if a.dry else ():
+            print(f"  {j['company']} — {j['title']}（{str(j['location'])[:40]}）{j['url']}")
+        if not a.dry:
+            grown = more_boards.grow({w: p for w, p in pages.items() if w[0] in LISTED and p["focus"]}, f"dataset.py {date.today()}")
+            more_boards.add(new)
+            print(f"总表多了 {more_boards.to_board(b, new)} 个，招聘页名单多了 {grown} 个。接着运行 tag.py 过硬性条件、配简历")
+
+
+if __name__ == "__main__":
+    main()

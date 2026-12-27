@@ -1,0 +1,71 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>岗位总表</title><style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1c1f23;--dim:#5d6670;--line:#dfe3e7;--acc:#0b5cad;--on:#fff;--good:#1b7a3d;--bad:#b3261e;--warn:#8a5300}
+@media(prefers-color-scheme:dark){:root{--bg:#16181b;--fg:#e8eaed;--dim:#a0a8b1;--line:#33383e;--acc:#7db8f5;--on:#10233a;--good:#79cf96;--bad:#f2978f;--warn:#e5b567}}
+body{margin:0 auto;max-width:1080px;padding:20px 16px 60px;background:var(--bg);color:var(--fg);font:15px/1.55 -apple-system,"PingFang SC",sans-serif}
+h1{font-size:22px;margin:0 0 4px}#ammo{margin:0 0 12px}.bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+button,input,select{font:inherit;font-size:14px;padding:5px 11px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit}
+button{cursor:pointer;white-space:nowrap}button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}button.main{background:var(--acc);border-color:var(--acc);color:var(--on)}
+button:disabled{opacity:.5;cursor:default}input{flex:1;min-width:200px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.job{display:grid;grid-template-columns:minmax(0,1fr) fit-content(280px);gap:4px 16px;border-top:1px solid var(--line);padding:12px 0}
+.tag{display:inline-block;font-size:12px;font-weight:600;line-height:1.6;padding:0 7px;margin-right:7px;border:1px solid currentColor;border-radius:4px;vertical-align:1px}.sum{color:var(--warn)}.day{color:var(--acc)}.unk{color:var(--dim)}#term button{font-weight:600}
+.t{font-weight:600}.d{color:var(--dim);font-size:14px;overflow-wrap:anywhere}.w{color:var(--warn);font-size:14px}.links{display:flex;gap:16px;font-size:14px;margin-top:4px}
+a,.jd{color:var(--acc)}.jd{border:0;padding:0;background:none;text-decoration:underline}
+.side{text-align:right}.s{font-weight:600}.good{color:var(--good)}.bad{color:var(--bad)}.warn{color:var(--warn)}.acts{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;margin-top:6px}
+pre{grid-column:1/-1;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;margin:6px 0 0;padding-left:14px;border-left:2px solid var(--line);max-height:60vh;overflow:auto}
+#sort{align-items:center}#all{align-items:center}#all.on{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 0}
+.pick{display:flex;align-items:center;gap:6px;justify-content:flex-end;font-size:14px;margin-top:6px;cursor:pointer}.pick input{flex:none;min-width:0;width:18px;height:18px;accent-color:var(--acc)}
+@media(max-width:640px){.job{grid-template-columns:1fr}.side{text-align:left}.acts,.pick{justify-content:flex-start}}
+</style></head><body><h1>岗位总表</h1><p class="d" id="ammo"></p><p class="d"><a href="/sent">看已投的岗位</a> · <a href="/mail" target="_blank" rel="noopener">看最近的每日汇报</a></p>
+<div class="bar" id="term" role="group" aria-label="实习时间"></div><div class="bar" id="st"></div><div class="bar"><select id="adv" aria-label="建议"></select><select id="res" aria-label="简历"></select><select id="spn" aria-label="担保"></select><select id="cat" aria-label="分类"></select><input id="q" type="search" placeholder="搜索公司、岗位、地点" aria-label="搜索"></div>
+<div class="bar" id="sort" role="group" aria-label="排序"></div><p class="d" id="msg" role="status"></p><main id="list"></main><script>
+const T="__TOKEN__",$=id=>document.getElementById(id),open=new Map();let rows=[],sts=[],st="新找到",term="",busy=false,last="",sort="advice";
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const link=(u,x)=>{const a=el("a","",x);if(/^https?:\/\//.test(u))a.href=u;a.target="_blank";a.rel="noopener noreferrer";return a};
+const HOW={account:"Workday：自动投会用你的邮箱注册账号",manual:"这个网站只能自己投"};
+const ADV={"建议投":"good","先确认":"warn","不建议投":"bad","没读到 JD":"warn"};
+const TERM={"夏季实习":"sum","日常实习":"day","时间没写明":"unk"};
+const SPN={A:["good","接受 CPT，也愿意考虑以后担保"],B:["day","公司近年担保过相近职位，以后的政策没写"],C:["day","接受 CPT，但不转正或以后不担保"],D:["warn","待确认"],E:["bad","明确不收需要担保的人"]},GRP=["优先申请","可积累经验","待确认","跳过"],YN={yes:"是",no:"否",maybe:"可能","":"没写"},QN={cpt:"CPT",convert:"转正",future:"以后担保",exclude:"限制"};
+function spons(r){const i=r.sponsor_info,d=el("details","d"),m=el("summary");m.append(el("span","s "+SPN[r.sponsor][0],"担保 "+r.sponsor),"："+i.why);d.append(m);
+if(sopen.has(r.id))d.open=true;d.ontoggle=()=>d.open?sopen.add(r.id):sopen.delete(r.id);
+d.append(el("div","",`这次实习收 CPT：${YN[i.cpt]} · 能转正：${YN[i.convert]} · 以后担保：${YN[i.future]}`));
+Object.entries(i.quotes).forEach(([k,q])=>d.append(el("div","",`${k.split(" ").map(x=>QN[x]||x).join("")}原句：${q}`)));i.unclear.forEach(q=>d.append(el("div","",`相关原句：${q}`)));
+const h=i.history||{};if(h.error)d.append(el("div","w",h.error));(h.entities||[]).forEach(e=>d.append(el("div","",`${e.name}（${e.place}）：${h.covers} 申报 ${e.cases} 件，相近职位 ${e.related} 件，最近 ${e.last}`+(e.fields.length?`；如 ${e.fields[0].titles}`:""))));
+if(h.source){const x=el("div","",`${h.how?h.how+"。":""}查询日期 ${h.queried}，申报过不等于会担保。`);x.append(link(h.source,"劳工部数据"));d.append(x)}
+if(i.ask.length)d.append(el("div","w","要确认："+i.ask.join("；")));return d}
+const sopen=new Set();
+const pickList=(id,all,k)=>{const c=$(id).value,v=[...new Set(rows.map(r=>r[k]).filter(Boolean))];$(id).replaceChildren(new Option(all,""),...v.map(x=>new Option(x,x)));$(id).value=v.includes(c)?c:"";return $(id).value};
+const CLS={"投递成功":"good","已手动投":"good","没投成":"bad","没确认":"warn","需手动投":"warn"};
+async function load(){if(busy)return;try{const x=await(await fetch("/rows")).text();$("msg").textContent="";if(x===last)return;last=x;const r=JSON.parse(x);rows=r.rows;sts=r.statuses;$("ammo").textContent=`还能自动投的有 ${r.ammo} 个${r.ammo<r.low?"，低于":"。低于"} ${r.low} 个${r.ammo<r.low?"，正在或即将补充新岗位。":"时会自动去找新的。"}`;draw()}catch{$("msg").textContent="总表没有在运行，数据可能不是最新的。"}}
+async function move(r,to,label){if(["已手动投","投递成功"].includes(to)&&!confirm(`${r.company} — ${r.title}\n\n标记为“${to}”？`))return;
+busy=true;const x=await fetch("/move",{method:"POST",headers:{"Content-Type":"application/json","X-Token":T},body:JSON.stringify({ids:[r.id],to})}).catch(()=>null);busy=false;last="";await load();
+if(!x||!x.ok)$("msg").textContent=x&&x.status===403?"网页已过期，请刷新后再点。":"没有改成：这个岗位的状态刚刚变了。"}
+const today=()=>new Date().toLocaleDateString("sv");
+const SORT={advice:"建议优先",found:"最新找到",deadline:"快截止的",fit:"合适度",sponsor:"担保优先"},RANK={"建议投":0,"先确认":1,"没读到 JD":2,"":3,"不建议投":4};
+const late=r=>!r.deadline?1:r.deadline<today()?2:0;
+const SR={A:0,B:1,C:2,D:3,E:4,"":5},rel=r=>r.sponsor_info?.history?.related||0;
+const BY={sponsor:(a,b)=>SR[a.sponsor]-SR[b.sponsor]||rel(b)-rel(a)||BY.found(a,b),found:(a,b)=>b.found_at.localeCompare(a.found_at),deadline:(a,b)=>late(a)-late(b)||(a.deadline||"").localeCompare(b.deadline||"")||BY.found(a,b),fit:(a,b)=>(b.fit??-1)-(a.fit??-1)||BY.found(a,b),advice:(a,b)=>(RANK[a.advice]??3)-(RANK[b.advice]??3)||a.applied_before-b.applied_before||BY.found(a,b)};
+function due(r){if(!r.deadline)return el("span","","没写截止日期");const n=Math.round((Date.parse(r.deadline)-Date.parse(today()))/864e5),[,m,d]=r.deadline.split("-").map(Number);
+const x=el("span",n<0?"s bad":n<=10?"s warn":"s",`${m} 月 ${d} 日截止`+(n<0?"（已过期）":n?`（还有 ${n} 天）`:"（今天）")+(r.deadline_why.startsWith("要核实")?"，要核实":""));x.title=r.deadline_why;return x}
+async function jd(id){if(open.has(id))open.delete(id);else open.set(id,await(await fetch("/jd/"+id)).text());draw()}
+function draw(){const inTerm=rows.filter(r=>!term||r.term===term);
+$("term").replaceChildren(...["",...Object.keys(TERM)].map(t=>{const b=el("button","",`${t||"全部实习"} ${t?rows.filter(r=>r.term===t).length:rows.length}`);b.setAttribute("aria-pressed",t===term);b.onclick=()=>{term=t;draw()};return b}));
+const n={};inTerm.forEach(r=>n[r.status]=(n[r.status]||0)+1);
+$("st").replaceChildren(...["",...sts].filter(s=>!s||n[s]||s===st).map(s=>{const b=el("button","",s?`${s} ${n[s]||0}`:`全部 ${inTerm.length}`);b.setAttribute("aria-pressed",s===st);b.onclick=()=>{st=s;draw()};return b}));
+const c=$("cat").value,cats=[...new Set(rows.map(r=>r.category))];$("cat").replaceChildren(new Option("全部分类",""),...cats.map(x=>new Option(x,x)));$("cat").value=cats.includes(c)?c:"";
+const adv=pickList("adv","全部建议","advice"),res=pickList("res","全部简历","resume");
+const sv=$("spn").value;$("spn").replaceChildren(new Option("全部担保情况",""),...GRP.map(g=>new Option(`${g} ${inTerm.filter(r=>r.group===g&&(!st||r.status===st)).length}`,g)),...Object.keys(SPN).map(g=>new Option(`${g} ${SPN[g][1]}`,g)));$("spn").value=sv;
+const q=$("q").value.trim().toLowerCase(),show=inTerm.filter(r=>(!st||r.status===st)&&(!$("cat").value||r.category===$("cat").value)&&(!adv||r.advice===adv)&&(!res||r.resume===res)&&(!sv||r.group===sv||r.sponsor===sv)&&(!q||(r.company+r.title+r.location).toLowerCase().includes(q))).sort(BY[sort]);
+$("sort").replaceChildren(el("span","d","排序"),...Object.keys(SORT).map(k=>{const b=el("button","",SORT[k]);b.setAttribute("aria-pressed",k===sort);b.onclick=()=>{sort=k;draw()};return b}));
+$("list").replaceChildren(...show.map(r=>{const e=el("article","job"),a=el("div"),b=el("div","side");
+const h=el("div","t");if(r.term){const g=el("span","tag "+TERM[r.term],r.term);g.title=r.term_why;h.append(g)}h.append(r.title);
+const when=el("div","d");when.append(due(r),` · ${r.found_at.slice(5,16).replace("T"," ")} 找到`);a.append(h,el("div","",r.company),el("div","d",[r.category,r.location,r.screen,r.fit==null?"":`合适度 ${r.fit}（参考）`].filter(Boolean).join(" · ")),when);
+if(r.advice||r.note){const x=el("div","d");if(r.advice)x.append(el("span","s "+(ADV[r.advice]||""),r.advice),r.note?"：":"");x.append(r.note||"");a.append(x)}
+if(r.sponsor)a.append(spons(r));if(r.term_why&&r.term!=="夏季实习")a.append(el("div","d",`时间：${r.term_why}`));if(r.resume){const x=el("div","d","简历：");x.append(el("span","s",r.resume),r.resume_why?`（${r.resume_why}）`:"");a.append(x)}if(r.applied_before&&!["已手动投","投递成功"].includes(r.status))a.append(el("div","w","你以前投过这家公司"));if(HOW[r.how]&&["新找到","待投"].includes(r.status))a.append(el("div","w",HOW[r.how]));if(!r.has_jd&&r.problem)a.append(el("div","w",r.problem));
+const l=el("div","links");l.append(link(r.url,"投递链接"));if(r.site)l.append(link(r.site,"公司官网"));if(r.has_jd){const j=el("button","jd",(open.has(r.id)?"收起":"看")+(r.noted?"我记的内容":" JD"));j.onclick=()=>jd(r.id);l.append(j)}a.append(l);
+b.append(el("div","s "+(CLS[r.status]||""),r.status),el("div","d",r.status_at.slice(5,16).replace("T"," ")));if(r.reason)b.append(el("div","d",r.reason));if(r.trial)b.append(el("div","d",r.trial));if(r.final_check)b.append(el("div",r.final_check.includes("有问题")?"w":"d",`总核对：${r.final_check}`));
+const act=el("div","acts");Object.entries(r.moves).forEach(([to,x])=>{const k=el("button",to==="待投"?"main":"",x);k.onclick=()=>{k.disabled=true;move(r,to,x)};act.append(k)});b.append(act);e.append(a,b);
+if(open.has(r.id))e.append(el("pre","",open.get(r.id)));return e}));
+if(!show.length)$("list").append(el("p","d",st==="待投"?"还没有待投的岗位。跟大总管说今天投几个，他会列名单给你。":"这里没有岗位。"))}
+$("adv").onchange=$("res").onchange=$("spn").onchange=$("cat").onchange=$("q").oninput=draw;load();setInterval(load,5000);
+</script></body></html>

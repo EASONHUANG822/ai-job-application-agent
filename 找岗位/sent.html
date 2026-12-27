@@ -1,0 +1,42 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>已投的岗位</title><style>
+:root{color-scheme:light dark;--bg:#f6f7f8;--card:#fff;--fg:#1c1f23;--dim:#5d6670;--line:#dfe3e7;--acc:#0b5cad;--on:#fff;--good:#1b7a3d;--bad:#b3261e;--warn:#8a5300}
+@media(prefers-color-scheme:dark){:root{--bg:#16181b;--card:#1e2125;--fg:#e8eaed;--dim:#a0a8b1;--line:#33383e;--acc:#7db8f5;--on:#10233a;--good:#79cf96;--bad:#f2978f;--warn:#e5b567}}
+*{box-sizing:border-box}body{margin:0 auto;max-width:900px;padding:16px 14px 60px;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,"PingFang SC",sans-serif;overflow-wrap:anywhere}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:6px 14px;flex-wrap:wrap}h1{font-size:21px;margin:0}h2{font-size:15px;margin:20px 0 6px}p{margin:0}
+.d{color:var(--dim);font-size:13.5px}a{color:var(--acc)}
+.nums{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}.nums div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:7px 10px}.nums b{display:block;font-size:20px;line-height:1.3;font-variant-numeric:tabular-nums}
+.bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}button,input{font:inherit;font-size:14px;padding:5px 11px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:inherit}
+input{flex:1 1 220px;min-width:0}button{cursor:pointer;white-space:nowrap}button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+details.job{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:6px}
+details.job>summary{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;padding:9px 13px;cursor:pointer;list-style:none}details.job>summary::-webkit-details-marker{display:none}
+.co{font-weight:600}.side{text-align:right}.tag{font-size:13px;font-weight:600}.good{color:var(--good)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+.in{padding:4px 13px 13px;border-top:1px solid var(--line)}.links{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;margin:8px 0}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}td{border-top:1px solid var(--line);padding:5px 10px 5px 0;vertical-align:top;white-space:pre-wrap}td:first-child{width:45%;color:var(--dim)}
+@media(max-width:560px){.nums{grid-template-columns:repeat(2,minmax(0,1fr))}details.job>summary{grid-template-columns:1fr}.side{text-align:left}}
+</style></head><body><header><h1>已投的岗位</h1><span class="d"><a href="/room">作战室</a> · <a href="/">岗位总表</a> · <a href="/sent.csv" download="已投的岗位.csv">下载成表格</a></span></header>
+<div class="nums" id="nums"></div><div class="bar" id="tabs" role="group" aria-label="看哪些"></div><div class="bar"><input id="q" type="search" placeholder="搜公司、岗位、地点" aria-label="搜公司、岗位、地点"></div>
+<p class="d" id="msg" role="status">正在读……</p><main id="list"></main><script>
+const $=id=>document.getElementById(id),el=(t,c,...kids)=>{const e=document.createElement(t);if(c)e.className=c;kids.flat().forEach(k=>k!=null&&k!==""&&e.append(k));return e};
+const link=(u,x)=>{if(!/^(https?:\/\/|\/sent\/)/.test(u||""))return null;const a=el("a","",x);a.href=u;a.target="_blank";a.rel="noopener noreferrer";return a};
+const day=n=>{const d=new Date();d.setDate(d.getDate()-n);return d.toLocaleDateString("sv")};
+const TONE={interview:"good",assessment:"warn",rejection:"bad"},news=r=>r.reply.kind&&r.reply.kind!=="applied";
+const TABS={all:["全部",()=>true],today:["今天",r=>r.at.startsWith(day(0))],yes:["昨天",r=>r.at.startsWith(day(1))],bot:["程序投的",r=>!r.mine],me:["你自己投的",r=>r.mine],reply:["公司有消息的",news]};
+let rows=[],tab="all",last="";const opened=new Set(),got=new Map();
+async function fill(r,box){if(!r.filled){box.replaceChildren(el("p","d","这份是你自己投的，程序没有填写记录。"),el("div","links",link(r.url,"看岗位")));return}
+if(!got.has(r.id)){box.replaceChildren(el("p","d","正在读……"));try{const x=await fetch("/sent/one/"+r.id);if(!x.ok)throw 0;got.set(r.id,await x.json())}catch{box.replaceChildren(el("p","d","没读到，收起来再点一次。"));return}}
+const x=got.get(r.id),t=el("table");x.answers.forEach(a=>t.append(el("tr","",el("td","",a.q),el("td","",a.a,a.bad?el("span","warn","（网页没收下这一格，或后来不用填了）"):null))));
+box.replaceChildren(...[r.reply.text?el("p","",`${r.reply.at} 来信：${r.reply.text}`):null,el("div","links",link(r.url,"看岗位"),...x.shots.map(s=>link(`/sent/shot/${x.n}/${s.i}`,s.name+"截图"))),el("p","d",`填了 ${x.answers.length} 格：`),t].filter(Boolean))}
+function card(r){const box=el("div","in"),d=el("details","job",el("summary","",el("div","",el("div","co",r.company),el("div","",r.title),el("div","d",r.location)),
+el("div","side",r.unsure?el("div","tag warn","没看到确认页，在查"):el("div","tag "+(news(r)?TONE[r.reply.kind]:"good"),news(r)?r.reply.label:"投递成功"),el("div","d",[news(r)?"":r.reply.label,r.at.slice(11),r.resume&&r.resume+"简历",r.mine?"你自己投的":""].filter(Boolean).join(" · ")))),box);
+d.ontoggle=()=>{if(d.open){opened.add(r.id);fill(r,box)}else opened.delete(r.id)};if(opened.has(r.id))d.open=true;return d}
+function draw(){const n=k=>rows.filter(TABS[k][1]).length;
+$("nums").replaceChildren(...[["一共投了",rows.length],["今天",n("today")],["程序投的",n("bot")],["你自己投的",n("me")]].map(([t,v])=>el("div","",el("b","",String(v)),el("span","d",t))));
+$("tabs").replaceChildren(...Object.keys(TABS).map(k=>{const b=el("button","",`${TABS[k][0]} ${n(k)}`);b.setAttribute("aria-pressed",k===tab);b.onclick=()=>{tab=k;draw()};return b}));
+const q=$("q").value.trim().toLowerCase(),show=rows.filter(r=>TABS[tab][1](r)&&(!q||(r.company+" "+r.title+" "+r.location).toLowerCase().includes(q))),days=new Map();
+show.forEach(r=>{const k=r.at.slice(0,10);days.has(k)?days.get(k).push(r):days.set(k,[r])});
+$("list").replaceChildren(...[...days].flatMap(([k,v])=>{const[,m,d]=k.split("-").map(Number);return[el("h2","",(k?`${m} 月 ${d} 日`:"没写日期的")+`（${v.length} 个）`),...v.map(card)]}));
+$("msg").textContent=show.length?"投递成功：提交后网站显示已经收到。已收到确认信：公司还发了邮件，有些公司不发。点开一个，看填了什么、确认页截图。":"没有符合的。"}
+async function load(){try{const x=await(await fetch("/sent/data")).text();if(x===last)return;last=x;rows=JSON.parse(x);draw()}catch{$("msg").textContent="没连上，过一会儿自己会再试。"}}
+$("q").oninput=draw;load();setInterval(load,10000);
+</script></body></html>

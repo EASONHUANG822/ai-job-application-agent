@@ -1,0 +1,694 @@
+"""Avature's application pages (ats_avature_form.py), as small local pages with a made-up applicant. No network."""
+from types import SimpleNamespace
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+from jobagent import config
+from jobagent.apply import accounts, adapters, answers, ats_avature_form, forms, runner
+from jobagent.apply.adapters import Blocked, Failed, Skip
+from jobagent.apply.ats_avature import Avature
+
+K = "https://jobs.acme.test/en_US/careers/"  # the employer's own address: the job list knows that it is Avature
+JOB = K + "JobDetail/Data-Intern/7"
+ADDRESS, PASSWORD = "alex.rivera@example.com", "Correct-Horse-9"
+PASSWORDS = "<label>Password<input type=password></label><label>Password confirmation<input type=password></label>"
+
+
+def bar(at, of=3, old=False):
+    """The two kinds of bar: an employer's, and an employer's."""
+    lis = [f"<li class='{'regStepCurrent' if old else 'list__item--current'}'>" if i == at else "<li>" for i in range(1, of + 1)]
+    return f"<ul class='{'registrationSteps' if old else 'list--steps'}'>{'x</li>'.join(lis)}x</li></ul>"
+
+
+def wizard(body, after="", at=0, button="Continue", top=""):
+    """A page of the form: which page it is, where the site goes after it, and the resume that came first."""
+    to = f"""<input type=hidden name=referer value='"{K}{after}?jobId=7"'>""" if after else ""
+    return (f"{top}<form onsubmit='return false'><input type=hidden name=currentStepIndex value={at}>{to}<input type=hidden name=uploadedResumeId value=5>"
+            f"{body}<button type=button onclick='sent()'>{button}</button></form><script>function sent() {{ document.title = 'sent' }}</script>")
+
+
+NAME = "<label>First Name<input id=n required></label>"
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def site(browser, monkeypatch):
+    """(page, adapter, ctx) at an address, for {name of the page: html}."""
+    accounts._path().unlink(missing_ok=True)
+    monkeypatch.setattr(adapters, "settle", lambda page, ms=0: page.wait_for_timeout(60))
+    context = browser.new_context()
+
+    def serve(at, pages, **kw):
+        context.route("**/*", lambda r: r.fulfill(content_type="text/html; charset=utf-8", body=pages.get(r.request.url.split("?")[0].rsplit("/", 1)[-1], "<h1>none</h1>")))
+        page = context.new_page()
+        page.goto(K + at)
+        row = {"id": "job1", "company": "Acme", "url": JOB, "ats": "avature", "resume": "SDE", "title": "Data Intern"}
+        ctx = SimpleNamespace(**{"mode": "dry_run", "accounts_in_dry_run": True, "credentials": (ADDRESS, PASSWORD), "profile": config.profile(), "row": row, "headed": False,
+                                 "qa": [], "mailbox": None, "guest_tried": False, "resume_pdf": None, "db_path": None, "submit_clicked": False, "part_sent": False} | kw)
+        return page, adapters.adapter_for("avature", JOB), ctx
+    yield serve
+    context.close()
+    accounts._path().unlink(missing_ok=True)
+
+
+def buttons(page, a, ctx):
+    """What check() leaves for the runner: the words on the button for the next page, and on the one that sends the application."""
+    a.check(page, forms.snapshot(page, None), ctx)
+    snap = forms.snapshot(page, None)
+    return tuple((b or {}).get("text") for b in (a.next_button(snap), a.submit_button(snap)))
+
+
+def test_the_employers_own_address_is_avature_too():
+    assert isinstance(adapters.adapter_for("avature", JOB), Avature)
+    assert adapters.adapter_for("avature", JOB) is not adapters.adapter_for("avature", JOB)  # it remembers things about one job
+    assert not isinstance(adapters.adapter_for("other", JOB), Avature)
+
+
+# ------------------------------------------------------------------ which button sends it
+
+@pytest.mark.parametrize("html, want", [
+    (wizard(NAME, "Success", top=bar(1)), ("Continue", None)),
+    (wizard(NAME, "Success", top=bar(3), button="Submit"), (None, "Submit")),
+    (wizard(NAME, "Success", top=bar(2, old=True), button="Next"), ("Next", None)),
+    (wizard(NAME, "Success", top=bar(3, old=True), button="Next"), (None, "Next")),
+    (wizard(NAME, "AdditionalQuestions2"), ("Continue", None)),
+    (wizard(NAME, "Success"), (None, "Continue")),
+    (wizard(NAME), (None, "Continue")),
+    (wizard(NAME, "ApplicationForm4", top=bar(4, 5), button="Submit"), (None, "Submit")),
+], ids=["Lenovo-1", "Lenovo-last", "Phoenix-2", "Phoenix-last", "Maximus-no-bar", "Maximus-last", "nothing-said", "Delta-survey-after"])
+def test_which_button_may_send_the_application(site, html, want):
+    assert buttons(*site("ApplicationForm?jobId=7", {"ApplicationForm": html})) == want
+
+
+def click_submit(page, a, ctx, text):
+    a.check(page, forms.snapshot(page, None), ctx)
+    return runner._submit(page, a, a.submit_button(forms.snapshot(page, None)), ctx, [], [], lambda tag: None)
+
+
+@pytest.mark.parametrize("button, part_sent", [("Next", False), ("Submit", True)])
+def test_a_page_after_the_one_taken_for_the_last_is_filled_too(site, button, part_sent):
+    """An employer's last step can hold several pages; an employer has a survey behind its "Submit"."""
+    second = wizard("<label>Gender<input></label>", "Success", top=bar(3), at=1, button="Next")
+    first = wizard(NAME, "Success", top=bar(3), button=button).replace("document.title = 'sent'", "location.href = 'Second'")
+    page, a, ctx = site("ApplicationForm?jobId=7", {"ApplicationForm": first, "Second": second})
+    assert click_submit(page, a, ctx, button) is None and page.url.endswith("/Second")
+    assert ctx.submit_clicked is ctx.part_sent is part_sent
+
+
+def test_the_page_after_the_last_is_a_success(site):
+    last = wizard(NAME, "Success", top=bar(3), button="Next").replace("document.title = 'sent'", "location.href = 'Success'")
+    page, a, ctx = site("ApplicationForm?jobId=7", {"ApplicationForm": last, "Success": "<h1>Thank you for applying</h1>"})
+    a.new_account = a.site(ctx), ADDRESS
+    assert click_submit(page, a, ctx, "Next").status == "submitted"
+    assert list(accounts.accounts()) == ["avature:jobs.acme.test"]  # made with the application, so remembered only now
+
+
+def test_a_form_sent_back_is_not_a_success(site):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": "<p>Thank you for your application. Please answer:</p>" + wizard(NAME)})
+    assert not a.is_success(forms.snapshot(page, None))
+
+
+# ------------------------------------------------------------------ the new account
+
+def test_the_new_password_is_filled_and_never_shown_to_the_llm(site):
+    page, a, ctx = site("Register?jobId=7", {"Register": f"<a href='{K}Login?jobId=7'>Login</a>" + wizard(NAME + PASSWORDS, "AdditionalQuestions")})
+    assert not a.handle_auth(page, forms.snapshot(page, None), ctx)  # a step of the application, not a page of its own
+    a.prepare(page, ctx)
+    assert page.locator("input[type=password]").evaluate_all("es => es.map(e => e.value)") == [PASSWORD] * 2
+    assert [f["label"] for f in forms.snapshot(page, None).fields if a.relevant(f)] == ["First Name"] and page.input_value("#n") == ""
+    assert not a.handle_auth(page, forms.snapshot(page, None), ctx) and not accounts.accounts()  # nothing is registered yet
+
+
+@pytest.mark.parametrize("top, saved", [("<a href='MyProfile'>My profile</a>", True), ("<a href='https://jobs.acme.test/en_US/careers/Login'>Login</a>", False)])
+def test_the_account_counts_once_the_site_shows_us_signed_in(site, top, saved):
+    page, a, ctx = site("AdditionalQuestions?jobId=7", {"AdditionalQuestions": top + wizard(NAME)})
+    a.new_account = a.site(ctx), ADDRESS
+    assert not a.handle_auth(page, forms.snapshot(page, None), ctx) and bool(accounts.accounts()) is saved
+
+
+def refused(why):
+    return f"<a href='{K}Login?jobId=7'>Login</a><div class='error' role=alert>{why}</div>" + wizard(NAME + PASSWORDS)
+
+
+def test_a_password_the_site_refuses_is_the_persons(site):
+    page, a, ctx = site("Register?jobId=7", {"Register": refused("The password doesn't meet the security requirements")})
+    a.new_account = a.site(ctx), ADDRESS
+    with pytest.raises(Blocked, match="不符合") as e:
+        a.handle_auth(page, forms.snapshot(page, None), ctx)
+    assert PASSWORD not in str(e.value) and not accounts.accounts()
+
+
+def test_an_address_the_site_knows_signs_in_instead(site):
+    page, a, ctx = site("Register?jobId=7", {
+        "Register": refused("An account with this email address already exists"), "7": f"<a href='{K}ApplicationMethods?jobId=7'>Apply now</a>",
+        "ApplicationMethods": f"<a href='{K}Login?jobId=7'>Login</a><form id=manualRegisterMethodsForm><label>From Device<input type=file></label></form>",
+        "Login": "<form><label>Email<input type=email></label><label>Password<input type=password></label><button type=button onclick=\"location='ApplicationForm'\">Login</button></form>",
+        "ApplicationForm": wizard(NAME)})
+    a.new_account = a.site(ctx), ADDRESS
+    for _ in range(4):
+        if not a.handle_auth(page, forms.snapshot(page, None), ctx):
+            break
+    assert page.url == K + "ApplicationForm" and a.new_account is None and list(accounts.accounts()) == ["avature:jobs.acme.test"]
+
+
+def test_the_sites_own_error_page_stops(site):
+    page, a, ctx = site("Error", {"Error": "<h1>Page not found</h1>"})
+    with pytest.raises(Failed, match="打不开"):
+        a.handle_auth(page, forms.snapshot(page, None), ctx)
+
+
+APPLIED = "<p>You have already applied to this position. <a href='{0}Profile'>Click here</a> to view your application status or continue your application.</p>".format(K)
+MINE = "<table><tr><td><a href='{0}ApplicationForm3?jobId=70'>Application Not Complete</a><tr><td><a href='{0}ApplicationForm3?jobId=7'>{1}</a></table>"
+
+
+def test_a_draft_from_an_earlier_run_is_filled_again_from_its_first_questions(site):
+    """An employer says "already applied" of a draft too: the real run after a trial would have been given up as done."""
+    page, a, ctx = site("ApplicationConfirmation?jobId=7", {
+        "ApplicationConfirmation": APPLIED, "Profile": MINE.format(K, "Application Not Complete (Step 2 of 3)"), "ApplicationForm2": wizard(NAME)})
+    snap = forms.snapshot(page, None)
+    assert a.already_applied(snap) is None and a.handle_auth(page, snap, ctx) and page.url == K + "ApplicationForm2?jobId=7"
+    page.goto(K + "ApplicationConfirmation?jobId=7")
+    with pytest.raises(Failed, match="草稿"):  # led back again: not round in circles
+        a.handle_auth(page, forms.snapshot(page, None), ctx)
+
+
+def test_an_application_that_was_sent_is_not_a_draft(site):
+    page, a, ctx = site("ApplicationConfirmation?jobId=7", {"ApplicationConfirmation": APPLIED, "Profile": MINE.format(K, "Application submitted")})
+    with pytest.raises(Skip, match="已经申请过"):
+        a.handle_auth(page, forms.snapshot(page, None), ctx)
+
+
+def test_a_robot_box_on_an_early_page_is_the_persons(site, monkeypatch):
+    page, a, ctx = site("Register?jobId=7", {"Register": wizard(NAME)})
+    a.save(page, ctx)
+    real = forms.snapshot
+    monkeypatch.setattr(forms, "snapshot", lambda *args: SimpleNamespace(**vars(real(*args)) | {"captcha_box": "open"}))
+    with pytest.raises(Blocked, match="只能你本人点"):
+        a.save(page, ctx)
+    assert page.title() != "sent"
+
+
+# ------------------------------------------------------------------ what goes in the boxes
+
+SKILLS = ("<label id=s-label for=s>Skills</label><select id=s multiple class=select2-hidden-accessible style='position:absolute;width:1px;height:1px;border:0;padding:0'>"
+          "%s</select><span class='select2-selection select2-selection--multiple' role=combobox tabindex=0 aria-labelledby=s-label>%s"
+          "<input class=select2-search__field id=s-search__field></span>")
+
+
+def skills(*tags):
+    return SKILLS % ("".join(f"<option selected>{t}</option>" for t in tags), "".join(f"<li class=select2-selection__choice title='{t}'>{t}</li>" for t in tags))
+
+
+def test_only_the_resumes_own_skills_stay(site, monkeypatch):
+    monkeypatch.setattr(ats_avature_form, "structured", lambda kind: {"skills": {"All": ["Python (pandas, NumPy)", "SQL", "Go", "Docker"]}})
+    tags = ["Python", "Hardwood Flooring", "Pandas Library", "Structured Query Language", "Python", "Debt", "Go", "Docker"]
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(skills(*tags))})
+    assert a.prepare(page, ctx)
+    kept = page.locator("#s").evaluate("s => [...s.selectedOptions].map(o => o.text)")
+    assert kept == ["Python", "Pandas Library", "Structured Query Language", "Go", "Docker"]
+    page.locator("li.select2-selection__choice").evaluate_all("(es, kept) => es.forEach((e, i) => { if (!kept.includes(e.title) || i === 4) e.remove() })", kept)
+    assert not a.prepare(page, ctx)  # nothing left to do
+    box, = [f for f in forms.snapshot(page, None).fields if a.relevant(f)]  # its search box isn't another field
+    assert box["value"] == ", ".join(kept) and a.filled(box)
+
+
+def test_the_tags_already_chosen_are_not_the_choices(site):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(skills("Hardwood Flooring") + "<ul role=listbox><li role=option>English</li><li role=option>Chinese</li></ul>")})
+    assert "Hardwood Flooring" not in page.evaluate(forms._OPTIONS_JS)
+
+
+@pytest.mark.parametrize("label, stays, becomes", [
+    ("Annual Gross Salary Expectation", "38", "79040"), ("Hourly pay expectation", "38", "38"), ("Annual salary expectation", "80000", "80000")])
+def test_the_hourly_figure_is_not_a_years_pay(site, monkeypatch, label, stays, becomes):
+    monkeypatch.setattr(answers, "expected_pay", lambda profile: {"amount": 38, "per": "hour"})
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(f"<label>{label}<input id=pay value={stays}></label>")})
+    ctx.profile = ctx.profile | {"posted_pay": {"amount": 38, "per": "hour"}}
+    ctx.qa = [{"label": label, "value": "$38 per hour"}]
+    a.check(page, forms.snapshot(page, None), ctx)
+    assert page.input_value("#pay") == becomes and (ctx.qa[0]["value"] == "79040") is (becomes == "79040")
+
+
+def test_a_list_for_several_answers_takes_them_all(site):
+    """An employer: "select all that apply" got a single answer."""
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(
+        "<label for=m>Which do you know (select all that apply)? *</label><select id=m multiple required><option>Python</option><option selected>SAS</option><option>SQL</option></select>")})
+    f, = [f for f in forms.snapshot(page, None).fields if a.relevant(f)]
+    assert (f["kind"], f["options"], f["value"], f["required"]) == ("checkbox", ["Python", "SAS", "SQL"], ["SAS"], True)
+    assert forms.fill_field(page, f, [], None) is None and forms.fill_field(page, f, ["Python", "SQL"], None) is None
+    assert page.locator("#m").evaluate("s => [...s.selectedOptions].map(o => o.text)") == ["Python", "SQL"]
+
+
+def test_the_employers_own_site_is_a_source():
+    assert answers.own_site_option("Maximus", ["Indeed", "Maximus_Website"]) == "Maximus_Website"
+    assert answers.own_site_option("Delta", ["Delta Career Site", "Other"]) == "Delta Career Site"
+    assert answers.own_site_option("NVIDIA", ["Kaggle", "NVIDIA.COM"]) == "NVIDIA.COM" and answers.own_site_option("PTC", ["Indeed", "PTC Corp Site"]) == "PTC Corp Site" and answers.own_site_option("NVIDIA", ["NVIDIA employee"]) is None
+    assert answers.own_site_option("Acme", ["Other company website", "Acme employee referral"]) is None
+    assert answers.own_site_option("Meijer", ["Direct Source", "Job Board: Circa", "JobRx", "jobs.meijer.com"]) == "jobs.meijer.com"
+    cwan = "https://clearwateranalytics.wd1.myworkdayjobs.com/x/job/1"
+    assert answers.own_site_option("CWAN", ["Glassdoor", "Clearwater Analytics Website"], cwan) == "Clearwater Analytics Website"
+    assert answers.own_site_option("CWAN", ["Glassdoor Website", "Clearwater Website", "monster.com", "jobs.cwan.evil.com"], cwan) is None
+    som = "https://som.wd5.myworkdayjobs.com/external/job/1"
+    assert answers.own_site_option("Skidmore, Owings & Merrill (SOM)", ["CareerBuilder.com", "HotJobs.com", "SOM.com", "SOM Employee / Partner"], som) == "SOM.com"
+    assert answers.own_site_option("Shaw Industries Group", ["ZipRecruiter", "Shawinc.jobs"], "https://shawinc.wd1.myworkdayjobs.com/1") == "Shawinc.jobs"
+    assert answers.own_site_option("Shaw Industries Group", ["indeed.jobs", "Shawinc.jobs"], "https://example.com/1") is None
+    assert answers.own_site_option("Skidmore, Owings & Merrill (SOM)", ["som.org"], som) is None and answers.own_site_option("Acme", ["jobs.com"], "https://jobs.icims.com/1") is None
+    assert answers.own_site_option("Meijer", ["indeed.com", "meijer.jobboard.com"], "https://meijer.wd5.myworkdayjobs.com/1") is None
+
+
+def test_a_registration_page_whose_button_says_confirm(browser):
+    """Cancel and Confirm under the new account's boxes."""
+    from jobagent.apply import accounts
+    page = browser.new_page()
+    page.set_content("""<h1>Registration</h1><form><label>Email<input type="email"></label><label>Password<input type="password" autocomplete="new-password"></label>
+      <label>Password confirmation<input type="password" autocomplete="new-password"></label><button type="reset">Cancel</button><button>Confirm</button></form>""")
+    out = page.evaluate(accounts._FORMS_JS)
+    assert out["register"] and out["register_button"] and page.locator('[data-ja-acc="new-go"]').inner_text() == "Confirm"
+
+
+def test_a_box_whose_label_lies_under_something_is_ticked_itself(browser):
+    """An employer."""
+    from jobagent.apply import forms
+    page = browser.new_page()
+    page.set_content("""<div style="position:relative"><input type="checkbox" id="c" data-ja-id="f1"><label for="c">I agree</label>
+      <div style="position:absolute;inset:0;background:#fff"></div></div>""")
+    forms._set_input_checked(page, "f1")
+    assert page.locator("#c").is_checked()
+
+
+SEARCHED = """<label for=c id=c-label>Country/Region of citizenship *</label><div><select id=c class=select2-hidden-accessible
+ style='position:absolute;width:1px;height:1px;border:0;padding:0'><option></option></select>
+ <span class='select2-container' id=box><span class='select2-selection select2-selection--single' role=combobox aria-haspopup=true aria-required=true tabindex=0
+ aria-labelledby=c-label id=sel>Select an option</span></span></div>
+ <span class='select2-container' id=drop></span>
+ <script>const ALL = [%s], sel = document.getElementById('sel'), drop = document.getElementById('drop');
+ const li = (t, c) => `<li class='select2-results__option ${c || ''}' role=option>${t}</li>`;
+ const PAGE = %d; let shown = PAGE, last = '';
+ const show = (q) => { const hits = ALL.filter((t) => t.toLowerCase().startsWith(q.toLowerCase()));
+   if (q !== last) shown = PAGE; last = q;
+   drop.querySelector('ul').innerHTML = hits.slice(0, shown).map((t) => li(t)).join('') + (hits.length > shown ? li('Loading more results…', 'select2-results__option--load-more') : '') || li('No results found'); };
+ const shut = () => { drop.innerHTML = ''; drop.classList.remove('select2-container--open'); };
+ sel.onclick = () => { drop.classList.add('select2-container--open'); drop.innerHTML = "<input class='select2-search__field' type=search><ul class='select2-results__options' style='height:40px;overflow:auto' role=listbox></ul>";
+   last = null; const ul = drop.querySelector('ul'); ul.onscroll = () => { if (ul.scrollTop && ul.scrollTop + ul.clientHeight >= ul.scrollHeight - 5) setTimeout(() => { shown += PAGE; show(last); }, 300); };
+   show(''); const i = drop.querySelector('input'); let late; i.focus();
+   i.oninput = () => { clearTimeout(late); late = setTimeout(() => { drop.querySelector('ul').innerHTML = li('Searching…', 'loading-results'); setTimeout(() => show(i.value), 200); }, 800); }; };
+ drop.onclick = (e) => { if (!e.target.matches('li')) return; sel.textContent = e.target.textContent;
+   document.getElementById('c').innerHTML = `<option value=1 selected>${e.target.textContent}</option>`; shut(); };
+ document.onkeydown = (e) => { if (e.key === 'Escape') shut(); };</script>"""
+COUNTRIES = ["Afghanistan", "Åland Islands", "Antarctica", "Antigua and Barbuda", "Argentina", "Armenia", "Aruba", "Australia", "Austria", "Azerbaijan",
+             *(f"Country {n}" for n in range(60)), "Chile", "China", "Macao, China", "Sweden"]
+RACES = ["American Indian", "Asian", "Black", "Hispanic", "Pacific Islander", "White", "Two or more races", "Prefer not to say"]
+
+
+def searched(site, names, page_of=10):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(SEARCHED % (", ".join(f"'{n}'" for n in names), page_of))})
+    f, = [f for f in forms.snapshot(page, None).fields if f["kind"] == "combobox"]
+    forms.load_dropdown_options(page, [f])
+    return page, f
+
+
+def test_the_first_ten_are_not_the_whole_list(site):
+    page, f = searched(site, COUNTRIES)
+    assert f["searches"] and not f["options"]  # none of them is offered as if it were a choice of ten
+    assert forms._fill_combobox(page, f, "China") is None
+    assert page.locator("#sel").inner_text() == "China"
+    now, = [f for f in forms.snapshot(page, None).fields if f["kind"] == "combobox"]
+    assert now["value"] == "China"
+
+
+def test_what_the_search_does_not_find_is_not_picked(site):
+    page, f = searched(site, COUNTRIES)
+    assert "找不到" in forms._fill_combobox(page, f, "Nanjing")
+    assert page.locator("#sel").inner_text() == "Select an option"
+
+
+def test_a_short_list_is_read_as_it_is(site):
+    page, f = searched(site, ["Yes", "No"])
+    assert f["options"] == ["Yes", "No"]
+    assert forms._fill_combobox(page, f, "No") is None and page.locator("#sel").inner_text() == "No"
+
+
+def test_a_box_turned_into_a_hidden_one_is_gone(site):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard("<label>Contact Number<input id=n></label>")})
+    f, = [f for f in forms.snapshot(page, None).fields if f["label"].startswith("Contact")]
+    assert forms.all_there(page, f)
+    page.evaluate("document.getElementById('n').type = 'hidden'")
+    assert not forms.all_there(page, f)
+
+
+def test_a_box_for_digits_gets_no_sentence(site):
+    """"Less than 1 year (about 3 months ...)" lost its letters and read 13 years."""
+    from types import SimpleNamespace
+
+    from jobagent.apply import runner
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard("<label>How many years of relevant experience do you have?<input id=n inputmode=decimal "
+                                                                     "oninput=\"this.value = this.value.replace(/[^0-9.]/g, '')\"></label>")})
+    f, = [f for f in forms.snapshot(page, None).fields if "years" in f["label"]]
+    assert f["kind"] == "number"
+    assert runner._put(page, f, SimpleNamespace(value="Less than 1 year (about 3 months)"), ctx, {}) and page.locator("#n").input_value() == ""
+    assert runner._put(page, f, SimpleNamespace(value="1"), ctx, {}) is None and page.locator("#n").input_value() == "1"
+
+
+def test_a_list_that_comes_three_at_a_time_is_read_to_its_end(site):
+    """Only the first three races were read, and the question was said to have no answer."""
+    page, f = searched(site, RACES, 3)
+    assert f["options"] == RACES
+    assert forms._fill_combobox(page, f, "Prefer not to say") is None and page.locator("#sel").inner_text() == "Prefer not to say"
+
+
+def test_the_form_gone_from_its_own_address_is_sent(site):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": "<h1>Thank you for applying</h1>"})
+    assert not a.is_success(forms.snapshot(page, None))  # nothing known about the form that was there
+    a.page_no = "ApplicationForm 2"
+    assert a.is_success(forms.snapshot(page, None))
+
+
+@pytest.mark.parametrize("n, many", [(8, 3), (45, 5)])
+def test_the_last_few_of_a_list_are_read_too(site, n, many):
+    names = [f"Choice {i:02d}" for i in range(n)]
+    assert searched(site, names, many)[1]["options"] == names
+
+
+def test_us_dollars_are_not_a_coin(site):
+    """"USD" picked "USD Coin"."""
+    page, f = searched(site, [f"Money {i}" for i in range(70)] + ["USD Coin", "United States Dollar"])
+    assert forms._fill_combobox(page, f, "USD") is None and page.locator("#sel").inner_text() == "United States Dollar"
+    assert forms.best_option("USD", ["USD Coin", "Euro"]) is None and forms.best_option("USD", ["USD Coin", "US Dollar (USD)"]) == "US Dollar (USD)"
+    assert forms.best_option("USD", ["CAD", "USD"]) == "USD" and forms.best_option("USD", ["USD - United States Dollar", "EUR"]) == "USD - United States Dollar"
+
+
+def test_a_school_is_never_one_with_a_similar_name(site):
+    page, f = searched(site, [f"College {i}" for i in range(70)] + ["Lincoln University of Health"])
+    assert "找不到" in forms._fill_searched(page, f, "Lincoln University in St. Louis", True, None)
+    page, f = searched(site, [f"College {i}" for i in range(70)] + ["Lincoln University of Health", "Lincoln University-St Louis"])
+    assert forms._fill_searched(page, f, "Lincoln University in St. Louis", True, None) is None
+
+
+def test_a_list_without_its_search_box_is_clicked(site):
+    page, f = searched(site, ["Yes", "No", "Maybe"])
+    page.add_style_tag(content=".select2-search__field { display: none !important }")
+    assert forms._fill_combobox(page, f, "No") is None and page.locator("#sel").inner_text() == "No"
+
+
+@pytest.mark.parametrize("label, said, want", [
+    ("Expected hourly rate", "$25 per hour", "25"), ("Expected annual salary", "$25 per hour", ""), ("Salary", "$52,000 per year", "52000"),
+    ("Years of experience", "Less than 1 year", ""), ("Pay", "$25 to $30 per hour", ""), ("Pay", "Negotiable", "")])
+def test_the_one_figure_for_a_box_of_digits(label, said, want):
+    assert runner._only_figure(label, said) == want
+
+
+@pytest.mark.parametrize("label, value, stops", [
+    ("Are you legally authorized to work in this country?", "I am authorized to work for any employer and do not require sponsorship", True),
+    ("Are you authorized to work for any employer in the U.S.?", "No, I am not authorized to work for any employer", False),
+    ("Are you authorized to work for any employer in the U.S. and do not need sponsorship?", "Yes", True)])
+def test_a_not_elsewhere_takes_nothing_back(label, value, stops):
+    profile = {"work_authorization": {"authorized_for_any_employer": False, "authorized_to_work_us": True, "requires_sponsorship_now_or_future": False}, "eeo": {}}
+    assert bool(answers._sensitive_conflict({"kind": "combobox", "label": label}, value, profile)) is stops
+
+
+@pytest.mark.parametrize("value, stops", [
+    ("I am authorized to work in this country for any employer", True), ("I require sponsorship to work in this country", False),
+    ("Yes", True), ("No", False)])
+def test_never_for_any_employer_when_the_question_names_them_all(value, stops):
+    """Four work statuses and no Yes / No, under a question that says "all employers"."""
+    profile = {"work_authorization": {"authorized_for_any_employer": False, "authorized_to_work_us": True, "requires_sponsorship_now_or_future": False}, "eeo": {}}
+    f = {"kind": "combobox", "label": "Are you authorized to work for all employers in the United States on a full-time basis, or only for your current employer?"}
+    assert bool(answers._sensitive_conflict(f, value, profile)) is stops
+
+
+# ------------------------------------------------------------------ a second password, for sites that find the first too short
+
+@pytest.fixture
+def second(monkeypatch):
+    monkeypatch.setattr(accounts, "backup_password", lambda: "Longer-Horse-Battery-9")
+    accounts._second_path().unlink(missing_ok=True)
+    accounts._second_now.clear()
+    yield "Longer-Horse-Battery-9"
+    accounts._second_now.clear()
+    accounts._second_path().unlink(missing_ok=True)
+
+
+def test_the_second_password_stays_with_the_account_made_with_it(site, second):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": ""})
+    here = a.site(ctx)
+    assert accounts.switch_password(here, PASSWORD)
+    accounts.remember(here, ADDRESS, "程序注册")
+    accounts._second_now.clear()  # another run
+    assert accounts.login(ctx, here) == (ADDRESS, second) and not accounts.switch_password(here, second)
+    assert PASSWORD not in accounts._second_path().read_text() and second not in accounts._second_path().read_text()
+
+
+def test_an_account_that_is_there_already_keeps_its_password(site, second):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": ""})
+    here = a.site(ctx)
+    accounts.remember(here, ADDRESS, "网站说已经注册过")
+    assert not accounts.switch_password(here, PASSWORD) and accounts.login(ctx, here) == (ADDRESS, PASSWORD)
+
+
+def test_one_password_may_be_the_start_of_the_other(site, monkeypatch):
+    monkeypatch.setattr(accounts, "backup_password", lambda: "Alpha-9-Longer!42")
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": "<p>Alpha-9-Longer!42 and Alpha-9</p>"})
+    assert "Longer" not in accounts.page_source(page, ("a@b.co", "Alpha-9"), "Alpha-9-Longer!42")
+    said = accounts.bad_password(a.site(ctx), "password Alpha-9-Longer!42 is too weak", "Alpha-9")
+    assert "Longer" not in said and "Alpha" not in said
+
+
+def test_the_link_in_the_email_comes_before_the_rest_of_the_form(site, monkeypatch):
+    """The account was made, and "no application form on this page" was all the program said."""
+    page, a, ctx = site("Home", {"Home": "<p>Your account has been successfully created.</p><p>To activate your account and continue, please verify your email address using the link in the validation email we just sent.</p>"})
+    here, done = a.site(ctx), []
+    a.new_account = here, ADDRESS
+    monkeypatch.setattr(accounts, "_verify", lambda page, ctx, site, st, back="": done.append((st.created, st.since)))
+    monkeypatch.setattr(adapters.Adapter, "open", lambda self, *x: done.append("open"))
+    assert a.handle_auth(page, forms.snapshot(page, None), ctx) is True
+    assert done[0][0] and done[0][1] and done[1] == "open" and accounts.known(here, ADDRESS) and a.new_account is None
+
+
+UNDER = ("<label>Password<input type=password aria-invalid=true aria-describedby='d e-errorMessage' value=Correct-Horse-9></label><p id=d>Your password must: have 10 characters</p>"
+         "<p id=e-errorMessage>(!) The password doesn't meet the security requirements: Have at least 12 characters</p><label>Password confirmation<input type=password></label>")
+
+
+def test_the_applicants_second_password_is_tried_once(site, second):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(UNDER)})
+    here = a.site(ctx)
+    a.new_account = here, ADDRESS
+    assert a._account_made(page, ctx, here) is False  # on with this page: prepare() enters the other one
+    a.prepare(page, ctx)
+    assert page.locator("input[type=password]").evaluate_all("es => es.map(e => e.value)") == [second] * 2
+    assert accounts.login(ctx, here) == (ADDRESS, second) and accounts.login(ctx, accounts.Site("x", "avature:other")) == (ADDRESS, PASSWORD)
+    assert not accounts._second_path().exists()  # nothing is written down before there is an account
+    with pytest.raises(Blocked, match="密码不符合") as e:  # refused as well: nothing else to try, and neither is shown
+        a._account_made(page, ctx, here)
+    assert second not in str(e.value) and accounts.login(ctx, here) == (ADDRESS, PASSWORD)  # better ones may be written down later
+
+
+def test_without_a_second_password_it_is_the_persons(site, monkeypatch):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(UNDER)})
+    a.new_account = a.site(ctx), ADDRESS
+    with pytest.raises(Blocked, match="password2"):
+        a._account_made(page, ctx, a.site(ctx))
+
+
+def test_the_second_password_is_read_and_masked(site, tmp_path):
+    f = tmp_path / "credentials.txt"
+    f.write_text("email: a@b.co\npassword: one\npassword2: Two-22\n")
+    assert runner.read_backup_password(f) == "Two-22" and runner.read_credentials(f) == ("a@b.co", "one")
+    f.write_text("email: a@b.co\npassword: one\npassword2:\nnote: x\n")
+    assert runner.read_backup_password(f) == ""
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": "<p>one Two-22</p>"})
+    assert "Two-22" not in accounts.page_source(page, ("a@b.co", "one"), "Two-22")
+
+
+# ------------------------------------------------------------------ what counts as sent
+
+@pytest.mark.parametrize("at, body, sent", [
+    ("Success", "<h1>Thank you for applying</h1>", True),
+    ("Home", "<h1>Thank you for your interest in Acme.</h1><a href=x>Search jobs</a>", False),
+    ("Home", "<h1>Your application has been received.</h1>", True),
+    ("Home", "<h1>Thank you for your interest in Acme. See the jobs you have applied for.</h1>", False),
+    ("Profile", "<p>Data Intern: Incomplete</p><p>Analyst: Application submitted 12/20</p>", False),
+    ("Confirmation2", wizard("<p>Thank you for your application. One last step: certify.</p>", button="I certify and send"), False),
+    ("Home", "<p>We have received your application.</p>", True), ("Home", "<p>Submission successful</p>", True),
+    ("Home", "<p>Thank you for taking the time to apply!</p>", True), ("Thanks", "<p>Thank you</p>", True),
+    ("ApplicationForm5", wizard("<p>Thank you for your application so far.</p><label>City<input required></label>", button="Save and finish"), False),
+    ("ApplicationForm5", wizard("<p>Thank you for applying. Read the terms below.</p>", button="Save and finish"), False),
+    ("AdditionalQuestions2", wizard("<p>Thank you for applying</p>", button="Save and finish"), False)])
+def test_only_the_sites_own_word_counts_as_sent(site, at, body, sent):
+    page, a, ctx = site(at, {at: body})
+    assert a.is_success(forms.snapshot(page, None)) is sent
+
+
+def test_a_draft_under_a_folder_number_is_found_too(site):
+    page, a, ctx = site("Profile", {"Profile": f"<a href='{K}ApplicationForm4?folderId=309497'>Not complete</a><a href='{K}ApplicationForm4?folderId=1'>Not complete</a>"})
+    from jobagent.apply import ats_avature
+    assert page.evaluate(ats_avature._DRAFT_JS, "309497").endswith("ApplicationForm4?folderId=309497") and not page.evaluate(ats_avature._DRAFT_JS, "5")
+
+
+def test_please_specify_after_the_source_question_names_the_source():
+    """"Other", and then N/A under it. The same words after another question stay as they are."""
+    fields = [{"id": "1", "kind": "combobox", "label": "How did you hear about Two Sigma?"}, {"id": "2", "kind": "text", "label": "Please specify."},
+              {"id": "3", "kind": "combobox", "label": "School"}, {"id": "4", "kind": "text", "label": "Please specify."}]
+    plan = answers.Plan()
+    plan.items = [answers.Item(f, v, "default") for f, v in zip(fields, ("Other", "N/A", "Other", "N/A"))]
+    answers._one_source(plan, fields, {"defaults": {"how_did_you_hear_other": "Online job board"}})
+    assert [it.value for it in plan.items] == ["Other", "Online job board", "Other", "N/A"]
+
+
+def test_with_an_account_the_login_at_the_top_comes_first(site):
+    """The ways to apply had no sign-in of their own, and the form then said "There's an existing record with that email."."""
+    page, a, ctx = site("ApplicationMethods", {"ApplicationMethods": f"<a href='{K}Login'>Login</a><a href='Register?folderId=7'>Self-complete</a>",
+                                              "Login": "<form><label>Email<input name=u></label><label>Password<input type=password></label><button>Log in</button></form>"})
+    here = a.site(ctx)
+    assert not a._sign_in_first(page, ctx, here)  # no account yet: on with the form
+    accounts.remember(here, ADDRESS, "程序注册")
+    assert a._sign_in_first(page, ctx, here) and page.url.endswith("/Login")
+    assert accounts._EXISTS.search("There's an existing record with that email.")
+
+
+def test_please_specify_that_comes_up_only_after_other_was_picked():
+    page = [{"id": "1", "kind": "combobox", "label": "How did you hear about Two Sigma?", "value": "Other"}, {"id": "2", "kind": "text", "label": "Please specify."}]
+    plan = answers.Plan()
+    plan.items = [answers.Item(page[1], "N/A", "default")]
+    answers._one_source(plan, page, {"defaults": {"how_did_you_hear_other": "Online job board"}})
+    assert plan.items[0].value == "Online job board"
+
+
+def test_a_draft_offered_on_the_posting_is_gone_on_with(site):
+    """Signed in, the posting has "Complete application" where Apply was."""
+    page, a, ctx = site("JobDetail/7", {"7": f"<p>Your application for this job is not complete</p><a href='{K}ContinueApplication?folderId=7'>Complete application</a>",
+                                        "ContinueApplication": f"<script>location.replace('{K}ApplicationForm4?folderId=7')</script>", "ApplicationForm4": wizard(NAME), "ApplicationForm2": wizard(NAME)})
+    assert a.handle_auth(page, forms.snapshot(page, None), ctx) is True
+    page.wait_for_timeout(300)
+    assert "/ApplicationForm" in page.url and a.drafted
+
+
+def test_a_draft_on_the_posting_starts_with_the_resume_where_it_can(site):
+    page, a, ctx = site("JobDetail/7", {"7": f"<a href='{K}ContinueApplication?folderId=7'>Complete application</a>", "ApplicationMethods": "<label>Resume<input type=file></label>"})
+    assert a.handle_auth(page, forms.snapshot(page, None), ctx) is True and page.url.endswith("/ApplicationMethods?folderId=7") and a.drafted
+
+
+@pytest.mark.parametrize("shown, noted", [("CV / Resume * <b>Resume_Alex_SDE.pdf</b>", 1), ("CV / Resume *", 0)])
+def test_the_resume_a_draft_already_has_is_noted_by_its_name(site, tmp_path, shown, noted):
+    page, a, ctx = site("ApplicationForm2", {"ApplicationForm2": wizard(f"<div>{shown}</div>" + NAME)}, resume_pdf=tmp_path / "Resume_Alex_SDE.pdf")
+    for _ in range(2):
+        a._resume_there(page, ctx)
+    assert [q["value"] for q in ctx.qa] == ["resume"] * noted
+
+
+def test_a_draft_without_its_own_addresses_goes_back_step_by_step(site):
+    step = lambda at, to: bar(at) + wizard(NAME, at=at) + f"<button onclick=\"location.href='{K}{to}'\">&lt; Previous</button>"  # noqa: E731
+    page, a, ctx = site("JobDetail/7", {"7": f"<a href='{K}ContinueApplication?folderId=7'>Complete application</a>", "ContinueApplication": step(3, "Two"), "Two": step(2, "One"), "One": step(1, "Zero")})
+    assert a.handle_auth(page, forms.snapshot(page, None), ctx) is True
+    assert page.url.endswith("/One")
+
+
+@pytest.mark.parametrize("label, said, want", [
+    ("How many years of experience do you have?", "10 months", ""), ("Expected monthly salary", "$25 per hour", ""), ("Notice period (days)", "2 weeks", ""),
+    ("How many years of experience do you have?", "3 years", "3"), ("Expected pay", "$25 per hour", "25"), ("Notice period", "2 weeks", "")])
+def test_a_figure_in_another_unit_is_no_answer(label, said, want):
+    assert runner._only_figure(label, said) == want
+
+
+def test_please_specify_the_llm_left_open_is_answered_too():
+    page = [{"id": "1", "kind": "combobox", "label": "How did you hear about us?", "value": "Other"}, {"id": "2", "kind": "text", "label": "Please specify.", "required": True}]
+    plan = answers.Plan()
+    plan.unknown = ["Please specify."]
+    answers._one_source(plan, page, {"defaults": {"how_did_you_hear_other": "Online job board"}})
+    assert not plan.unknown and [it.value for it in plan.items] == ["Online job board"]
+
+
+def test_a_title_that_offers_mr_is_not_a_job_title():
+    """"Data Product Intern" for a list of Miss/Mrs., Mr., Dr."""
+    from jobagent.apply import resume_fill
+    data = {"experience": [{"company": "Acme", "title": "Data Intern"}], "education": []}
+    company = {"id": "c", "kind": "text", "label": "Company", "nth": 0}
+    asked = lambda options: {"id": "t", "kind": "combobox", "label": "Title", "nth": 0, "options": options}  # noqa: E731
+    assert "t" not in resume_fill.resolve([company, asked(["Miss/Mrs.", "Mr.", "Mr./Mrs.", "Dr.", "Prof."])], data)
+    assert resume_fill.resolve([company, asked([])], data)["t"] == "Data Intern"
+
+
+@pytest.mark.parametrize("note, plain", [("Please enter 10 numeric character phone number. ie. 9045556789", True), ("Digits only", True), ("Format: (904) 555-6789", False), ("", False)])
+def test_a_phone_box_that_wants_ten_digits_gets_them(note, plain):
+    """Sent back for "(314) 555-0100"."""
+    profile = config.profile()
+    got = answers._deterministic({"id": "1", "kind": "tel", "label": "Mobile Number", "note": note, "required": True}, profile, None).value
+    phone = profile["contact"]["phone"]
+    assert got == ("".join(c for c in phone if c.isdigit()) if plain else phone)
+
+
+def test_a_file_saved_earlier_is_not_yet_this_applications(site, tmp_path):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": "<select><option>Upload a new file</option><option>Resume_Alex.pdf</option></select><input type=file>"})
+    assert not runner._uploaded(page, tmp_path / "Resume_Alex.pdf")
+    page.evaluate("document.body.insertAdjacentHTML('beforeend', '<span>Resume_Alex.pdf</span>')")
+    assert runner._uploaded(page, tmp_path / "Resume_Alex.pdf")
+
+
+def test_the_password_goes_to_no_other_site(site):
+    """"Employee login" at the top led to another site, and the password was typed there."""
+    page, a, ctx = site("ApplicationMethods", {"ApplicationMethods": "<a href='https://other.test/Login'>Employee login</a>", "Login": f"<form>{PASSWORDS}</form>"})
+    here = a.site(ctx)
+    accounts.remember(here, ADDRESS, "程序注册")
+    assert not a._sign_in_first(page, ctx, here) and "acme.test" in page.url
+    page.goto("https://other.test/Login")
+    with pytest.raises(Blocked, match="别的网站"):
+        a.handle_auth(page, forms.snapshot(page, None), ctx)
+    assert page.locator("input[type=password]").first.input_value() == ""
+
+
+def test_a_draft_with_another_resume_stops(site, tmp_path):
+    page, a, ctx = site("ApplicationForm2", {"ApplicationForm2": wizard("<div>CV / Resume * <b>Resume_Alex_AIE.docx</b></div>" + NAME)}, resume_pdf=tmp_path / "Resume_Alex_SDE.pdf")
+    a.drafted = True
+    with pytest.raises(Failed, match="AIE"):
+        a._resume_there(page, ctx)
+
+
+@pytest.mark.parametrize("drafted", [True, False])
+@pytest.mark.parametrize("said", ["Attach your resume as a .pdf", "Please have your resume ready (max 5 MB, .pdf or .docx)", "Upload resume on the next page. Accepted formats: .doc, .docx, .pdf"])
+def test_words_about_file_types_are_not_a_resume(site, tmp_path, said, drafted):
+    page, a, ctx = site("ApplicationForm2", {"ApplicationForm2": wizard(f"<div>{said}</div>" + NAME)}, resume_pdf=tmp_path / "Resume_Alex_SDE.pdf")
+    a.drafted = drafted
+    a._resume_there(page, ctx)
+    assert not ctx.qa
+
+
+@pytest.mark.parametrize("job, at, ok", [
+    ("https://siemens.avature.net/externaljobs/JobDetail/1", "https://jobs.siemens.com/en_US/externaljobs/Login", True),
+    ("https://siemens.avature.net/externaljobs/JobDetail/1", "https://jobs.siemens.com.evil.test/Login", False),
+    ("https://siemens.avature.net/externaljobs/JobDetail/1", "https://jobs.notsiemens.com/Login", False),
+    ("https://siemens.avature.net/externaljobs/JobDetail/1", "https://siemens.evil.com/Login", False),
+    ("https://siemens.avature.net/externaljobs/JobDetail/1", "http://jobs.siemens.com/Login", False),
+    ("https://siemens.avature.net/externaljobs/JobDetail/1", "https://siemens.top/Login", False),
+    ("https://uop.avature.net/careers/JobDetail/1", "https://www.uop.com/Login", False), ("https://delta.avature.net/en_US/careers/JobDetail/1", "https://www.delta.com/Login", False),
+    ("https://careers.avature.net/JobDetail/1", "https://careers.com/Login", False), ("https://uop.avature.net/careers/JobDetail/1", "https://www.uop.com/careers/Login", False), ("https://siemens.avature.net/externaljobs/JobDetail/1", "https://jobs.siemens.com/externaljobs/Login?jobId=1", True),
+    ("https://careers.twosigma.com/careers/JobDetail/1", "https://careers.twosigma.com/careers/Login", True),
+    ("https://careers.twosigma.com/careers/JobDetail/1", "https://careers.com/Login", False)])
+def test_which_addresses_are_the_employers(job, at, ok):
+    a = adapters.adapter_for("avature", job)
+    a._know_home(SimpleNamespace(row={"url": job}))
+    assert a._ours(at) is ok
+
+
+def test_a_job_link_that_leads_to_another_site_gets_no_password(site):
+    page, a, ctx = site("JobDetail/7", {"JobDetail": "", "Login": "<form><label>Email<input type=email></label><label>Password<input type=password></label><button>Log in</button></form>"})
+    accounts.remember(a.site(ctx), ADDRESS, "程序注册")
+    page.goto("https://other.test/Login")  # already there at the first look
+    with pytest.raises(Blocked, match="别的网站"):
+        a.handle_auth(page, forms.snapshot(page, None), ctx)
+    assert page.locator("input[type=password]").first.input_value() == ""
+
+
+@pytest.mark.parametrize("said, there", [
+    ("There is an existing record with that email address.", True), ("There's an existing record with that email.", True), ("No existing account with that email was found", False),
+    ("We could not find an existing account for this email. Register below.", False), ("If you have an existing account with your email, log in", False),
+    ("If there is an existing account with your email, log in", False), ("No account with this email was found.", False), ("We couldn't find an account with this email. Create one below.", False),
+    ("An account with this email address was found", True), ("You have an account with this email. Please sign in.", True), ("You already have an account with this email", True),
+    ("You cannot create an account with this email because it is taken.", True), ("Create an account with this email", False), ("You don't have an account with this email", False), ("If you have an account with this email, sign in", False), ("You have already created an account with this email", True)])
+def test_what_says_that_there_is_an_account(said, there):
+    assert bool(accounts._EXISTS.search(said)) is there

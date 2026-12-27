@@ -1,0 +1,322 @@
+"""Paycor, Pinpoint, Teamtailor, ClearCompany and ApplicantPro / isolved Hire, as small local pages with their own markup. No network."""
+from types import SimpleNamespace
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+from jobagent import rules
+from jobagent.apply import forms
+from jobagent.apply import ats_applicantpro, ats_clearcompany
+from jobagent.apply.adapters import Blocked, adapter_for
+from jobagent.apply.ats_applicantpro import ApplicantPro
+from jobagent.apply.ats_clearcompany import ClearCompany, sign_in_link
+from jobagent.apply.ats_paycor import Paycor
+from jobagent.apply.ats_pinpoint import Pinpoint
+from jobagent.apply.ats_teamtailor import Teamtailor
+
+
+@pytest.fixture(scope="module")
+def page():
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        pg = b.new_page()
+        pg.route("**/*", lambda r: r.fulfill(content_type="text/html", body="<body></body>"))
+        yield pg
+        b.close()
+
+
+def at(page, adapter, url, body):
+    """The page after the adapter has put its names on it."""
+    page.goto(url)
+    page.set_content(body)
+    adapter.tidy(page)
+    return forms.snapshot(page, adapter.root)
+
+
+def named(snap, words):
+    return next(f for f in snap.fields if words in f["label"])
+
+
+@pytest.mark.parametrize("url, ats, cls", [
+    ("https://recruitingbypaycor.com/career/JobIntroduction.action?clientId=8a78&id=8a79", "paycor", Paycor),
+    ("https://acme.pinpointhq.com/en/postings/0b1c7a52-1111-4222-8333-944455556666", "pinpoint", Pinpoint),
+    ("https://careers.acme.com/en/postings/0b1c7a52-1111-4222-8333-944455556666", "pinpoint", Pinpoint),
+    ("https://acme.na.teamtailor.com/jobs/619654-analyst-intern", "teamtailor", Teamtailor),
+    ("https://careers.acme.com/jobs/619654-analyst-intern?ats=teamtailor", "teamtailor", Teamtailor),
+    ("https://apply.clearcompany.com/acme?jobId=0b1c7a52-1111-4222-8333-944455556666", "clearcompany", ClearCompany),
+    ("https://acme.hrmdirect.com/employment/job-opening.php?req=1", "clearcompany", ClearCompany),
+    ("https://acme.applicantpro.com/jobs/4308235", "applicantpro", ApplicantPro),
+    ("https://acme.isolvedhire.com/jobs/1910751", "applicantpro", ApplicantPro),
+])
+def test_the_address_picks_it(url, ats, cls):
+    assert rules.detect_ats(url) == ats
+    assert type(adapter_for(ats, url)) is cls
+
+
+# ---- Paycor
+
+PAYCOR = """<div class="gnewtonSubmitResume"><form id="resumeForm"><div class="gnewtonSectionTitleClass">Apply with a Resume</div>
+<input type="file" id="uploadResumeInput" class="gnewtonRequired"></form><form id="gnewtonForm">
+<input type="hidden" name="ajaxResumeHashFilename" value="{sent}">
+<div class="gnewtonQuestionWrapper"><div class="gnewtonQuestion">Are you 18 or older?</div><input type="hidden" id="q1">
+<div class="gnewtonYes" id="y-q1" onclick="document.getElementById('q1').value='true'">Yes</div><div class="gnewtonNo" id="n-q1">No</div></div>
+<div><div class="gnewtonQuestionLabelClass"><label>Desired Compensation</label></div><div class="gnewtonQuestionInputClass"><select title="Desired Compensation - Currency"><option>USD</option></select></div></div>
+<div><div class="gnewtonQuestionLabelClass"></div><div class="gnewtonQuestionInputClass"><input type="hidden"><input type="number" title="Amount" required></div></div>
+<div><div class="gnewtonQuestionLabelClass"></div><div class="gnewtonQuestionInputClass"><select title="Frequency"><option>Yearly</option><option>Hourly</option></select></div></div>
+<a id="saveBtn">Submit</a></form></div>"""
+
+
+def test_paycor_questions_and_pay(page):
+    p = Paycor()
+    url = "https://recruitingbypaycor.com/career/SubmitResume.action?clientId=1&id=2"
+    snap = at(page, p, url, PAYCOR.format(sent=""))
+    assert named(snap, "18 or older")["required"]
+    assert named(snap, "Desired Compensation - Amount") and named(snap, "Desired Compensation - Frequency")
+    assert named(snap, "Apply with a Resume")["required"]
+    assert p.submit_button(snap)
+    page.locator("#y-q1").click()
+    assert not forms.is_empty(named(forms.snapshot(page, p.root), "18 or older"))
+    assert not named(at(page, p, url, PAYCOR.format(sent="a1b2")), "Apply with a Resume")["required"]  # it is up already
+
+
+def test_paycor_addresses():
+    row = {"url": "https://recruitingbypaycor.com/career/JobIntroduction.action?clientId=8a78&id=8a79&source=x"}
+    assert Paycor().start_url(row).endswith("JobIntroduction.action?clientId=8a78&id=8a79&m=t")
+    with pytest.raises(Blocked):
+        Paycor().start_url({"url": "https://recruitingbypaycor.com/career/CareerHome.action?clientId=8a78"})
+
+
+# ---- Pinpoint
+
+PINPOINT = """<form id="application-form"><div><div class="external-form__label external-form__label--required">Are you at least 18?</div>
+<div><label for="r1">Yes</label><input type="radio" id="r1" name="q" aria-labelledby="answer-label-1"><label for="r2">No</label><input type="radio" id="r2" name="q" aria-labelledby="answer-label-2"></div></div>
+<div><div class="external-form__label external-form__label--required"><div>State</div></div><div class="react-select"><div class="react-select__control"><div class="react-select__placeholder">Select</div>
+<input class="react-select__input" role="combobox"></div></div></div>
+<label for="t">Phone</label><input type="tel" id="t" value="{phone}"><button>Submit Application</button></form>"""
+
+
+def test_pinpoint_names(page):
+    snap = at(page, Pinpoint(), "https://acme.pinpointhq.com/x", PINPOINT.format(phone=""))
+    assert named(snap, "at least 18")["options"] == ["Yes", "No"] and named(snap, "at least 18")["required"]
+    assert named(snap, "State")["required"]
+
+
+def test_pinpoint_phone_typed_twice_is_put_right(page):
+    p = Pinpoint()
+    snap = at(page, p, "https://acme.pinpointhq.com/x", PINPOINT.format(phone="(555) 010-0199(555) 010-0199"))
+    p.check(page, snap, SimpleNamespace(row={"company": "Acme"}))
+    assert page.locator("#t").input_value() == "(555) 010-0199"
+
+
+def test_pinpoint_demo_sites_are_not_jobs(page):
+    say = "<p>This is a demo environment for testing purposes only. This is not a real job and any application you submit here is not a real application.</p>"
+    assert Pinpoint().is_closed(at(page, Pinpoint(), "https://acme.pinpointhq.com/x", say))
+    assert not Pinpoint().is_closed(at(page, Pinpoint(), "https://acme.pinpointhq.com/x", "<p>Strategy Intern. We test ideas.</p>"))
+
+
+# ---- Teamtailor
+
+TEAMTAILOR = """<form id="job-application-form"><div><label for="f">First name<sup aria-hidden="true">*</sup><span>Required</span></label><input id="f" required></div>
+<div id="q_label">How did you hear about us?</div>
+<button type="button" id="trigger" aria-haspopup="menu" aria-controls="dropdown-1" aria-label="Select an option" aria-labelledby="q_label q_selected"
+ onclick="document.getElementById('dropdown-1').hidden = false"><span class="sr-only">Select an option</span>
+ <div data-forms--inputs--choice-target="selectedOption" id="q_selected"></div></button>
+<div id="dropdown-1" role="menu" hidden><button type="button" role="menuitemradio" onclick="q_selected.textContent='LinkedIn'">LinkedIn</button><button type="button" role="menuitemradio">Other</button></div>
+<div data-controller="forms--inputs--upload"><label for="cv">Resume<sup>*</sup></label><input type="file" id="cv"><input type="hidden" name="candidate[resume_remote_url]" value="">
+<div data-forms--inputs--upload-target="previewsContainer"></div></div>
+<div><div><input type="hidden" value="0"><input type="checkbox" id="later"><label for="later">I agree that Acme may contact me for future employment opportunities.</label></div></div>
+<button>Submit application</button></form>"""
+
+
+def test_teamtailor_names_and_dropdown(page):
+    t = Teamtailor()
+    snap = at(page, t, "https://acme.teamtailor.com/jobs/1/applications/new", TEAMTAILOR)
+    assert named(snap, "First name")["label"].rstrip(" *") == "First name"
+    assert forms.is_empty(named(snap, "How did you hear"))
+    assert named(snap, "Resume")["required"]
+    assert not t.relevant(named(snap, "future employment"))
+    page.locator("#trigger").click()
+    page.locator("text=LinkedIn").first.click()
+    page.evaluate("document.querySelector('[name$=\"_remote_url]\"]').value = 'https://files.example/cv.pdf'")
+    t.tidy(page)
+    snap = forms.snapshot(page, t.root)
+    assert named(snap, "How did you hear")["value"] == "LinkedIn"
+    assert not named(snap, "Resume")["required"]
+
+
+def test_teamtailor_stops_when_the_form_is_elsewhere(page):
+    t = Teamtailor()
+    page.goto("https://acme.teamtailor.com/jobs/1-analyst")
+    assert t.form_url(page, {}) == "https://acme.teamtailor.com/jobs/1-analyst/applications/new"
+    page.goto("https://jobs.other-ats.example/1")
+    with pytest.raises(Blocked, match="别的网站"):
+        t.handle_auth(page, forms.snapshot(page, None), None)
+
+
+# ---- ClearCompany
+
+def field(name, id_, need=""):
+    return f'<div class="form-field"><label class="control-label field-title" for="{id_}">{name} {need}</label><input id="{id_}" {"required" if need else ""}></div>'
+
+
+REFERENCES = "".join(field(f"{n} Reference Name", f"n{n}") + field("Relationship to applicant", f"r{n}") + field("Phone Number", f"p{n}") + field("Email Address", f"e{n}")
+                     for n in ("First", "Second"))
+CLEAR = f"""<div class="form-page-holder"><form class="section-form"><h3>APPLICANT</h3>{field("Phone Number", "own", "*")}
+<h3>EDUCATION</h3><div class="section-repeatable">{field("School or Institution", "s1")}<a class="remove-row-button" onclick="this.parentElement.remove()">Remove Row</a></div>
+<h3>REFERENCES</h3><div class="form-field"><span class="field-title">I will provide references upon request.</span><label><input type="checkbox">Yes</label></div>{REFERENCES}
+<h3>STATEMENT</h3><div class="control-label"><p>I waive any and all claims I might have.</p></div>{field("Initial:&nbsp;", "i1", "*")}
+<div class="control-label"><p>I will show proof of identity.</p></div>{field("Initial:&nbsp;", "i2", "*")}<button>Submit</button></form></div>"""
+
+
+def test_clearcompany_names_rows_references_and_initials(page):
+    c = ClearCompany()
+    snap = at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", CLEAR)
+    labels = [f["label"] for f in snap.fields if c.relevant(f)]
+    assert any("Education 1" in x and "School or Institution" in x for x in labels)
+    assert [x for x in labels if "Phone Number" in x] == ["Phone Number"]  # the applicant's; the references' stay empty
+    assert not [x for x in labels if "Email Address" in x or "Relationship" in x or "Reference Name" in x]
+    assert any("I will provide references" in x or x.startswith("Yes") for x in labels)
+    first, second = [x for x in labels if x.startswith("Initial")]
+    assert "waive any and all claims" in first and "proof of identity" in second
+
+
+def test_clearcompany_has_a_row_per_job_of_the_resume(page, monkeypatch):
+    monkeypatch.setattr("jobagent.resume.structured", lambda key: {"experience": [{"company": "Acme", "end": "2026-08"}, {"company": "Globex", "end": "Present"}]})
+    row = """<div class="section-repeatable"><div class="form-field"><label class="field-title" for="c{0}">Company Name</label><input type="text" id="c{0}" value="{2}"></div>
+      <label><input type="checkbox" class="present-date-option" {1}><span>Present </span></label><a class="remove-row-button" onclick="window.row=this.parentElement; document.querySelector('.modal').hidden=false">Remove Row</a></div>"""
+    ask = '<div class="modal" hidden>Are you sure you want to remove this row? <button>Cancel</button><button onclick="row.remove(); this.parentElement.hidden=true">Remove</button></div>'
+    shown = ["Course project", "ACME", "Globex"]
+    c, ctx = ClearCompany(), SimpleNamespace(row={"resume": "SDE"})
+    page.goto("https://acme.clearcompany.com/careers/jobs/1/apply")
+    page.set_content('<div class="form-page-holder"><form class="section-form"><h3>EMPLOYMENT HISTORY</h3>' + "".join(row.format(i, "checked" * (i == 1), x) for i, x in enumerate(shown)) +
+                     "<a class=add-row-button>Add Additional Row</a></form></div>" + ask)
+    assert c._rows(page, ctx)
+    snap = forms.snapshot(page, c.root)
+    assert [f["label"] for f in snap.fields if c.relevant(f)] == ["Work Experience 1 — Company Name", "Work Experience 2 — Company Name"]
+    assert [f["value"] for f in snap.fields if c.relevant(f)] == ["ACME", "Globex"]  # the project the site took for a job is gone
+    assert [b.is_checked() for b in page.locator(".present-date-option").all()] == [False, True]
+    assert not c._rows(page, ctx)
+
+
+def test_clearcompany_says_why_it_goes_no_further(page):
+    c = ClearCompany()
+    no = "<p>Thank you for your interest. Unfortunately at this time, we are currently unable to provide employment sponsorship. Good luck.</p>"
+    with pytest.raises(Blocked, match="unable to provide employment sponsorship"):
+        c.handle_auth(page, at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", no), None)
+    framed = '<iframe class="third-party-iframe" src="https://acme.clearcompany.com/authredirect/formsengine?fp=1" width=300 height=300></iframe>'
+    with pytest.raises(Blocked, match="签名表"):
+        c.handle_auth(page, at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", framed), None)
+
+
+def test_clearcompany_waits_for_the_questions(page):
+    """Ripken Baseball: the empty frame of the form, with its Submit button, passed for a form that was filled."""
+    c = ClearCompany()
+    body = """<div class="form-page-holder"><form class="section-form"><div id="q"></div></form><p id="wait">Loading...</p><button>Submit</button></div>
+      <script>setTimeout(() => { q.innerHTML = '<label for=a>First Name</label><input id=a>'; wait.style.display = 'none'; }, 800)</script>"""
+    page.goto("https://acme.clearcompany.com/careers/jobs/1/apply")
+    page.set_content(body)
+    snap = forms.snapshot(page, c.root)
+    assert not snap.fields and c.submit_button(snap) is None
+    assert c.handle_auth(page, snap, None)
+    snap = forms.snapshot(page, c.root)
+    assert snap.fields and c.submit_button(snap)
+
+
+def test_an_application_without_a_question_is_not_sent(page):
+    page.goto("https://acme.clearcompany.com/careers/jobs/1/apply")
+    assert "没有读到" in ClearCompany().check_before_submit(page, SimpleNamespace(seen=[], qa=[], row={}))[0]
+    assert ClearCompany().check_before_submit(page, SimpleNamespace(seen=[{"label": "First Name"}], qa=[], row={})) == []
+
+
+def test_clearcompany_sign_in_link():
+    mail = '<a href="{}">View/Edit Application</a><a href="https://apply.clearcompany.com/privacy">Privacy</a>'
+    assert sign_in_link(mail.format("https://clrco.com/a1b2")) == "https://clrco.com/a1b2"
+    assert sign_in_link(mail.format("https://clrco.com.evil.example/a1b2")) is None
+    assert sign_in_link(mail.format("http://example.com/clearcompany.com")) is None
+
+
+# ---- ApplicantPro and isolved Hire
+
+WIZARD = """<div id="steps"><a class="step {a}" data-file="resume">Resume</a><a class="step {b}" data-file="education">Educational Background</a>
+<a class="step" data-file="submit" href="#">Submit Application</a></div><div id="landingStrip">{body}<div class="application-footer">
+<button id="previous">Back</button><button id="next" onclick="{go}">{next}</button></div></div>"""
+ENTRY = """<p>{must}</p>{listed}<div id="education_0"><form><fieldset><legend>School</legend><label class="sr-only" for="school">School Name*</label>
+<input class="required" id="school"></fieldset><input type="submit" value="Save Education"></form></div>"""
+MUST = "You must provide at least 1 educational institution(s)."
+LISTED = '<div class="panel panel-default"><a class="edit" data-id="1">Edit</a><a class="delete" data-id="1">Delete</a></div>'
+HERE = "https://acme.applicantpro.com/apply/1-0.php"
+
+
+def wizard(body, step="resume", go="", next="Proceed to Next Step"):  # noqa: A002
+    return WIZARD.format(a="current" if step == "resume" else "", b="current" if step == "education" else "", body=body, go=go, next=next)
+
+
+def two_schools():
+    a = ApplicantPro()
+    a._resume = {"education": [{"school": "University of Michigan"}, {"school": "University of Toronto"}]}
+    return a
+
+
+def test_applicantpro_menu_link_is_not_the_submit_button(page):
+    a = ApplicantPro()
+    snap = at(page, a, HERE, wizard("<h1>Instructions</h1>"))
+    assert a.submit_button(snap) is None and a.next_button(snap)["text"] == "Proceed to Next Step"
+    last = at(page, a, HERE, wizard("<h1>Submit Application</h1>", next="Submit Application"))
+    assert a.next_button(last) is None and a.submit_button(last)["tag"] == "button"
+
+
+def test_applicantpro_resume_goes_up_first(page):
+    a, box = ApplicantPro(), '<label for="cv">Choose a file</label><input type="file" id="cv" class="required"><label for="w">Text Resume</label><textarea id="w"></textarea>'
+    snap = at(page, a, HERE, wizard(box, next="Upload Files"))
+    assert a.next_button(snap)["text"] == "Upload Files"
+    assert [f["kind"] for f in snap.fields if a.relevant(f)] == ["file"]
+    snap = at(page, a, HERE, wizard('<div class="uploaded-resumes-container"><div class="file"><p>cv.pdf</p></div></div>' + box))
+    assert not [f for f in snap.fields if a.relevant(f)]
+
+
+def test_applicantpro_schools_one_after_another(page):
+    a = two_schools()
+    snap = at(page, a, HERE, wizard(ENTRY.format(must=MUST, listed=""), "education"))
+    assert "Education 1" in snap.fields[0]["label"] and "School Name" in snap.fields[0]["label"]
+    assert a.next_button(snap)["text"] == "Save Education"
+    snap = at(page, a, HERE, wizard(ENTRY.format(must=MUST, listed=LISTED), "education"))
+    assert "Education 2" in snap.fields[0]["label"]
+    snap = at(page, a, HERE, wizard(ENTRY.format(must=MUST, listed=LISTED * 2), "education"))
+    assert not snap.fields and a.next_button(snap)["text"] == "Proceed to Next Step"
+
+
+def test_applicantpro_passes_over_what_asks_nothing(page):
+    a, ctx = two_schools(), SimpleNamespace(binds=[])
+    go = "document.querySelector('[data-file=education]').className='step';document.querySelector('[data-file=submit]').className='step current'"
+    snap = at(page, a, HERE, wizard(ENTRY.format(must="", listed=""), "education", go))
+    assert not snap.fields  # a list that may stay empty: its form is put away
+    assert a._pass_over(page, snap, ctx) and a._step(page) == "submit"
+    snap = at(page, a, HERE, wizard(ENTRY.format(must=MUST, listed=""), "education", go))
+    assert not a._pass_over(page, snap, ctx) and a._step(page) == "education"
+
+
+@pytest.mark.parametrize("text, stops", [
+    ("<label>Reference 1 Name<input class=required></label>", "推荐人"),
+    ("<p>I hereby release from liability the employer and all other persons for furnishing such information.</p>", "约束条款"),
+    ('<p>All of this is true.</p><canvas class="pad"></canvas>', "手写签名"),
+    ("<p>All of this is true.</p><input type=checkbox>", None)])
+def test_applicantpro_reads_the_statement_before_filling(page, text, stops):
+    a, ctx = ApplicantPro(), SimpleNamespace(row={"company": "Acme"})
+    page.goto(HERE)
+    step = "references" if "Reference" in text else "disclosure"
+    page.set_content(f'<div id="steps"><a class="step" data-file="{step}"></a></div><div id="landingStrip"></div>')
+    page.route("**/apply/view.php*", lambda r: r.fulfill(content_type="text/html", body=text))
+    try:
+        if stops:
+            with pytest.raises(Blocked, match=stops):
+                a._statement(page, ctx)
+        else:
+            a._statement(page, ctx)
+    finally:
+        page.unroute("**/apply/view.php*")
+
+
+def test_the_two_names_keep_separate_accounts():
+    keys = {ats_applicantpro.site(u).key for u in ("https://a.applicantpro.com/account/", "https://b.applicantpro.com/account/", "https://a.isolvedhire.com/account/")}
+    assert keys == {"applicantpro", "isolvedhire"}
+    assert ats_clearcompany.site("https://acme.clearcompany.com/careers").key == "clearcompany:acme"  # every employer its own

@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "岗位总表",
+      "runtimeExecutable": "EasonPilot/.venv/bin/python",
+      "runtimeArgs": [
+        "-B",
+        "找岗位/board.py",
+        "serve"
+      ],
+      "port": 8765
+    }
+  ]
+}

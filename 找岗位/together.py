@@ -1,0 +1,117 @@
+"""等本人点“我是真人”的岗位：一个接一个开窗口，程序填好，本人只点那一下。本人说“弹”才运行；他不在就停。
+
+    EasonPilot/.venv/bin/python 找岗位/together.py           # 只列出来，不打开任何网站
+    EasonPilot/.venv/bin/python 找岗位/together.py go        # 开始，最多 20 家
+    EasonPilot/.venv/bin/python 找岗位/together.py go 5 --only successfactors
+
+验证只由本人点，程序不绕过。投递还是走 apply_jobs.py --submit：总核对、每家最多几个、每天上限都照旧。
+Jobvite、Lever、Workable 本人点了也过不去，Oracle 是直接拒绝，都不列。没点成的放回原处，下次还在。
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+import time
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "EasonPilot" / "src"))
+import board  # noqa: E402
+import manager  # noqa: E402
+
+NEEDS_HIM = re.compile(r"真人|人机验证|安全检查|Verify you are human")
+HOPELESS = {"jobvite", "lever", "oracle", "smartrecruiters", "icims", "workable"}  # workable：本人点了也过不去，一份没成过
+CLICK = {"dayforce", "bamboohr"}  # 试填都能到底，只差提交时本人点一下
+ORDER = ("successfactors", "workable", "dayforce", "bamboohr", "greenhouse", "ashby", "other", "workday")  # 填得快的在前；Workday 一打开就要点，还要一家一家隔开
+AWAY = re.compile(r"\d+ 分钟内没有(完成|过真人|点|做完|输入)")
+WHO = "一起点"
+BRAKED = 3  # apply_jobs.BRAKED
+
+
+NO_LOGIN = "登录/注册多次没有成功"
+UNANSWERED = re.compile("有必填题答不了|等本人答")  # 他还没给答案，再填一遍也停在同一题
+
+
+def held_back(trial: str | None) -> bool:
+    return bool(UNANSWERED.search(trial or "") or board.VETO.search(trial or ""))
+
+
+def waiting(b: board.Board, plan: dict, only: str = "") -> list[dict]:
+    """要本人点一下才投得出去的岗位，填得快的在前，每家不超过上限。"""
+    sent, most, out, per = manager.applied(b), manager.most_per_company(plan), [], Counter()
+    rows = [dict(r) for r in b.rows(board.MANUAL) if NEEDS_HIM.search(r["reason"] or "") and r["ats"] not in HOPELESS]
+    rows += [r for r in map(dict, b.rows(board.NEW)) if manager.worth(r, plan)
+             and (r["ats"] in CLICK or r["ats"] == "workday" and not manager.let_in(r, plan)) and not held_back(r["trial"])]
+    shut = {manager.name_key(r["company"]) for r in b.rows(board.MANUAL) if NO_LOGIN in (r["reason"] or "")}
+    same = manager.same_jobs(b)
+    had = manager.taken(b, same) | manager.turned_down(b, same)  # 投过的、正排着的，和核对否决过的（board.py release 写明改了什么才再投），换个链接也不再投
+    waits = manager.stuck(b)  # 这家的表上有个坎还在等他答：别的岗位先不去撞
+    rows = [r for r in rows if r["status"] == board.MANUAL or manager.rehearsed(r) or not manager.employer(r) & waits]
+    rows = [r for r in rows if manager.name_key(r["company"]) not in shut and same(r) not in had]  # 密码不对：再试只会把账号锁住
+    rows.sort(key=lambda r: (ORDER.index(r["ats"]) if r["ats"] in ORDER else 6, -manager.value(r)))
+    for r in rows:
+        key = manager.name_key(r["company"])
+        if (not only or r["ats"] == only) and manager.already(sent, r) + per[key] < most and same(r) not in had:
+            per[key] += 1
+            had.add(same(r))
+            out.append(r)
+    return out
+
+
+def go(jobs: list[dict], run=subprocess.run, here: bool = True) -> list[str]:
+    """一个一个投，返回每家的结果。窗口里没人点，就放回去并停下。here=False：本人不在，弹了验证就跳过、不响铃、不跳窗口。"""
+    said, resting, asked = [], set(), set()  # asked：这一轮里已经停在“要他答的题”上的公司，别的岗位多半也是那几道题
+    for r in jobs:
+        if r["ats"] in resting or manager.name_key(r["company"]) in asked:
+            continue
+        with closing(board.Board()) as b:
+            if held_back((b.get(r["id"]) or {"trial": ""})["trial"]) or b.vetoed(r["id"]):
+                continue  # 名单是开头列的，后来才知道有题要他答，或者被总核对否决了
+            if not b.move(r["id"], board.QUEUED, WHO, "本人在，开窗口投" if here else "接着投", only_from=(r["status"],)):
+                continue
+        cmd = [sys.executable, str(HERE / "apply_jobs.py"), "--submit", *(["--headed"] if here else ["--chrome", r["ats"]]), "--id", r["id"]]
+        if getattr(run(cmd), "returncode", 0) == BRAKED:  # 连着几份没投成：和自动投一样歇 10 分钟，再接着
+            print(f"歇 {manager.REST} 分钟再接着投", flush=True)
+            time.sleep(manager.REST * 60)
+            run(cmd)
+        with closing(board.Board()) as b:
+            now = b.get(r["id"])
+            if UNANSWERED.search(now["trial"] or "") and now["status"] == board.NEW or NO_LOGIN in (now["reason"] or ""):
+                asked.add(manager.name_key(r["company"]))
+            if now["status"] == board.QUEUED:  # 这个系统在休息，没打开
+                b.move(r["id"], r["status"], WHO, r["reason"], only_from=(board.QUEUED,))
+                if manager.SAME in (now["reason"] or ""):  # 同一个岗位的另一条正在投：不是系统在休息
+                    continue
+                resting.add(r["ats"])
+                print(f"{r['company']} — {r['title']}：没打开，{r['ats']} 在休息，它的先不弹", flush=True)
+                continue
+            said.append(f"{r['company']} — {r['title']}：{now['status']} {(now['reason'] or now['trial'] or '')[:80]}".strip())
+            print(said[-1], flush=True)
+            if AWAY.search(f"{now['reason']} {now['trial']}") and now["status"] != board.DONE:
+                print("窗口里没人点，先停下。回来了再说“弹”。", flush=True)
+                break
+    return said
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("what", nargs="?", choices=("list", "go"), default="list")
+    ap.add_argument("n", nargs="?", type=int, default=20)
+    ap.add_argument("--only", default="", help="只要一个招聘系统的")
+    a = ap.parse_args()
+    with closing(board.Board()) as b:
+        jobs = waiting(b, manager.load_plan(), a.only)
+    if a.what == "list":
+        for ats, n in Counter(r["ats"] for r in jobs).most_common():
+            print(f"{ats} {n} 个：" + "、".join(dict.fromkeys(r["company"] for r in jobs if r["ats"] == ats)))
+        print(f"一共 {len(jobs)} 个")
+        return
+    go(jobs[:a.n])
+
+
+if __name__ == "__main__":
+    main()
