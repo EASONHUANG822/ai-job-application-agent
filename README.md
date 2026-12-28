@@ -6,7 +6,7 @@
 
 <h2 align="center">我雇了一群 AI，替我找工作。</h2>
 
-<p align="center"><a href="README.en.md">English</a> · <strong>简体中文</strong> · <a href="#team-motion">看团队分工 ↓</a></p>
+<p align="center"><a href="README.en.md">English</a> · <strong>简体中文</strong> · <a href="https://easonhuang822.github.io/ai-job-application-agent/">官网 ↗</a> · <a href="#team-motion">看团队分工 ↓</a></p>
 
 <p align="center">
   找实习的时候，我准备了五份简历，分别投不同方向的岗位。<br>

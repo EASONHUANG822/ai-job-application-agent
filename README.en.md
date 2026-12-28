@@ -6,7 +6,7 @@
 
 <h2 align="center">Companies have AI. Job seekers should too.</h2>
 
-<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong> · <a href="#team-motion">Meet the team ↓</a></p>
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong> · <a href="https://easonhuang822.github.io/ai-job-application-agent/en.html">Website ↗</a> · <a href="#team-motion">Meet the team ↓</a></p>
 
 <p align="center">
   <strong>EasonPilot is an AI job application assistant that runs on your own computer.</strong><br>
