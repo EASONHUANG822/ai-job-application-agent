@@ -23,6 +23,8 @@ AUTOAPPLY_DB = Path(__file__).resolve().parent.parent / "EasonPilot/data/jobagen
 _LATE = r"(?:october|november|december)"
 TITLE_SUMMER = re.compile(r"(?i)\bsummer\b")
 TITLE_DAILY = re.compile(r"(?i)\b(year[- ]?round|part[- ]time|spring|fall|winter|co-?op|off[- ]cycle|academic year)\b")
+# 临时工、季节工、写着做几个月的，哪里都没写暑期：和日常实习一样，只要圣路易斯的
+TITLE_TEMPORARY = re.compile(r"(?i)\b(temporary|temp|seasonal|(?:[5-9]|\d\d|five|six|seven|eight|nine|ten|eleven|twelve)[- ]months?)\b")
 # 肯定不是只在暑假：写明学期中也要上班，做半年以上，或做到年底
 JD_DAILY = re.compile(
     r"(?i)during the (?:school|academic) (?:year|semester)|\b(?:six|nine|twelve|6|9|12)[- ]months?(?:, full[- ]time)?,? (?:paid )?(?:internship|commitment|co-?op)"
@@ -73,6 +75,8 @@ def classify(title: str, jd: str, listed: list[str] = ()) -> tuple[str, str]:
     seasons = [s for s in listed if s != "N/A"]
     if seasons and all(s.startswith("Summer") for s in seasons):
         return SUMMER, f"岗位清单标的是 {'、'.join(seasons)}，" + ("JD 没写具体时间" if text else "还没读到 JD")
+    if text and (m := TITLE_TEMPORARY.search(title)):
+        return DAILY, f"岗位名写着 {m[0]}，岗位名、JD 和清单都没写暑期"
     return UNKNOWN, "岗位名、JD 和清单都没写是哪个季节" if text else "还没读到 JD，清单也没写季节"
 
 

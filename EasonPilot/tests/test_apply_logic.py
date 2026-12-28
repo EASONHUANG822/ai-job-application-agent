@@ -1201,6 +1201,7 @@ C3 = "NOT LISTED / NOT ON THIS LIST"
 
 @pytest.mark.parametrize("option, unlisted", [
     (C3, True), ("Other (School Not Listed)", True), ("Not in List", True), ("My school is not listed", True), ("Other", True),
+    ("0 - Other", True), ("1. My school is not listed", True), ("12 - Other - Angola", False), ("1st Other College", False), ("42", False),  # An employer, VEG
     ("University of Other", False), ("Other University College", False), ("University of Toronto", False), ("", False)])
 def test_one_test_says_what_an_unlisted_school_is(option, unlisted):
     """An employer: the fill picked the right option and the check called the school missing."""
@@ -2102,7 +2103,12 @@ def test_employer_support_for_a_permit_is_the_sponsorship_question():
     p = {**config.profile(), "work_authorization": {**config.profile()["work_authorization"], "authorized_to_work_in_us": True, "requires_sponsorship_now_or_future": False}}
     f = {"kind": "radio", "options": ["Yes", "No"], "label": "Will you require employer support to obtain or maintain authorization to work in the United States?"}
     assert answers._sensitive_conflict(f, "No", p) is None and answers._SPONSOR.search(f["label"])
+    # The same question in other words
+    for w in ("Company assistance", "the Company's help", "employer assistance"):
+        g = {**f, "label": f"Will you now or in the future require {w} to obtain authorization to work in the job location?"}
+        assert answers._sensitive_conflict(g, "No", p) is None and answers._SPONSOR.search(g["label"]), w
     assert not answers._SPONSOR.search("Do you have company support experience?")
+    assert not answers._SPONSOR.search("Did you use company assistance to obtain your degree?")
 
 
 def test_the_facts_name_a_minor_so_the_final_check_knows_it():

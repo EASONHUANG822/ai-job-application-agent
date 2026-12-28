@@ -117,6 +117,39 @@ def test_a_page_that_changes_while_it_is_read_is_read_again(site, monkeypatch, t
     assert len(seen) == looks and ("second look" in out.reason) is (looks == 2)
 
 
+def test_a_next_that_sent_the_application_is_not_a_missing_form(site, monkeypatch, tmp_path):
+    """Then the job went down as "no form found" and would have been applied to once more."""
+    thanks = "<h1>Thank you for applying</h1><p>Your application has been submitted.</p>"
+    steps = "<form onsubmit='return false'><label>First name*<input id=a required></label><label>Email*<input id=b required></label>" \
+            "<button type=button onclick=\"location='/2'\">Continue</button></form>"
+
+    def run(pages):
+        page = site(pages)
+        real = page.wait_for_timeout
+        monkeypatch.setattr(page, "wait_for_timeout", lambda ms: real(min(ms, 20)))
+        ctx = runner.ApplyContext(llm=None, profile=config.profile(), mode="submit", mailbox=None, credentials=None, shots_dir=tmp_path)
+        return runner.apply_job(SimpleNamespace(new_page=lambda: page), {"id": "x1", "company": "Acme", "title": "Intern", "ats": "other", "url": URL, "resume": "SDE", "jd": "", "category": ""}, ctx)
+
+    def fill(page, *rest):
+        page.fill("#a", "Alex")
+        page.fill("#b", "alex@example.com")
+        return False
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: None)
+    monkeypatch.setattr(runner, "_fill_step", fill)
+    monkeypatch.setattr(runner, "_until_form", lambda *a, **k: None)
+    out = run({"/1": steps, "/2": thanks})
+    assert out.status == "unconfirmed" and "邮箱" in out.reason, out.reason
+    for under in ("<form><label>Get job alerts, your email<input type=email></label><button type=button>Subscribe</button></form>", "<button onclick=\"location='/home'\">Continue</button>",
+                  "<form><label>Email<input type=email></label><label>Password<input type=password></label><button type=button>Create account</button></form>"):
+        out = run({"/1": steps, "/2": thanks + under, "/home": "<h1>Careers</h1>"})
+        assert out.status == "unconfirmed" and "邮箱" in out.reason, (under, out.reason)
+    polite = "<h1>Thank you for your interest in Acme</h1>"  # said over every step, or over the next one: that form is still to be filled
+    for pages in ({"/1": polite + steps, "/2": polite + "<p>Wait</p>"}, {"/1": steps, "/2": polite + steps.replace("/2", "/3"), "/3": "<h1>Oops</h1>"}):
+        assert run(pages).status in ("failed", "blocked")
+    out = run({"/1": thanks})  # nothing was filled or left: it is only a page without a form
+    assert out.status in ("failed", "blocked") and "没有找到申请表" in out.reason, out.reason
+
+
 def test_a_form_already_there_is_not_left(site):
     page = site({"/1": FORM + "<a href=/other>Apply</a>"})
     Adapter().open(page, {"url": URL}, job(), forms.snapshot)

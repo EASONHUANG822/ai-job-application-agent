@@ -251,6 +251,15 @@
     fields.push({ id: tagId(icon), kind: 'file', label: stripMarks(label), required: /[*✱]/.test(label), tile: true, accept: '',
                   value: has ? text(w.querySelector('[id$="_attachDownloadLabelLink"]')) || 'file' : '' });
   }
+  // SuccessFactors' older form: "Your Resume is not on file. Click here to attach your Resume", then "<name>'s
+  // Resume (pdf)" with a pencil. Not on the profile before it, where the site would write a profile from the file
+  if (document.getElementById('fbja_apply')) for (const w of root.querySelectorAll('#uploadResume, #uploadCoverLetter')) {
+    const link = w.querySelector('[id$=":_uploadButton"]'), row = w.closest('tr'), has = w.querySelector('.resume_exists');
+    if (!link || !visible(link)) continue;
+    const label = text(row && row.querySelector('th')) || (w.id === 'uploadResume' ? 'Resume' : 'Cover Letter');
+    fields.push({ id: tagId(link), kind: 'file', label: stripMarks(label), required: /[*✱]/.test(label) || link.getAttribute('aria-required') === 'true', tile: true,
+                  accept: '', value: has ? text(has.querySelector('.openAttach')) || 'file' : '' });
+  }
 
   // Workday date pickers (MM/YYYY, MM/DD/YYYY, YYYY): one hidden spinbutton input per part behind an "MM/YYYY"
   // display, so the loop below never sees them. Report each picker as one date_parts field with its format.
@@ -268,8 +277,8 @@
   // Experience 1", an employer "Work or Other Experience 5", an employer "Work History (Optional) 1" / "Education (Required) 1":
   // all named "Work Experience N" / "Education N" like everywhere else (section headings: forms.WORK_SECTION)
   const ENTRY = new RegExp(String.raw`^(your\s+)?(professional\s+)?(work( or other)? experience|experience|employment|`
-    + String.raw`(employment|work) (history|details?)|education( history)?)(\s*\((optional|required)\))?\s*\d+$`, 'i');
-  const entryLabel = (t) => `${/education/i.test(t) ? 'Education' : 'Work Experience'} ${t.match(/\d+$/)[0]}`;
+    + String.raw`(employment|work) (history|details?)|where have you worked\??|education( history)?|schools? attended)(\s*\((optional|required)\))?\s*\d+$`, 'i');
+  const entryLabel = (t) => `${/education|school/i.test(t) ? 'Education' : 'Work Experience'} ${t.match(/\d+$/)[0]}`;
   // SuccessFactors: "Row number 2" of a section named by its bar ("Previous Employment", "Formal Education", "Language Skills")
   const sfRow = (el) => {
     const part = el.closest('.rcmSectionComponent'), sec = part && part.closest('.rcmFormSection');

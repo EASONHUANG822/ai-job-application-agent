@@ -123,6 +123,18 @@ def test_a_question_comes_with_the_saved_answers_that_are_about_it(monkeypatch):
     assert "known_answers" not in answers._describe({**ask, "label": "Do you like tea?"})
 
 
+@pytest.mark.parametrize("label, shared", [
+    ("In an effort to streamline the process, please only apply to one internship. You will be evaluated for all internship\nopportunities during the screening.", False),
+    ("Which discipline are you most interested in?", False), ("Which of these three tracks (A, B, C) are you strongest in?", False),
+    ("What areas of the business are you most interested in? Check all that apply.", False), ("Select the Team(s) that best align with your interests and experience:", False),
+    ("Which office are you applying for?", False), ("Which semester are you applying for?", False), ("What is your office location preference?", False),
+    ("Are you able to perform the essential functions of the job for which you are applying?", True),
+    ("Are you authorized to work in the United States?", True), ("Gender", True), ("Do you have experience with Python?", True), ("Which U.S. state do you live in?", True)])
+def test_which_job_or_team_is_answered_for_each_job_again(label, shared):
+    """"Development", picked for one internship, was given again at the one for site reliability."""
+    assert answers._shareable({"id": "a", "kind": "radio", "required": True, "options": ["One", "Two"], "value": "", "label": label}) is shared
+
+
 def test_an_answer_for_one_employer_goes_with_that_employers_question_only(monkeypatch, tmp_path):
     (tmp_path / "answers.yaml").write_text("""
 - match: "authorized to work in the country"

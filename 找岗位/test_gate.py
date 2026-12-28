@@ -278,13 +278,16 @@ def test_daily_internships_only_in_st_louis(b):  # noqa: F811
     for name, place in {"far": "Austin, TX", "remote": "Remote in USA", "here": "Clayton, MO", "blank": ""}.items():
         ids[name] = new(b, name, part, location=place)
         b.conn.execute("UPDATE jobs SET location = ? WHERE id = ?", (place, ids[name]))
+    ids["temp"] = new(b, "temp", "Answer the help desk.")
+    b.conn.execute("UPDATE jobs SET location = 'Lewisburg, PA', title = 'Temporary Intern - IT, FT Day' WHERE id = ?", (ids["temp"],))
     ids["back"] = new(b, "back", part)
     b.conn.execute("UPDATE jobs SET location = 'Austin, TX' WHERE id = ?", (ids["back"],))
     b.move(ids["back"], board.DROPPED, "test"), b.move(ids["back"], board.NEW, "本人")
     season.update(b)
     gate.update(b, llm)
     got = {k: b.get(i) for k, i in ids.items()}
-    assert got["far"]["status"] == got["remote"]["status"] == board.DROPPED and "圣路易斯" in got["far"]["reason"]
+    assert got["far"]["status"] == got["remote"]["status"] == got["temp"]["status"] == board.DROPPED and "圣路易斯" in got["far"]["reason"]
+    assert "Temporary" in got["temp"]["reason"]
     assert got["here"]["status"] == board.NEW and gate.verdict(got["here"]) == gate.PASS
     assert got["blank"]["status"] == board.DROPPED and "圣路易斯" not in got["blank"]["reason"]  # 没写地点：照硬性条件判
     assert got["back"]["status"] == board.NEW  # 本人放回来的不动

@@ -648,7 +648,10 @@ def test_the_second_password_where_the_page_asks_for_a_longer_one(form, monkeypa
 
 
 @pytest.mark.parametrize("url, there", [("https://career8.successfactors.com/sfcareer/jobreqcareer?jobId=94919&company=acme", False), ("https://career8.successfactors.com/career?company=acme", True),
-                                        ("https://career4.successfactors.com/portalcareer?_s.crb=x", True), ("https://jobs.acme.com/job/1", False)])
+                                        ("https://career4.successfactors.com/portalcareer?_s.crb=x", True), ("https://jobs.acme.com/job/1", False),
+                                        ("https://career4.successfactors.com/career?career_ns=job_listing&company=acme&career_job_req_id=7", False),  # State of Indiana
+                                        ("https://career4.successfactors.com/career?company=acme&career_ns=job_listing", False),
+                                        ("https://career4.successfactors.com/career?career_ns=job_listing_summary&company=acme", True)])
 def test_a_posting_at_successfactors_is_not_the_form(url, there):
     """Freeman, Ahlstrom: "no next or submit button"; Apply was never pressed."""
     assert sf.SuccessFactors().has_form(SimpleNamespace(url=url, wizard=None, buttons=[])) == there
@@ -872,3 +875,69 @@ def test_a_box_that_expects_a_number(form):
     page.set_content("""<div id=rcmJobApplicationCtr><label for=a>Salary expectations:</label><input id=a title="Salary expectations:
       Salary expectations: is required (expected a number)"><label for=b>Nickname</label><input id=b title="Nickname: is required"></div>""")
     assert [f["kind"] for f in forms.snapshot(page, a.root).fields] == ["number", "text"]
+
+
+def test_a_form_that_folds_up_once_it_has_the_resume(form):
+    """Drawn anew after the upload, every section folded: "only 1 job (the resume has 2)"."""
+    page, ctx, a = form
+    page.set_content(LONG)
+    page.evaluate("""() => { const was = up; up = (resume) => { was(resume); const i = document.querySelector('#pop input'), then = i.onchange;
+      i.onchange = (e) => { then(e); setTimeout(() => { shown = {docs: true}; draw(); }, 720); }; }; }""")
+    assert a.prepare(page, ctx)
+    assert page.evaluate("[file, rows.work.length, rows.edu.length]") == ["Resume_Alex.pdf", 2, 2]
+    assert not page.locator('.rcmFormSectionTopBar[aria-expanded="false"]').count()
+
+
+# Freeman. The dialog sends the file with a button of its own; the form then names the applicant, not the file
+OLDER = """<title>Career Opportunities: Intern (3)</title><form onsubmit="return false"><table>
+<tr><th><label>Cover Letter</label></th><td><div id=uploadCoverLetter><a href="#" role=button id="80:_uploadButton" onclick="ask('80')">Click here to attach your Cover Letter</a></div></td></tr>
+<tr><th><span class=required>*</span> <label id=l>Resume</label></th><td><div id=uploadResume></div></td></tr></table>
+<label for=m>Mobile Phone</label><input id=m><button type=submit id=%s>%s</button></form><div id=pop></div><script>
+var kept = '', sent = 0, no = 750, HAS = %s;
+function draw() { document.getElementById('uploadResume').innerHTML = kept ? `<div class=candidate_summary><div id="resume_exists_81:" class=resume_exists><a class="link openAttach" href="#" onclick="get('/attachmentdownload?attachmentId=${no}&x=1')">Alex Doe’s Resume (pdf)</a>
+  <span id="81:_uploadButton" tabindex=0 role=button aria-required=true onclick="ask('81')">pencil</span></div></div>` : `<a href="#" role=button id="81:_uploadButton" aria-required=true onclick="ask('81')">Click here to attach your Resume</a>`; }
+function ask(id) { document.getElementById('pop').innerHTML = '<div role=dialog><p id=said>Upload a file</p><input type=file id=f><button type=button onclick="send(' + id + ')">Upload</button><button type=button>Cancel</button></div>'; }
+function send(id) { const f = document.getElementById('f').files[0]; if (!f) return; sent++;
+  if (window.refuses) { said.innerText = 'The file is larger than allowed.'; return; }
+  said.innerText = 'File is uploaded successfully'; setTimeout(() => { document.getElementById('pop').innerHTML = ''; if (id === 81 && !window.drops) { kept = f.name; no++; } draw(); }, 600); }
+kept = HAS; draw(); </script>"""
+
+
+@pytest.mark.parametrize("has", ["", "older.pdf"])
+def test_the_older_form_takes_the_resume_through_its_own_dialog(form, has):
+    page, ctx, a = form
+    page.set_content(OLDER % ("fbja_apply", "Apply", repr(has)))
+    seen = read(page, a)
+    assert set(seen) == {"Resume", "Cover Letter", "Mobile Phone"} and seen["Resume"]["required"] and not seen["Cover Letter"]["required"]
+    assert bool(seen["Resume"]["value"]) == bool(has) and a.submit_button(forms.snapshot(page, a.root))["dom"] == "fbja_apply"
+    assert a.prepare(page, ctx), "also over the one an earlier application left: it may be another resume"
+    assert page.evaluate("[kept, sent]") == ["Resume_Alex.pdf", 1] and read(page, a)["Resume"]["value"] == "Alex Doe’s Resume (pdf)"
+    a.prepare(page, ctx)
+    assert page.evaluate("sent") == 1
+
+
+@pytest.mark.parametrize("has, said", [("older.pdf", "还是原来那份"), ("", "网页上还是没有")])
+def test_the_older_form_that_keeps_the_resume_of_an_earlier_application(form, has, said):
+    """The window closed and "Alex Doe's Resume (pdf)" stood there as before: only the number of the file tells them apart."""
+    page, ctx, a = form
+    page.set_content(OLDER % ("fbja_apply", "Apply", repr(has)))
+    page.evaluate("window.drops = true")
+    with pytest.raises(Failed, match=said):
+        a.prepare(page, ctx)
+
+
+def test_the_profile_before_the_older_form_is_not_given_the_resume(form):
+    """There the site would write a profile of its own from the file."""
+    page, ctx, a = form
+    page.set_content(OLDER % ("next", "Next", "''"))
+    assert set(read(page, a)) == {"Mobile Phone"} and a.submit_button(forms.snapshot(page, a.root)) is None
+
+
+def test_a_file_the_older_form_refuses(form, monkeypatch):
+    page, ctx, a = form
+    page.set_content(OLDER % ("fbja_apply", "Apply", "''"))
+    page.evaluate("window.refuses = true")
+    wait = page.wait_for_timeout
+    monkeypatch.setattr(page, "wait_for_timeout", lambda ms: wait(min(ms, 20)))
+    with pytest.raises(Failed, match="larger than allowed"):
+        a.prepare(page, ctx)

@@ -96,7 +96,9 @@ def _lines(fields: list[dict]) -> str:
         if f.get("note"):  # 题目下面的说明：某公司的签名栏在这里写着“全名加当天日期”
             line += f"   (the site's help text under it: {f['note']})"
         if f["kind"] in answers.CHOICE_KINDS:
-            line += ("   (options: " + " | ".join(str(o)[:60] for o in f["options"][:25]) + ")" if f.get("options")
+            only = {str(o) for o in f.get("options") or ()}
+            line += ("   (the only option on the site's list; there is nothing else to pick)" if only == {str(f["value"])} and f["kind"] != "checkbox"  # GoFundMe
+                     else "   (options: " + " | ".join(str(o)[:60] for o in f["options"][:25]) + ")" if f.get("options")
                      else "   (picked from the site's own fixed list; the other options were not recorded)")
         out.append(line)
     return "\n".join(out)

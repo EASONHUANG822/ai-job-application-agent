@@ -217,3 +217,8 @@ def test_a_free_lane_is_filled_while_the_others_are_busy(r, monkeypatch):
     assert r.between(10_000) == "接着投" and [c[1] for c in r] == ["workday", "auto"]
     busy.update(("投递-3", "投递-4"))
     assert r.between(10_400) == "" and len(r) == 2
+
+
+def test_every_system_that_has_worked_goes_out_by_itself():
+    import manager
+    assert set(rounds.MAIN[0].split(",")) == manager.TESTED and {"avature", "paycor"} <= manager.TESTED

@@ -31,12 +31,12 @@ _NO_OPTIONS = re.compile(r"(?i)^(no options|no results|no matches|no items|loadi
 
 # Headings of the repeated work / education sections (entries repeat them with a number: "Work History (Optional) 1").
 # An employer "Your Experience", an employer "Professional Experience", an employer "Work or Other Experience", an employer
-# "Work History (Optional)" / "Education (Required)". Shared by the Workday entry counter and both review-page checks;
+# "Work History (Optional)" / "Education (Required)", NCR Atleos "Where have you worked?" / "Schools Attended". Shared by the Workday entry counter and both review-page checks;
 # extract.js names the entries with its own copy (ENTRY), keep the two in step.
 _SECTION_TAG = r"(?:\s*\((?:optional|required)\))?"
-WORK_SECTION = (r"(?:(?:your |professional )?(?:work (?:or other )?)?experience|(?:your )?(?:employment|work) (?:history|details?))"
+WORK_SECTION = (r"(?:(?:your |professional )?(?:work (?:or other )?)?experience|(?:your )?(?:employment|work) (?:history|details?)|where have you worked\??)"
                 + _SECTION_TAG)
-EDU_SECTION = r"(?:your )?education" + _SECTION_TAG
+EDU_SECTION = r"(?:(?:your )?education|schools? attended)" + _SECTION_TAG
 
 # Marks the currently open dropdown's options with data-ja-opt=<index> and returns their texts.
 # Selected "pills" of other Workday widgets also use promptOption, so anything inside a selected-items list is skipped.
@@ -736,8 +736,9 @@ _ABROAD = {"foreign", "foreign country", "international", "non us", "non u s", "
 
 def _besides_other(text: str) -> str | None:
     """What a "my school isn't here" option says besides that: "" for "Other (School Not Listed)", "angola" for "Other - Angola"
-    and "Angola - Not Listed", None for an option of another kind. A chosen entry ends with its own delete sign."""
-    said = norm(re.sub(r"\s+[x×]$", "", str(text or "").strip()))
+    and "Angola - Not Listed", None for an option of another kind. A chosen entry ends with its own delete sign; a number in
+    front keeps it at the top of the list."""
+    said = re.sub(r"^\d+ (?=\D)", "", norm(re.sub(r"\s+[x×]$", "", str(text or "").strip())))
     return " ".join(w for w in said.split() if w not in _FILLER) if _UNLISTED_RE.search(said) else None
 
 
@@ -1775,6 +1776,8 @@ def _uploaded_to_workday(page: Page, path: Path, listed: int) -> str | None:
 def _upload_tile(page: Page, icon, path: Path) -> str | None:
     """SuccessFactors: the tile opens a dialog with the file input; the tile then shows the file's name. A required file can't
     be taken out first, only replaced: there the old name proves nothing, the site's "uploaded" tick does."""
+    if icon.evaluate("e => /:_uploadButton$/.test(e.id)"):
+        return _upload_by_link(page, icon, path)
     wrap = icon.locator('xpath=ancestor::*[contains(@class, "attachWrapper")][1]')
     wrap_id = wrap.get_attribute("id", timeout=5000)
     wrap.evaluate("""w => { const l = w.querySelector('.successBtn [id$="_attachDownloadLabelLink"]'); if (l) l.dataset.jaOld = '1'; }""")
@@ -1792,6 +1795,34 @@ def _upload_tile(page: Page, icon, path: Path) -> str | None:
         if said:
             return None if said == "ok" else f"网站没收下文件：{said[1:160]}"
     return "文件传了 40 秒，网页上还没显示"
+
+
+def _upload_by_link(page: Page, link, path: Path) -> str | None:
+    """SuccessFactors' older form: the dialog has a button of its own that sends the file, says "File is
+    uploaded successfully" and closes. The form then says "<name>'s Resume (pdf)", whatever the file is called."""
+    box = link.locator('xpath=ancestor::*[starts-with(@id, "upload")][1]').get_attribute("id", timeout=5000)
+    # every file has a number of its own there; the words stay the same, also over the one an earlier application left
+    holds = lambda: page.locator(f'[id="{box}"]').evaluate("""e => { const f = e.querySelector('.resume_exists');  // noqa: E731
+        return f ? [...f.innerHTML.matchAll(/attachmentId=(\\d+)/g)].map((m) => m[1]).join() || 'a file' : ''; }""", timeout=5000)
+    before = holds()
+    link.click(timeout=8000)
+    dialog = page.locator('[role="dialog"]').filter(has=page.locator('input[type="file"]')).locator("visible=true")
+    dialog.last.locator('input[type="file"]').set_input_files(str(path), timeout=15000)
+    dialog.last.get_by_role("button", name=re.compile(r"^\W*upload\W*$", re.I)).click(timeout=8000)
+    said = ""
+    for _ in range(60):
+        page.wait_for_timeout(500)
+        if not dialog.count():
+            for _ in range(10):
+                page.wait_for_timeout(500)
+                if (now := holds()) and now != before:
+                    return None
+            return "窗口关了，网页上还是原来那份文件" if before else "文件传完了，网页上还是没有"
+        try:
+            said = " ".join(dialog.last.inner_text(timeout=1000).split())
+        except PlaywrightError:
+            pass  # closing
+    return f"文件传了 30 秒，窗口还没关：{said[:160]}"
 
 
 # Workday keeps the same URL and page header (the job title) on every step: the active step and the step's heading tell them apart

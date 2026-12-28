@@ -195,13 +195,16 @@ _FORMS_JS = r"""() => {
   const old = pw.find((e) => e !== fresh && !second.includes(e));
   const out = {};
   const mark = (e, name) => { if (e) e.setAttribute('data-ja-acc', name); return !!e; };
-  const press = (scope, rx) => [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')]
-    .filter((b) => vis(b) && rx.test((b.innerText || b.value || b.getAttribute('aria-label') || '').trim()));
+  // the one below the password first: Freeman's whole page is one form, and the "Sign In" of its header, a link, comes before the
+  // form's own button. Pressing it only opened the same page again, "the password doesn't work" (SuccessFactors, 2026-12-28)
+  const press = (scope, rx, after) => [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')]
+    .filter((b) => vis(b) && rx.test((b.innerText || b.value || b.getAttribute('aria-label') || '').trim()))
+    .sort((a, b) => !(after.compareDocumentPosition(a) & 4) - !(after.compareDocumentPosition(b) & 4));
   if (old) {
     const s = box(old), names = [...s.querySelectorAll('input')].filter((i) => ['text', 'email', '', 'tel'].includes(i.type) && vis(i));
     mark(old, 'in-pass');
     mark(names.find((i) => MAIL.test(words(i)) && !AGAIN.test(words(i))) || names[0], 'in-mail');
-    const b = press(s, /^(sign|log) ?(in|on)$/i)[0] || press(s, /^(continue|submit|next)$/i)[0];
+    const b = press(s, /^(sign|log) ?(in|on)$/i, old)[0] || press(s, /^(continue|submit|next)$/i, old)[0];
     out.signin = mark(b, 'in-go');
   }
   if (fresh) {
@@ -209,7 +212,7 @@ _FORMS_JS = r"""() => {
     s.setAttribute('data-ja-acc-form', '');
     mark(fresh, 'new-pass'); mark(second[0], 'new-pass2');
     mark(names.find((i) => !AGAIN.test(words(i))), 'new-mail'); mark(names.find((i) => AGAIN.test(words(i))), 'new-mail2');
-    const b = press(s, /^(create|register|sign up)( (an?|my|your|new))*( (account|profile))?$/i)[0] || press(s, /^(submit|continue|next|save|confirm)$/i)[0];  // "Confirm": Omterra
+    const b = press(s, /^(create|register|sign up)( (an?|my|your|new))*( (account|profile))?$/i, fresh)[0] || press(s, /^(submit|continue|next|save|confirm)$/i, fresh)[0];  // "Confirm": Omterra
     out.register = true; out.again = !!second.length; out.register_button = mark(b, 'new-go');
   }
   return out;

@@ -185,6 +185,21 @@ def test_a_phone_number_turned_down_for_its_format_is_typed_as_digits(page):
     assert page.input_value("#p") == "3145550100" and page.input_value("#x") == "12"
 
 
+def test_a_box_the_page_calls_empty_is_typed_in_again(page):
+    """An employer: the address stood in its box, "is required and must have a value" stopped Next, twice."""
+    from jobagent.apply import forms, runner
+    html = """<div role=alert>%s</div><label for=a>Address Line 1 *</label><input id=a value="1 Main St" aria-invalid=true oninput="heard = this.value; this.setAttribute('aria-invalid', !this.value.trim())">
+      <label for=b>City *</label><input id=b value="Springfield" oninput="heard = 'b'"><label for=c>Middle name</label><input id=c aria-invalid=true><button>Next</button><script>var heard = ''</script>"""
+    page.set_content(html % "Address Line 1 must not contain a street number")
+    assert not runner._type_again(page, forms.snapshot(page)) and page.evaluate("heard") == ""
+    page.set_content(html % "Error: The field Address Line 1 is required and must have a value.")
+    assert runner._type_again(page, forms.snapshot(page))
+    assert page.evaluate("[heard, a.value, b.value, c.value, a.getAttribute('aria-invalid')]") == ["1 Main St", "1 Main St", "Springfield", "", "false"]
+    page.set_content(html % "Address Line 1 is required")  # typing brings up a list of addresses, and Tab takes its first
+    page.evaluate("a.addEventListener('keydown', (e) => { if (e.key === 'Tab' && heard) a.value = '1 Main St, Another Town'; })")
+    assert runner._type_again(page, forms.snapshot(page)) and page.input_value("#a") == "1 Main St"
+
+
 WORKDAY_UPLOAD = """<label>Upload a file (5MB max)*</label><div data-automation-id="attachments-FileUpload"><div data-automation-id="file-upload-drop-zone">
 <button type=button>Select files</button><input type=file data-automation-id="file-upload-input-ref" onchange="sent++; const n = this.files[0].name; const i = document.createElement('div');
 i.dataset.automationId = 'file-upload-item'; i.textContent = n; uploads.append(i); setTimeout(() => { if (sent <= LOST) i.remove(); else { const d = document.createElement('b');

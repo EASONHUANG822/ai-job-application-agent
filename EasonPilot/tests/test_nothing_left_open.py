@@ -25,10 +25,42 @@ def check(page, qa, c=None):
     runner._nothing_left_open(page, Adapter(), c or ctx(), qa, lambda tag: None)
 
 
-def test_a_failed_optional_question_stops(site):  # noqa: F811
+def test_a_failed_question_stops_unless_the_page_was_read_to_call_it_optional(site):  # noqa: F811
+    """"What percentage of time are you willing to travel", not required, takes a number only; the application was given up."""
+    failed = [q("Available to Start", "05/17/2027", "填了但网页上还是空的")]
+    stop = pytest.raises(Blocked, match="Available to Start」要填「05/17/2027」")
+    page = site("<form><label>Available to Start<input id=a required></label></form>")
+    with stop:
+        check(page, failed)
     page = site("<form><label>Available to Start<input id=a></label></form>")
-    with pytest.raises(Blocked, match="Available to Start」要填「05/17/2027」"):
-        check(page, [q("Available to Start", "05/17/2027", "填了但网页上还是空的")])
+    check(page, failed)
+    page.fill("#a", "2020")  # something else stands in it
+    with stop:
+        check(page, failed)
+    page = site("<form><label>City<input id=b></label></form>")  # an earlier page, as it was left
+    left = lambda **kw: ctx(seen=[{"label": "Available to Start", "kind": "text", "nth": 0, "value": "", "options": []} | kw])  # noqa: E731
+    check(page, failed, left(required=False))
+    for unsure in (left(required=True), left(), ctx()):  # required, not known, never seen
+        with stop:
+            check(page, failed, unsure)
+
+
+@pytest.mark.parametrize("html, asked", [
+    (f"<label for=a>{SPONSOR}</label><input id=a>", q(SPONSOR, "No", "填了但网页上还是空的")),  # not marked in a way we saw
+    ("<label><input type=checkbox id=a>I confirm that this is true</label>", q("I confirm that this is true", "勾选", "超时", "checkbox_single")),
+    ("<label for=a>Resume</label><input type=file id=a>", q("Resume", "resume", "没有可上传的文件", "file")),
+    ("<h3>Work Experience</h3><h4>Work Experience 1</h4><label for=a>Company</label><input id=a>", q("Work Experience 1 — Company", "Acme", "超时")),
+    *((f"<label for=a>{label}</label><input id=a>", q(label, "x", "超时")) for label in (  # a school or a job without a number, who he is, what the law asks
+        "School", "End Date", "Degree", "Expected graduation date", "Company Name", "Email Address", "Mobile phone", "Full name", "Signature",
+        "Are you a U.S. person as defined by ITAR?", "Do you hold an active security clearance?", "Are you at least 18 years of age?")),
+    ("<label for=a>Please select what describes you</label><select id=a><option value=''></option><option>U.S. citizen</option><option>F-1 visa</option></select>",
+     q("Please select what describes you", "F-1 student", "没有这个选项", "select")),
+])
+def test_what_never_stays_blank_after_it_failed(site, html, asked):  # noqa: F811
+    page = site(f"<form>{html}</form>")
+    assert [f["required"] for f in fields(page) if f["label"] == asked["label"]] == [False]
+    with pytest.raises(Blocked, match="没填上"):
+        check(page, [asked])
 
 
 def test_a_failed_list_names_all_of_its_options(site):  # noqa: F811
@@ -42,7 +74,7 @@ def test_a_failed_list_names_all_of_its_options(site):  # noqa: F811
 
 def test_only_a_page_that_did_not_react_is_filled_again(site):  # noqa: F811
     # The computer had slept, "Gender" timed out; it went to the user instead of being tried again
-    page = site("<form><label>Gender<input id=a></label><label>City<input id=b></label></form>")
+    page = site("<form><label>Gender<input id=a required></label><label>City<input id=b required></label></form>")
     late = "TimeoutError: Locator.scroll_into_view_if_needed: Timeout 4999ms exceeded."
     one, both = [q("Gender", "Decline To Self Identify", late)], [q("Gender", "Decline To Self Identify", late), q("City", "St. Louis", "填了但网页上还是空的")]
     with pytest.raises(Stalled, match="Gender"):
@@ -80,7 +112,7 @@ def test_an_error_that_was_put_right_does_not_stop(site):  # noqa: F811
 
 def test_a_question_drawn_anew_under_a_longer_name_counts(site):  # noqa: F811
     """An employer (Paylocity): the record says the radio timed out; it had turned into a text box that holds "Other"."""
-    page = site("<form><label>How did you hear about us? Online Job Board Company Website Other<input id=h value=Other></label></form>")
+    page = site("<form><label>How did you hear about us? Online Job Board Company Website Other<input id=h value=Other required></label></form>")
     qa = [q("How did you hear about us?", "Other", "TimeoutError", "radio")]
     check(page, qa)
     page.fill("#h", "")
@@ -135,7 +167,7 @@ def test_a_required_question_only_the_page_knows_about_stops(site):  # noqa: F81
 
 def test_a_box_the_site_has_switched_off_is_not_left_open(site):  # noqa: F811
     """Weave: "Still Student?" switches End Date off; the application was given up on over it, three times."""
-    page = site("<form><label>End Date<select id=m><option>Month...</option><option>December</option></select></label></form>")
+    page = site("<form><label>End Date<select id=m required><option value=''>Month...</option><option>December</option></select></label></form>")
     seen = forms.snapshot(page, None).fields
     late = q("End Date", "December", "TimeoutError: Locator.select_option: Timeout 8000ms exceeded.", "select")
     with pytest.raises(Blocked, match="End Date"):

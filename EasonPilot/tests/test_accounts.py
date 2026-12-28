@@ -37,6 +37,7 @@ class Employer:
         self.words_on_signin = ""
         self.inactive, self.resent = False, 0  # the account's activation link hasn't been opened
         self.refuse = ""  # what the registration page answers instead of making the account
+        self.forgets = False  # which job it was about: after signing in it shows the search
 
     def signin(self):
         jump = "onblur=\"document.getElementById('need').style.height='60px'\"" if self.jump else ""
@@ -80,6 +81,9 @@ class Employer:
             return show("robot?")
         if u.hostname != "career5.successfactors.eu":
             return route.abort()
+        if u.path == "/search":
+            return show("<title>Career Opportunities</title><h2>Search for Openings</h2><label for=k>Keywords</label><input id=k><button>Search</button>")
+        after = SF if not self.forgets else "https://career5.successfactors.eu/search?career_ns=job_listing_summary"
         if data:
             self.seen.append((u.path, data))
             if self.slow:
@@ -91,7 +95,7 @@ class Employer:
                 if self.inactive:
                     return go("https://career5.successfactors.eu/inactive")
                 self.user, self.error = data["username"], ""
-                return go(SF)
+                return go(after)
             self.error = "Invalid email address or password. Please re-enter your login info."
         elif u.path == "/create" and data:
             if data["mail"] in self.users:
@@ -103,7 +107,7 @@ class Employer:
                 return go("https://career5.successfactors.eu/passcode")
             else:
                 self.users[data["mail"]], self.user, self.error = data["pw"], data["mail"], ""
-                return go(SF)
+                return go(after)
         elif u.path == "/passcode" and data:
             if data["pc"] == self.passcode:
                 self.users[self.waiting["mail"]], self.user = self.waiting["pw"], self.waiting["mail"]
@@ -595,3 +599,39 @@ def test_the_narrowest_use_of_the_profile():
                  "not exclusively for positions for which I am actively applying, but also for the Talent Pool", "not only for the position I applied to, but also for other positions",
                  "Exclusively for positions within the Group, including those I have not applied for", "exclusively for positions I applied for and future openings", "Any recruiter worldwide"):
         assert not accounts.narrowest(wide), wide
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_site_that_forgets_the_job_while_signing_in_is_led_back_to_it(page, acme, known):
+    """Freeman: signed in, it stood on "Search for Openings", and "no application form" was the end."""
+    acme.forgets = True
+    if known:
+        acme.users[MAIL] = SECRET
+    go(page, job())
+    assert acme.user == MAIL and page.url == SF and page.title().endswith("Intern (1)") and acme.applied == 0
+
+
+HEADER = '''<form><a href="#top" id=head>Sign In</a><label for=u>Email</label><input id=u name=username><label for=p>%s</label><input id=p type=password name=pw>
+  <button type=button id=below>%s</button></form>'''
+
+
+@pytest.mark.parametrize("html, go", [
+    (HEADER % ("Password", "Sign In"), "below"),
+    (HEADER.replace("Sign In", "Register") % ("Choose password", "Create Account"), "below"),
+    ("<form><button type=button id=only>Log in</button><label for=u>Email</label><input id=u><label for=p>Password</label><input id=p type=password></form>", "only"),  # none below it
+])
+def test_the_link_in_the_header_is_not_the_forms_own_button(page, html, go):
+    """One form around the whole page. Its header's "Sign In" only opened the page again: "wrong password"."""
+    page.set_content(html)
+    page.evaluate(accounts._FORMS_JS)
+    assert page.locator('[data-ja-acc="in-go"], [data-ja-acc="new-go"]').evaluate_all("es => es.map(e => e.id)") == [go]
+
+
+def test_an_apply_button_under_a_chat_window_is_pressed_by_the_page_itself(page, acme):
+    """The "Career Bot" lies over Apply, whose link leads to the search for jobs."""
+    page.goto(POSTING)
+    page.set_content('''<a href="https://jobs.acme.example/home" onclick="event.preventDefault(); document.title = 'the form'; document.body.insertAdjacentHTML('beforeend', '<input aria-label=Phone>')">Apply now</a>
+      <iframe title="Career Bot" style="position:fixed;inset:0;width:100%;height:100%;opacity:.5" srcdoc="Hello!"></iframe>''')
+    snap = forms.snapshot(page, None)
+    SuccessFactors()._press(page, next(b for b in snap.buttons if b["text"] == "Apply now"), snap, forms.snapshot, set())
+    assert page.title() == "the form" and page.url == POSTING

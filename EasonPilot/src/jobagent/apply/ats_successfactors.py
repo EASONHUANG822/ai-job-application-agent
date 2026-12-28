@@ -42,7 +42,7 @@ FORM_WAIT = 90  # seconds the form gets to appear after signing in
 # "loading": the grey cover over the whole page. "form": the form's own button, with the cover gone
 _STAGE_JS = """() => { const seen = (q) => [...document.querySelectorAll(q)].some((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'; });
-  return seen('.sfloadingIcon') ? 'loading' : seen('[id$="_submitBtn"], #fbqa_apply, input[type="password"], [ui5-wizard-step]') ? 'form' : ''; }"""
+  return seen('.sfloadingIcon') ? 'loading' : seen('[id$="_submitBtn"], #fbqa_apply, #fbja_apply, input[type="password"], [ui5-wizard-step]') ? 'form' : ''; }"""
 
 
 def _stage(page: Page) -> str:
@@ -159,6 +159,15 @@ def _narrowest_audience(page: Page) -> None:
             return
 
 
+_POSTING = re.compile(r"/jobreqcareer(?:[?#]|$)|[?&]career_ns=job_listing(?:&|$)")  # job_listing_summary is the search
+
+
+def _job_forgotten(page: Page) -> bool:
+    """Signed in, on the search for jobs: Freeman's site went there once the account was made."""
+    return at_successfactors(page.url) and not page.locator('[id$="_submitBtn"], #fbqa_apply, #fbja_apply, input[type="password"], [ui5-wizard-step]').locator("visible=true").count() \
+        and page.get_by_text(re.compile(r"^\W*Search for Openings\W*$", re.I)).locator("visible=true").count() > 0
+
+
 class SuccessFactors(SuccessFactorsForm):
     name = "successfactors"
 
@@ -187,8 +196,8 @@ class SuccessFactors(SuccessFactorsForm):
     def has_form(self, snap: Snapshot) -> bool:
         """`enter()` presses Apply until this is true. On the employer's posting, never yet: its boxes are search and job
         alerts. On SuccessFactors, always: a signed-in applicant lands straight on the form, all sections folded, where the
-        button called "Apply" sends the application. But /sfcareer/jobreqcareer?jobId=… there is the posting itself."""
-        return at_successfactors(snap.url) and (not urlsplit(snap.url).path.endswith("/jobreqcareer") or self.submit_button(snap) is not None)
+        button called "Apply" sends the application. But /sfcareer/jobreqcareer?jobId=… there is the posting itself, and so is /career?career_ns=job_listing&…."""
+        return at_successfactors(snap.url) and (not _POSTING.search(snap.url) or self.submit_button(snap) is not None)
 
     def relevant(self, f: dict) -> bool:
         return not f.get("chrome") and not f.get("secret")  # the new account's password: _account_boxes
@@ -223,6 +232,9 @@ class SuccessFactors(SuccessFactorsForm):
             return False
         settle(page, 1500)
         wait_for_form(page)
+        if _job_forgotten(page):
+            log.info("   登录后网站停在找岗位的页面，重新打开这个岗位")
+            super().open(page, ctx.row, ctx, forms.snapshot)
         return True
 
     def prepare(self, page: Page, ctx) -> bool:

@@ -861,6 +861,35 @@ def _plain_phone(page: Page, snap: forms.Snapshot) -> bool:
     return done
 
 
+def _type_again(page: Page, snap: forms.Snapshot) -> bool:
+    """The page calls a box empty that shows its text: a space and its removal make it read the box again. Only boxes the page itself marks as wrong."""
+    if not any(re.search(r"(?i)\brequired\b|must have a value", e) for e in snap.errors):
+        return False
+    done = False
+    for f in snap.fields:
+        if f["kind"] not in ("text", "textarea", "email", "tel") or forms.is_empty(f):
+            continue
+        box = page.locator(f'[data-ja-id="{f["id"]}"]').first
+        try:
+            if box.get_attribute("aria-invalid", timeout=1000) != "true":
+                continue
+            was = box.input_value(timeout=1000)
+            box.press("End")
+            box.press_sequentially(" ")
+            box.press("Backspace")
+            if box.input_value(timeout=1000) != was:
+                box.fill(was)
+            box.evaluate("e => e.blur()")  # not with Tab: that takes the first address of a list of suggestions
+            page.wait_for_timeout(300)
+            if box.input_value(timeout=1000) != was:
+                box.fill(was)
+        except PlaywrightError:
+            continue
+        log.info("   网页说「%s」是空的，其实有字：让它重新读一遍", (f.get("label") or "")[:60])
+        done = True
+    return done
+
+
 LATE_SECONDS = 30  # after the usual wait: a slow server, looked at for this much longer
 COVER_SECONDS = 150  # and this long while the page still says "Loading..." over the form it is sending
 _COVER = re.compile(r"^\s*((loading|please wait|processing|submitting|sending|saving|one moment)\W*)+$", re.I)  # the browser matches it: no (?i) there
@@ -1037,11 +1066,40 @@ def _holds(f: dict, wanted: str) -> bool:
             or forms.best_option(wanted, [has], fuzzy=False) is not None)
 
 
+# who he is and how to reach him, his signature, a line of a school or a job whose heading has no number, and what the law asks. "Not required" only says that no mark was seen
+_NEVER_BLANK = re.compile(
+    r"(?i)\be-?mail|\b(phone|mobile|cell|telephone)\b|\bnames?\b|\bsign(ed|ature)?\b|\binitials\b|"
+    r"\b(school|universit(y|ies)|college|institution|degree|majors?|minor|discipline|(field|area|course) of study|g\.?p\.?a|graduat\w*|qualification)\b|"
+    r"^\W*((current|previous|most recent|last|present) )?(company|employer|organi[sz]ation|job title|title|position|role)( \d+)?\W*$|"
+    r"^\W*((date )?(from|to)|(start|end)(ed|ing)?)( (date|month|year))*( (month|year))?\W*$|"
+    r"\bu\.?\s?s\.? persons?\b|\bitar\b|\bexport\b|\bclearance\b|\bconvict|\bfelon|\bcriminal|\b(18|eighteen)\b|\blegal(ly)?\b|\bnon-?compet")
+
+
+def _may_stay_blank(f: dict) -> bool:
+    """An empty box or list the page was read to call optional. Not a file, not a box to tick (often a statement), not a line of
+    a job or a school, nothing of _NEVER_BLANK, and not a field that was never read."""
+    return f.get("required") is False and forms.is_empty(f) and f["kind"] not in ("file", "tile", "checkbox_single") \
+        and _entry_of(f) is None and not _NEVER_BLANK.search(f.get("label") or "")
+
+
+def _about_status(f: dict, q: dict, options: list) -> bool:
+    """Sponsorship, work permission or citizenship, wherever it is said: "Please select what describes you" has it in its choices only."""
+    return bool(_STATUS_QUESTION.search(" ".join(map(str, (f.get("label") or "", q["label"], q.get("value") or "", q.get("error") or "", f.get("note") or "", *options)))))
+
+
+def _thanks(adapter: Adapter, snap: forms.Snapshot) -> bool:
+    """The page says the application is in, and nothing of the form is left on it. A box for job alerts, a "Continue" to the home
+    page or an offer to make an account may stand under the thanks."""
+    return adapter.is_success(snap) and not adapter.submit_button(snap) \
+        and not (adapter.next_button(snap) and any(adapter.relevant(f) for f in snap.fields))
+
+
 def _nothing_left_open(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, shot) -> None:
-    """Fixed rules, no LLM, right before Submit and at the end of every trial: no question whose entry failed, required or
-    not, and no blank question about sponsorship, work permission or citizenship. An employer didn't mark
+    """Fixed rules, no LLM, right before Submit and at the end of every trial: no question whose entry failed, and no blank
+    question about sponsorship, work permission or citizenship, required or not. An employer didn't mark
     its sponsorship list as required in a way we saw: "No" wasn't among its options, both checks passed and Submit was
-    clicked. What the page holds now decides, not the record; steps that were left count as they were when they were left."""
+    clicked. What the page holds now decides, not the record; steps that were left count as they were when they were left.
+    Any other optional question that would not take its answer stays blank."""
     place = lambda f: (f.get("label") or "", f.get("nth", 0))  # noqa: E731
     now = [f for f in forms.snapshot(page, adapter.root).fields if adapter.relevant(f)]
     fields = {**{place(f): f for f in ctx.seen}, **{place(f): f for f in now}}
@@ -1070,6 +1128,9 @@ def _nothing_left_open(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list
         if (m := EDU_SCHOOL.match(key[0])) and same and all(forms.is_empty(f) and not f.get("required") for f in same) and any(
                 (o := OTHER_SCHOOL.match(f.get("label") or "")) and o[1] == m[1] and _holds(f, wanted) for f in fields.values()):
             continue  # An employer list doesn't have the school; its name stands in "If other, enter School/Institution Name"
+        if same and all(_may_stay_blank(f) and not _about_status(f, q, f.get("options") or ctx.field_options.get(place(f)) or []) for f in same):
+            log.info("   「%s」没填上，不是必填，留空：%s", key[0][:60], str(q["error"])[:80])
+            continue
         f = same[0] if same else {"label": key[0], "nth": key[1], "kind": q["kind"], "options": []}
         open_[key] = f"「{key[0]}」要填「{wanted}」，没填上（{str(q['error']).split('（看到的选项')[0]}）{options(f)}"
         if re.search(r"Timeout \d+ms exceeded", str(q["error"])):
@@ -1392,6 +1453,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
         elif adapter.name == "generic":
             adapter = adapter_for("other", page.url)  # a company's own page can lead to Dayforce too
         last_sig, stuck, reloads, empty_waits, relooks, redrawn, rereads, left = None, 0, 0, 0, 0, "", 0, 0
+        thanked = False  # the page "Next" was pressed on had such words itself
         while True:  # Workday's "Something went wrong, refresh the page" can break a click mid-step: reload, go on
             try:
                 for step in range(1, MAX_STEPS + 1):
@@ -1418,6 +1480,11 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         raise Skip("岗位已关闭或不再接受申请")
                     if adapter.name == "workday" and adapter.assessment(page):
                         raise Blocked(ASSESSMENT)
+                    if last_sig and not thanked and _thanks(adapter, snap):
+                        page.wait_for_timeout(4000)  # the next step's heading can come before its boxes
+                        if _thanks(adapter, forms.snapshot(page, adapter.root)):  # "Next" was the last button: never apply here again unasked
+                            raise Unconfirmed("点了“下一页”，网站接着就说谢谢申请，这份可能已经交上去了，请查邮箱确认")
+                        continue
                     timing.mark("登录")
                     if adapter.handle_auth(page, snap, ctx):
                         continue
@@ -1478,7 +1545,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         snap = forms.snapshot(page, adapter.root)
                     shot(f"step{step}")
                     # what each field shows as we leave the page (incl. values the site pre-filled): the review check refers to them
-                    ctx.seen.extend({"label": f.get("label"), "kind": f["kind"], "nth": f.get("nth", 0), "value": audit.shown(f),
+                    ctx.seen.extend({"label": f.get("label"), "kind": f["kind"], "nth": f.get("nth", 0), "value": audit.shown(f), "required": f.get("required"),
                                      "note": f.get("note") or "", "options": f.get("options") or ctx.field_options.get((f.get("label"), f.get("nth", 0))) or []}
                                     for f in snap.fields if adapter.relevant(f) and f["kind"] != "file" and f.get("label"))
                     if fields and ctx.reviewer is not None:  # only a form the reviewer passes is kept
@@ -1487,12 +1554,12 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                     if nxt and not sub:
                         sig = (snap.url, getattr(adapter, "page_no", "") or tuple(f["label"] for f in snap.fields))  # Koch puts the error into the label: 20 rounds on one page
                         stuck = stuck + 1 if sig == last_sig else 0
-                        if stuck == 1:
-                            _plain_phone(page, snap)
+                        if stuck == 1 and not _plain_phone(page, snap):
+                            _type_again(page, snap)
                         if stuck >= 2:
                             detail = snap.errors[:3] or forms.missing_required(snap.fields)[:3]
                             raise Failed("点了下一步但一直停在同一页：" + "；".join(detail))
-                        last_sig = sig
+                        last_sig, thanked = sig, adapter.is_success(snap)
                         step_sig = forms.page_signature(page)
                         timing.mark("翻页")
                         ctx.binds += _binding_text(page, snap, ctx)

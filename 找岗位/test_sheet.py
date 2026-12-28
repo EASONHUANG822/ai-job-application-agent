@@ -28,7 +28,18 @@ from test_board import b, job  # noqa: F401
     ("Data Intern", "there may be opportunities for full-time students to work as part-time interns during the school year in some countries.", [], "时间没写明"),
     ("Data Intern", "Hours Per Week: 40. Internships projected to be less than 20 hours per week are not eligible for medical benefits.", [], "时间没写明"),
     ("Data Intern", "dates are flexible, with an opportunity for PT during the school year and FT during the summer.", [], "夏季实习"),
-    ("Data Intern", "This is a part-time internship of 8-16 hours per week.", [], "日常实习")])
+    ("Data Intern", "This is a part-time internship of 8-16 hours per week.", [], "日常实习"),
+    # 临时工、季节工、写着做几个月的，没写暑期就和日常实习一样
+    ("Temporary Intern - Information Technology - Buffalo Valley, FT Day", "Answer the help desk.", [], "日常实习"),
+    ("IT Intern- 6 Month Temporary Role, No Benefits", "Answer the help desk.", [], "日常实习"),
+    ("Seasonal Operations Intern", "Answer the help desk.", ["Spring 2027", "Summer 2027"], "日常实习"),
+    ("Seasonal Operations Intern", "Join us for the summer of 2027.", [], "夏季实习"),
+    ("Temporary Data Intern", "Write SQL.", ["Summer 2027"], "夏季实习"),
+    ("Temporary Summer Data Intern", "Write SQL.", [], "夏季实习"),
+    ("Temporary Data Intern", "", [], "时间没写明"),  # JD 还没读到，读到了再说
+    ("Data Intern (3 months)", "Write SQL.", [], "时间没写明"), ("Four-Month Data Internship", "Write SQL.", [], "时间没写明"),  # 三四个月就是一个暑假
+    ("Data Intern - 10 Month", "Write SQL.", [], "日常实习"),
+    ("Spatiotemporal Dynamics Intern", "Write SQL for 3 months of data.", [], "时间没写明")])
 def test_season(title, jd, listed, want):
     assert season.classify(title, jd, listed)[0] == want
 

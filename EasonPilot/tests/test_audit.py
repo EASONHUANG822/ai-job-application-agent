@@ -403,6 +403,30 @@ def test_optional_and_required_tags_in_section_headings():
     assert [p.field for p in missing_entries(text, {"work": 2})] == ["工作经历条数"]
 
 
+def test_ncr_asks_where_have_you_worked():
+    # NCR Atleos: the parser's two extra jobs stayed and every date went into the row before its own
+    from playwright.sync_api import sync_playwright
+    from jobagent.apply import forms
+    from jobagent.apply.adapters import _ENTRIES_JS
+    from jobagent.apply.audit import missing_entries
+    month = '<div data-automation-id="formField-{0}"><label>{1}</label><div data-automation-id="dateInputWrapper"><input data-automation-id="dateSectionMonth-input"><input data-automation-id="dateSectionYear-input"></div></div>'
+    job = '<div><h4>Where have you worked? {0}</h4><label for="c{0}">Company</label><input id="c{0}">' + month.format("startDate", "From") + '<button type="button">Delete</button></div>'
+    html = '<form id="f"><h3>Where have you worked?</h3>' + job.format(1) + job.format(2) + """<button type="button">Add Another</button>
+      <h3>Schools Attended</h3><div><h4>Schools Attended 1</h4><label for="s">School or University</label><input id="s"><button type="button">Delete</button></div>
+      <button type="button">Add Another</button><h3>Fluent Languages</h3><label for="q">Which schools attended your last event?</label><input id="q"></form>"""
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        page = b.new_page()
+        page.set_content(html)
+        labels = sorted(f["label"] for f in forms.snapshot(page, "#f").fields)
+        assert labels == ["Education 1 — School or University", "Which schools attended your last event?", "Work Experience 1 — Company", "Work Experience 1 — From",
+                          "Work Experience 2 — Company", "Work Experience 2 — From"]
+        assert page.evaluate(_ENTRIES_JS, None) == {"work": 2, "edu": 1}
+        b.close()
+    text = "Where have you worked?\nWhere have you worked? 1\nCompany\nAcme\nSchools Attended\nSchools Attended 1\nSchool or University\nState University\n"
+    assert [p.field for p in missing_entries(text, {"work": 2, "edu": 2})] == ["教育经历条数", "工作经历条数"]
+
+
 def test_lever_location_is_picked_from_its_suggestions():
     # Lever keeps only a picked suggestion (hidden selectedLocation); typed text alone failed five times
     from playwright.sync_api import sync_playwright

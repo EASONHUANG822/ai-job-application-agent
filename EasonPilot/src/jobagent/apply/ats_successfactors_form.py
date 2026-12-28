@@ -151,7 +151,7 @@ class SuccessFactorsForm(Adapter):
     def submit_button(self, snap: Snapshot) -> dict | None:
         if snap.wizard:
             return wizard.submit_button(snap)
-        return next((b for b in snap.buttons if b.get("dom", "").endswith(":_submitBtn") or b.get("dom") == "fbqa_apply"), None)
+        return next((b for b in snap.buttons if b.get("dom", "").endswith(":_submitBtn") or b.get("dom") in ("fbqa_apply", "fbja_apply")), None)  # fbja: the older form
 
     def back_button(self, snap: Snapshot) -> dict | None:
         return wizard.back_button(snap) if snap.wizard else None
@@ -240,6 +240,7 @@ class SuccessFactorsForm(Adapter):
         settle(page, 500)
         if _broke(page):
             self._open_again(page, ctx)
+        self.unfold(page)  # Tenaris draws the form anew once the resume is in, all sections folded
         self._own_rows(page, ctx)
         self._blank_rows(page, ctx)
         self._own_skills(page, ctx)

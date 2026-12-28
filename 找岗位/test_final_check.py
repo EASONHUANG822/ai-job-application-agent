@@ -215,3 +215,14 @@ def test_a_waiver_answered_not_applicable_was_not_signed():
     trial = "By submitting this application, I waive my right to a trial by jury."
     q = {"label": trial + " Do you live in California?", "kind": "combobox", "value": "Not applicable"}
     assert stops(q, text=q["label"], binds=trial), "binds whatever is picked"
+
+
+def test_a_list_with_one_option_is_said_to_have_no_other():
+    """GoFundMe：“最感兴趣的方向”只有一个选项，五个方向写在一起；总核对以为是全选了，拦下。"""
+    f = {"label": "Which discipline interests you most?", "kind": "combobox", "value": "Frontend, iOS", "required": True, "note": "", "options": ["Frontend, iOS"]}
+    assert "the only option on the site's list" in final_check._lines([f])
+    assert "(options: Frontend, iOS | Other)" in final_check._lines([f | {"options": ["Frontend, iOS", "Other"]}])
+    assert "were not recorded" in final_check._lines([f | {"options": []}])
+    claim = {**f, "kind": "checkbox", "label": "Tick what applies", "value": "I am a U.S. citizen", "options": ["I am a U.S. citizen"]}  # 可以不勾，不能说“没有别的可选”
+    half = f | {"value": "Backend", "options": ["Loading..."]}  # 选项没读全，和填着的对不上
+    assert "nothing else to pick" not in final_check._lines([claim]) and "nothing else to pick" not in final_check._lines([half])

@@ -359,7 +359,13 @@ class Adapter:
         keep = lambda tab: tabs.append(tab)  # noqa: E731 - Playwright can't take the bound method itself
         page.context.on("page", keep)
         try:
-            click_button(page, btn)
+            try:
+                click_button(page, btn)
+            except PlaywrightError as e:
+                if "intercepts pointer events" not in str(e) or page.url != before or btn.get("ui5"):
+                    raise
+                # a chat window lies over it. The page's own handler, then: opening the button's link leads to the search
+                page.locator(f'[data-ja-id="{btn["id"]}"]').first.evaluate("e => e.click()")
             href = btn.get("href") or ""
             leaves = not btn.get("overlay") and href.startswith("http") and href.split("#")[0] != before.split("#")[0]
             for i in range(40 if leaves else 20):

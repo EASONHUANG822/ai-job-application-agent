@@ -123,7 +123,7 @@ def of_hometown(fields: list[dict]) -> set[str]:
 
 
 # "Will you require employer support to obtain or maintain authorization to work …?" asks the same thing
-_SPONSOR = re.compile(r"(?i)sponsor|\b(employer|company)('?s)? support\b[^?]{0,30}\b(obtain|maintain)\w*\b[^?]{0,40}\b(authori[sz]ation|visa|permit)")
+_SPONSOR = re.compile(r"(?i)sponsor|\b(employer|company)('?s)? (support|assistance|help)\b[^?]{0,30}\b(obtain|maintain)\w*\b[^?]{0,40}\b(authori[sz]ation|visa|permit)")
 _MINOR = re.compile(r"(?i)\b(degree|academic|college|undergraduate|declared) minors?\b|^\W*minors?\W*(\(s\)|field|of study)?\W*$")
 # Trinity: "… a citizen, permanent resident, or a foreign national with authorization to work in the country …?"
 _AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) to work|authori[sz]ation to work")
@@ -1631,11 +1631,18 @@ _ONE_EMPLOYER = re.compile(r"(?i)\bany other (company|employer)\b|^only when the
 _OF_AN_ENTRY = re.compile(r"(?i)^\W*((start|end|from|to)( date)?( (month|year|day))?|is (this )?(your )?current (position|job|employer|role|study|school))\W*$")
 
 
+# which of the employer's jobs, teams or fields: the answer that fitted one internship at an employer was given at its next one
+_PICKS_A_JOB = re.compile(r"(?i)^(?!.*\bessential (job )?functions\b)(?=.*\b(interest\w*|prefer\w*|appl(y|ying)|consider\w*|aligns?|strongest|best (fit|match|suit\w*)|experience)\b)"
+                          r"(?=.*\b(roles?|positions?|internships?|teams?|tracks?|departments?|disciplines?|areas?|sectors?|divisions?|units?|functions?|expertise|programs?|offices?|locations?|semesters?|seasons?|cohorts?|start dates?|terms?(?! (and|of|&)))\b)"
+                          r"(?=.*\b(which|what|select|choose|pick|rank|indicate|only|one)\b)")
+
+
 def _shareable(f: dict) -> bool:
     """Self-contained multiple-choice questions only; follow-ups ("if you selected Other, specify") depend on the page, and
     a question with an answer for one employer only has another answer elsewhere."""
     label = f.get("label") or ""
-    return f["kind"] in CHOICE_KINDS and bool(f.get("options")) and not _CONTEXTUAL.search(label) and not _OF_AN_ENTRY.search(label) and not _LEVEL_BOX.match(norm(label)) and not _LANGUAGE_BOX.match(norm(label)) \
+    return f["kind"] in CHOICE_KINDS and bool(f.get("options")) and not _CONTEXTUAL.search(label) and not _OF_AN_ENTRY.search(label) \
+        and not _PICKS_A_JOB.search(" ".join(label.split())) and not _LEVEL_BOX.match(norm(label)) and not _LANGUAGE_BOX.match(norm(label)) \
         and len(rules_for(label)) == len(rules_for(label, "")) and not any(_ONE_EMPLOYER.search(a) for a in rules_for(label))
 
 
