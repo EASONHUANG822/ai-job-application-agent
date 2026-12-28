@@ -169,7 +169,9 @@ def same_posting(j: dict) -> tuple:
 # ------------------------------------------------------------------ 读 JD
 
 def jd_url(j: dict) -> str:
-    return re.sub(r"/apply/?$", "", j["url"])  # breezy.hr 的 /apply 只有申请表，没有 JD
+    """JD 在哪一页。breezy.hr 的 /apply、Cornerstone（csod.com）的 /application 只有申请表，没有 JD。"""
+    url = re.sub(r"(/ux/ats/careersite/\d+)/requisition/(\d+)/application/?(?=\?|#|$)", r"\1/home/requisition/\2", j["url"])
+    return re.sub(r"/apply/?$", "", url)
 
 
 FROM_COPY = "JD 来自公开转载（freehire.me），官网程序读不到；投之前请点开官网看一眼"

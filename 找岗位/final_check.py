@@ -98,7 +98,7 @@ def _lines(fields: list[dict]) -> str:
         if f["kind"] in answers.CHOICE_KINDS:
             only = {str(o) for o in f.get("options") or ()}
             line += ("   (the only option on the site's list; there is nothing else to pick)" if only == {str(f["value"])} and f["kind"] != "checkbox"  # GoFundMe
-                     else "   (options: " + " | ".join(str(o)[:60] for o in f["options"][:25]) + ")" if f.get("options")
+                     else "   (options: " + " | ".join(str(o)[:60] for o in f["options"][:25]) + (f" | … {len(f['options']) - 25} more" if len(f["options"]) > 25 else "") + ")" if f.get("options")
                      else "   (picked from the site's own fixed list; the other options were not recorded)")
         out.append(line)
     return "\n".join(out)
@@ -228,7 +228,8 @@ def check_agreements(job: dict, sheet: dict) -> list[str]:
 def check(job: dict, row, sheet: dict, llm=None) -> tuple[list[str], list[str]]:
     """返回（必须停下的问题，只是提醒的）。job：总表里的岗位；row：EasonPilot 里的同一个；sheet：填好的整份申请。"""
     profile = answers.job_profile(config.profile(), row)
-    if pay := answers.posted_pay(sheet.get("posting") or job.get("jd") or ""):  # 和填表时用同一个数：招聘里写的区间取中间
+    # 和填表时用同一个数：招聘里写的区间取中间；公司网页上没读到的，看总表里存的正文
+    if pay := answers.posted_pay(sheet.get("posting") or "") or answers.posted_pay(job.get("jd") or ""):
         profile = {**profile, "posted_pay": pay}
     expected = runner.resolve_file(profile, row, "resume", "")
     if stop := check_files(sheet["files"], expected.name):

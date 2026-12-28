@@ -126,7 +126,7 @@ def of_hometown(fields: list[dict]) -> set[str]:
 _SPONSOR = re.compile(r"(?is)sponsor|^(?=.*\b(requir|need|request)).*\b(employer|company)('?s)? (support|assistance|help)\b[^?]{0,30}\b(obtain|maintain)\w*\b[^?]{0,40}\b(authori[sz]ation to work|(work|employment) (authori[sz]ation|permit)|visa)\b")
 _MINOR = re.compile(r"(?i)\b(degree|academic|college|undergraduate|declared) minors?\b|^\W*minors?\W*(\(s\)|field|of study)?\W*$")
 # Trinity: "… a citizen, permanent resident, or a foreign national with authorization to work in the country …?"
-_AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) to work|authori[sz]ation to work")
+_AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) to (legally |lawfully )?work|authori[sz]ation to work")
 # "Only U.S. Citizens or individuals who have a legal right to work in the U.S. are …" isn't about citizenship
 _RIGHT_TO_WORK = re.compile(r"(?i)\b(legal |lawful )?right to work\b")
 _CITIZEN_OR_RIGHT = re.compile(r"(?i)\bcitizens?,? or (individuals?|persons?|people|those|others?|candidates?|applicants?|anyone)\b[^?.]{0,40}\bright to work\b")
@@ -2084,7 +2084,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
             if value == UNKNOWN or (f.get("required") and value in ("", None, [], False)):
                 if f.get("required"):  # with the choices there are: the person asked can't see the form
                     real = [str(o)[:60] for o in f.get("options") or [] if not _PLACEHOLDER.match(str(o))]
-                    out.unknown.append(f"{label}（选项：{' / '.join(real)}）" if 2 < len(real) <= 8 and "（" not in label else label)
+                    out.unknown.append(f"{label}（选项：{' / '.join(real)}）" if 2 < len(real) <= 8 and "（" not in label else _asks(f) if label == f.get("label") else label)
                 continue
             if f["kind"] in ("text", "number") and _GPA.search(label) and not re.search(r"(?i)scale|out of|/", label) and \
                     (m := re.fullmatch(r"\s*(\d\.\d+)\s*/\s*\d(\.\d+)?\s*", str(value))):

@@ -134,9 +134,11 @@ class Avature(AvatureForm):
 
     def _ours(self, url: str) -> bool:
         """siemens.avature.net goes on at jobs.siemens.com: there the employer's own name has to be the domain's,
-        and the part of the site the same ("externaljobs"): uop.avature.net is the an employer, uop.com is not."""
-        own = accounts._registrable(urlsplit(url).hostname or "")
-        named = own if self.tenant and self.portal in urlsplit(url).path.lower().split("/")[1:-1] and not re.fullmatch(r"(careers?|jobs?)", self.portal) and own in (f"{self.tenant}.com", f"{self.tenant}.org", f"{self.tenant}.edu") else ""
+        and the part of the site the same ("externaljobs"): uop.avature.net is the an employer, uop.com is not. One called
+        "careers" says nothing, so that goes for the sites known here."""
+        host = (urlsplit(url).hostname or "").lower()
+        own = accounts._registrable(host)
+        named = own if self.tenant and self.portal in urlsplit(url).path.lower().split("/")[1:-1] and (host in self.HOSTS or not re.fullmatch(r"(careers?|jobs?)", self.portal)) and own in (f"{self.tenant}.com", f"{self.tenant}.org", f"{self.tenant}.edu") else ""
         return accounts._own_host(url, tuple(d for d in (self.home, "avature.net", named) if d))
 
     def _in_application(self, page: Page) -> bool:

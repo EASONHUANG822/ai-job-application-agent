@@ -42,7 +42,7 @@ _EDU = {
     "minor": re.compile(r"^(minor|second major( minor)?)$"),
     "state": re.compile(r"^(school )?state( (or )?province)?$"),
     "graduated": re.compile(r"^(did you graduate|graduated|completed|result|qualification status)$"),  # "Result: In Progress" (SuccessFactors)
-    "unfinished": re.compile(r"^not completed$|^(still|currently) (enrolled|attending|in school)$"),
+    "unfinished": re.compile(r"^not completed$|^(still|currently) (enrolled|attending|in school)$|^degree in progress$"),
     "field": re.compile(r"^(field of study|major( area of study)?|discipline|area of study|program)$"),
     "gpa": re.compile(r"^(overall result( gpa)?|gpa|g p a|cumulative gpa|grade point average)$"),
     "start": re.compile(r"^(from|start date|start|start year)$"),

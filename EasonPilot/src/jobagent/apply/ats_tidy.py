@@ -59,10 +59,14 @@ class TidyAdapter(Adapter):
         """The address of the form, seen from the posting that is open now."""
         return page.url
 
+    def drawn(self, page: Page) -> None:
+        """Wait until the posting can be read."""
+        settle(page, 1500)
+
     def open(self, page: Page, row, ctx, snapshot) -> None:
         """The posting first (the last check reads its requirements), then the form, both by address."""
         page.goto(self.start_url(row), wait_until="domcontentloaded", timeout=45000)
-        settle(page, 1500)
+        self.drawn(page)
         snap = snapshot(page, None)
         if self.is_closed(snap):
             raise Skip("岗位已关闭或不再接受申请")

@@ -1202,6 +1202,7 @@ C3 = "NOT LISTED / NOT ON THIS LIST"
 @pytest.mark.parametrize("option, unlisted", [
     (C3, True), ("Other (School Not Listed)", True), ("Not in List", True), ("My school is not listed", True), ("Other", True),
     ("0 - Other", True), ("1. My school is not listed", True), ("12 - Other - Angola", False), ("1st Other College", False), ("42", False),  # An employer, VEG
+    ("0-Not Available", True), ("0-Not Applicable/None", False), ("Not Available College", False),  # Turner's list: the second is for no school at all
     ("University of Other", False), ("Other University College", False), ("University of Toronto", False), ("", False)])
 def test_one_test_says_what_an_unlisted_school_is(option, unlisted):
     """An employer: the fill picked the right option and the check called the school missing."""
@@ -2095,6 +2096,18 @@ def test_a_subject_in_a_broken_encoding_is_read_all_the_same():
     bad = "=?gb2312?B?" + base64.b64encode("你好".encode("gb2312") + b"\xa8 \xff").decode() + "?="
     assert _decode(bad).startswith("你好") and _decode("=?nonsense?B?aGk=?= there").startswith("hi")
     assert _decode("=?utf-8?B?" + base64.b64encode("谢谢 Acme".encode()).decode() + "?=") == "谢谢 Acme" and _decode(None) == ""
+
+
+@pytest.mark.parametrize("word", ["", "legally ", "lawfully "])
+def test_authorized_to_legally_work_is_the_same_question(word):
+    """Linde: "Are you authorized to legally work in the United States? If offered …": "No" would have gone through."""
+    from jobagent import config
+    from jobagent.apply import answers
+    f = {"kind": "radio", "options": ["Yes", "No"], "label": f"Are you authorized to {word}work in the United States? If offered employment, you will be required to present documentation."}
+    assert answers._sensitive_conflict(f, "Yes", config.profile()) is None and answers._sensitive_conflict(f, "No", config.profile())
+    g = {**f, "label": f"Do you now, or will in the future, require sponsorship from an employer to obtain or maintain your authorization to {word or 'legally '}work in the United States?"}
+    p = {**config.profile(), "work_authorization": {**config.profile()["work_authorization"], "requires_sponsorship_now_or_future": False}}
+    assert answers._sensitive_conflict(g, "Yes", p) and answers._sensitive_conflict(g, "No", p) is None  # that one is about sponsorship
 
 
 def test_employer_support_for_a_permit_is_the_sponsorship_question():

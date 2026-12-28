@@ -276,7 +276,7 @@ def _type(page: Page, name: str, value: str) -> None:
 def _click(page: Page, loc, timeout: int = 10000, force: bool = False) -> None:
     """Click, then wait for the page it asks for. A slow site still shows the old page
     or a blank one meanwhile: the first reads as "no account here", the second as "signed in"."""
-    from .adapters import Failed, settle
+    from .adapters import Failed, deny_usercentrics, landed_elsewhere, settle
     asked, done = [], []
 
     def main(r) -> bool:
@@ -292,10 +292,13 @@ def _click(page: Page, loc, timeout: int = 10000, force: bool = False) -> None:
         # no_wait_after: an error then means the click never landed, not that the answer is slow
         try:
             loc.click(timeout=timeout, no_wait_after=True)
-        except PlaywrightError:
-            if not force:
+        except PlaywrightError as e:
+            if landed_elsewhere(e) and deny_usercentrics(page):  # it comes some seconds after the page
+                loc.click(timeout=timeout, no_wait_after=True)
+            elif not force:
                 raise
-            loc.click(timeout=5000, force=True, no_wait_after=True)
+            else:
+                loc.click(timeout=5000, force=True, no_wait_after=True)
         page.wait_for_timeout(700)
         until = time.monotonic() + ANSWER_WAIT
         while len(asked) > len(done) or not _has_content(page):

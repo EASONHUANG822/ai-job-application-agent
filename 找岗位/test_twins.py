@@ -13,6 +13,7 @@ import twins
 WD = "https://acme.wd1.myworkdayjobs.com/careers/job/Austin/Data-Intern_"
 DAY = "https://jobs.dayforcehcm.com/en-US/{}/candidateportal/jobs/"
 PAYCOM = "https://www.paycomonline.net/v4/ats/web.php/portal/{}/jobs/118204"
+CSOD = "https://{}.csod.com/ux/ats/careersite/4/"
 ORACLE = "https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_3/job/"
 TEXT = " ".join(f"duty{n} report{n % 7} team{n % 11}" for n in range(80))
 OTHER = " ".join(f"audit{n} ledger{n % 5} close{n % 9}" for n in range(80))
@@ -40,6 +41,7 @@ def same(x, y):
     ({"url": ORACLE + "171532", "title": "Quant Strats Summer Analyst"}, {"url": "https://careers.acme.com/roles/171532?type=students", "title": "Strategist Intern", "jd": OTHER}),  # 两个网站，同公司同编号
     ({"url": ORACLE + "210803936", "jd": "short"}, {"url": "https://jobs.beta.com/job/Data-Intern-Austin/210803936/", "company": "Beta"}),  # 编号和标题一样，有一条没正文
     ({"url": "https://careers.acme.com/gb/en/apply?jobSeqNo=ACMEGBJR101596EXTERNALENGB&step=1", "title": "Quant", "jd": ""}, {"url": WD + "JR101596", "title": "Strategy Intern"}),
+    ({"url": CSOD.format("acme") + "requisition/90768/application?c=acme", "title": "Business Analytics Intern, Hair", "jd": ""}, {"url": CSOD.format("acme") + "home/requisition/90768?c=acme&source=x", "title": "Business Analytics Intern", "jd": ""}),
     ({"title": "Data Intern (Summer 2027)", "location": "纽约", "jd": "自己投的，没有正文"}, {"title": "Data Intern", "location": "New York, NY"}),  # 他自己投过的常常没正文
 ])
 def test_the_same_job_is_recognised_however_it_is_listed(x, y):
@@ -55,6 +57,7 @@ def test_the_same_job_is_recognised_however_it_is_listed(x, y):
     ({"url": WD + "R1112"}, {"url": WD + "R1156", "jd": OTHER}),  # 标题一样，编号和正文都不同：是两个岗位
     ({"url": WD + "R2026-5", "title": "A Intern"}, {"url": WD + "R2026-7", "title": "B Intern", "jd": OTHER}),  # 年份后面的数字不是多挂的那种 -1
     ({"url": WD + "R77123", "title": "A Intern"}, {"url": WD.replace("acme", "beta") + "R77123", "company": "Beta", "title": "B Intern"}),  # 两家公司正好用了同一个号
+    ({"url": CSOD.format("acme") + "requisition/3731/application?c=acme", "title": "A Intern"}, {"url": CSOD.format("beta") + "requisition/3731/application?c=beta", "company": "Beta", "title": "B Intern", "jd": OTHER}),
     ({"url": WD + "R77", "jd": ""}, {"url": WD.replace("acme", "beta") + "R77", "company": "Beta", "jd": ""}),  # 编号太短，两家都可能有
     ({"url": DAY.format("acme") + "11697", "title": "A Intern"}, {"url": DAY.format("beta") + "11697", "company": "Beta", "title": "B Intern", "jd": OTHER}),  # 几家公司共用一个网址，编号各编各的
     ({"url": PAYCOM.format("AAA"), "title": "A Intern"}, {"url": PAYCOM.format("BBB"), "company": "Beta", "title": "B Intern", "jd": OTHER}),

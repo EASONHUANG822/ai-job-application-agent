@@ -336,7 +336,8 @@ def _options_hint(value: str, options: list[str]) -> str:
     opts = [o for o in options if o and not re.match(r"(?i)^select( one)?$", o)]
     if len(opts) > 30:
         words = {w for w in norm(value).split() if len(w) >= 4}
-        opts = [o for o in opts if words & set(norm(o).split())][:30]
+        alike = {o: len(words & set(norm(o).split())) for o in opts}  # the closest first: 2713 schools, most of them a "University" (Turner)
+        opts = sorted((o for o in opts if alike[o]), key=lambda o: -alike[o])[:30]
     return f"   (options: {' | '.join(o[:60] for o in opts)})" if opts else ""
 
 

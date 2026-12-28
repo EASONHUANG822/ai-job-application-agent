@@ -38,6 +38,9 @@ def by_number(url: str) -> tuple[str, str] | None:
         return (who[1].lower(), (short if re.search(r"\d{3}", short) and not re.fullmatch(r"\D*20\d\d", short) else no[1]).lower()) if no else None
     if host.endswith(".oraclecloud.com"):
         host = re.sub(r"-(?:dev|test)\d*(?=-|$)", "", host.split(".")[0])
+    if host.endswith(".csod.com"):  # Cornerstone：同一个岗位有 /requisition/90768/application 和 /home/requisition/90768 两种链接
+        no = re.search(r"/requisition/(\d+)(?=/|$)", path)
+        return (host, no[1]) if no else None
     if host.endswith("dayforcehcm.com"):
         host += "/" + re.sub(r"^/\w\w-\w\w/|^/", "", path).split("/")[0].lower()
     if re.search(r"(?:^|\.)(?:paycomonline\.net|pageuppeople\.com|silkroad\.com)$", host):  # 也是共用网址、编号各编各的，网址里又看不出是哪家：不按编号认

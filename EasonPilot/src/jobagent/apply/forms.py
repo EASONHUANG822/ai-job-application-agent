@@ -5,6 +5,7 @@ import contextlib
 import difflib
 import json
 import logging
+import mimetypes
 import os
 import re
 import threading
@@ -727,8 +728,8 @@ def school_named(a: str, b: str) -> bool:
 
 # What a school list calls "my school isn't here": usually "Other"; Eversource asks for "Not Found"
 UNLISTED_SCHOOL = ["Other", "Not Found", "Not Listed", "School Not Listed", "Other - Not Listed"]
-_UNLISTED_RE = re.compile(r"^((the|my|school|university|college)( is)? )?others?\b(?! university college$)|\bnot (listed|found|(on|in) (the |this |our )?list)\b")
-_FILLER = set("other others my your the a an this our school schools university universities univ college colleges institution institutions institute is was not listed found on in list "
+_UNLISTED_RE = re.compile(r"^((the|my|school|university|college)( is)? )?others?\b(?! university college$)|\bnot (listed|found|(on|in) (the |this |our )?list)\b|^not available$")  # Turner's
+_FILLER = set("other others my your the a an this our school schools university universities univ college colleges institution institutions institute is was not listed found available on in list "
               "please specify provide enter type write state name its below above next field box manually or and of if here".split())
 _US = {"united states", "united states america", "united states of america", "usa", "us", "u s", "u s a", "america"}
 _ABROAD = {"foreign", "foreign country", "international", "non us", "non u s", "outside us", "outside u s", "outside united states"}
@@ -903,6 +904,25 @@ def _fill_first(page: Page, f: dict, picks: list[tuple[str, Callable]], fill: Ca
 
 
 _SHORT_WORDS = {"u": "university", "univ": "university", "c": "college", "coll": "college", "inst": "institute"}
+_PLACES = {w for code, name in _STATES.items() for w in (code.lower(), *norm(name).split())} | set("usa us s united states america china prc guangdong campus main".split())
+
+
+def _own_schools() -> set[str]:
+    return {norm(re.sub(r"(?i)^the\s+", "", n)) for e in config.profile().get("education") or [] for n in (e.get("school"), *(e.get("aliases") or [])) if n}
+
+
+def _school_option(f: dict, value: str) -> str | None:
+    """The applicant's own school in a plain list: by its name, with at most a place more ("Lincoln Univ - St Louis, MO"), else
+    the list's own "my school isn't here". Letters alone made "Shepherd University" of Nanjing University."""
+    options = f.get("options") or []
+    words = lambda v: ["st" if w == "saint" else _SHORT_WORDS.get(w, w) for w in norm(v).split() if w not in ("in", "of", "at", "the")]  # noqa: E731
+    own = words(value)
+    opt = best_option(value, options, fuzzy=False) or same_school(value, options) or \
+        next((o for o in options if (has := words(o))[:len(own)] == own and set(has[len(own):]) <= _PLACES), None)
+    if opt is None and (opt := unlisted_option(f, options)):
+        log.info("   「%s」的列表里没有「%s」，选了「%s」", (f.get("label") or "")[:50], value[:40], opt)
+        f["picked"] = opt
+    return opt
 
 
 def same_school(want: str, options: list[str]) -> str | None:
@@ -1589,11 +1609,12 @@ def _fill_date_parts(page: Page, f: dict, value) -> str | None:
         return f"日期格式不对：{value!r}（需要 {f['format']}）"
     if f.get("typed"):  # one box that takes the whole date (SAP's calendar element, SuccessFactors)
         el = _loc(page, f["id"])
-        el.locator("input").first.fill("/".join(parts), timeout=8000)
-        el.locator("input").first.press("Tab")
+        box = el if el.evaluate("e => e.matches('input')") else el.locator("input").first
+        box.fill("/".join(parts), timeout=8000)
+        box.press("Tab")
         page.wait_for_timeout(200)
         got = el.evaluate("e => e.value || e.getAttribute('value') || ''")
-        return None if got == "/".join(parts) else f"日期没填上：想填 {'/'.join(parts)}，页面上是 {got or '空'}"
+        return None if [int(n) for n in re.findall(r"\d+", got)] == [int(n) for n in parts] else f"日期没填上：想填 {'/'.join(parts)}，页面上是 {got or '空'}"
     for pid, digits in zip(f["part_ids"], parts):
         el = _loc(page, pid)
         try:
@@ -1667,7 +1688,8 @@ def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | 
         elif kind == "select":
             listed, opt = major_pick(f, value, f.get("options") or [])
             if not listed:
-                opt = best_option(value, f.get("options") or [])
+                own = asks_school(f.get("label") or "") and norm(re.sub(r"(?i)^the\s+", "", str(value))) in _own_schools()
+                opt = _school_option(f, value) if own else best_option(value, f.get("options") or [])
             if opt is None and (twin := _other_state_name(f, str(value))):
                 opt = best_option(twin, f.get("options") or [], fuzzy=False)
             if opt is None:
@@ -1728,13 +1750,47 @@ def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | 
                 return _upload_tile(page, loc, path)
             told = loc.evaluate("""e => !!e.closest('[data-automation-id="attachments-FileUpload"], [data-automation-id="file-upload-drop-zone"]')""", timeout=5000)
             listed = page.locator(_WD_FILE).count() if told else 0
+            if not told:
+                return _upload(page, loc, path)
             loc.set_input_files(str(path), timeout=15000)
-            return _uploaded_to_workday(page, path, listed) if told else None
+            return _uploaded_to_workday(page, path, listed)
         else:
             return f"不认识的字段类型 {kind}"
     except PlaywrightError as e:
         return f"{type(e).__name__}: {str(e).splitlines()[0][:160]}"
     return None
+
+
+_NAME_LIMIT = re.compile(r"(?i)\bfile ?names? (?:can ?not|can[’']t|must not|may not|should not) (?:exceed|be (?:longer|more) than) (\d{2,3}) characters")
+SENT_AS: dict[str, str] = {}  # a file's own name → the shorter one a site was given
+
+
+def _limits(page: Page) -> list[int]:
+    return [int(n) for n in _NAME_LIMIT.findall(page.evaluate("document.body.innerText"))]
+
+
+def _upload(page: Page, loc, path: Path) -> str | None:
+    """Cornerstone takes names of up to 50 characters. "…_Investment_Banking_Research.pdf" has 51: Turner said so in red under the box,
+    and the form went on without a resume. The same file goes up once more, its name less the last words."""
+    known = _limits(page) if (long := len(path.name) > 40) else []  # the page may say so before it is asked
+    now, name = known, path.name
+    if not known or len(name) <= min(known):
+        loc.set_input_files(str(path), timeout=15000)
+        for _ in range(6 if long else 0):
+            page.wait_for_timeout(100)
+            if len(now := _limits(page)) > len(known):
+                break
+    if not now or len(name) <= (limit := min(now)):
+        return None
+    stem, room = path.stem, limit - len(path.suffix)
+    while len(stem) > room and (cut := re.sub(r"[_\-\s]+[^_\-\s]*$", "", stem)) != stem:
+        stem = cut
+    name = SENT_AS[path.name] = stem[:room] + path.suffix
+    log.info("   文件名最多 %s 个字符，改用 %s 上传", limit, name)
+    loc.set_input_files({"name": name, "mimeType": mimetypes.guess_type(path.name)[0] or "application/octet-stream", "buffer": path.read_bytes()}, timeout=15000)
+    page.wait_for_timeout(400)
+    taken = name in page.evaluate("document.body.innerText")  # listed: the red line may be left from the first try
+    return f"网站没收下文件：文件名最多 {limit} 个字符" if len(_limits(page)) > len(known) and not taken else None
 
 
 _WD_FILE = '[data-automation-id="file-upload-item"]'

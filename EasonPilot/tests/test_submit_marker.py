@@ -162,7 +162,7 @@ def test_marker_is_written_before_the_click(home, monkeypatch):
         other = DB(path)
         seen_at_click.append([a["job_id"] for a in other.latest_attempts(runner.SUBMITTING)])
         other.close()
-    monkeypatch.setattr(runner, "click_button", click)
+    monkeypatch.setattr(runner, "press_through", click)
     adapter = SimpleNamespace(root=None, is_success=lambda snap: True, email_code_needed=lambda page, snap: False)
     ctx = SimpleNamespace(db_path=path, row=row, headed=False, submit_clicked=False)
 
@@ -256,7 +256,7 @@ def test_error_after_the_click_is_unconfirmed_never_retried_or_refilled(home, mo
         clicks.append(btn["id"])
         adapter.clicked = True
         raise error
-    monkeypatch.setattr(runner, "click_button", click)
+    monkeypatch.setattr(runner, "press_through", click)
     ctx = runner.ApplyContext(llm=None, profile={}, mode="submit", mailbox=None, credentials=None, shots_dir=home,
                               db_path=path)
 
@@ -280,7 +280,7 @@ def test_failing_on_the_page_after_a_submit_is_unconfirmed(home, monkeypatch):
     monkeypatch.setattr(runner, "_final_audit", lambda page, adapter, ctx, *a: runner._filled(page, adapter, ctx))
     monkeypatch.setattr(forms, "snapshot", lambda page, root: _snap())
     monkeypatch.setattr(runner, "_until_form", lambda *a: None)
-    monkeypatch.setattr(runner, "click_button", lambda page, btn: setattr(adapter, "clicked", True))
+    monkeypatch.setattr(runner, "press_through", lambda page, btn: setattr(adapter, "clicked", True))
     ctx = runner.ApplyContext(llm=None, profile={}, mode="submit", mailbox=None, credentials=None, shots_dir=home, db_path=path)
 
     out = runner.apply_job(SimpleNamespace(new_page=_Page), row, ctx)
@@ -297,7 +297,7 @@ def test_red_text_from_before_the_click_is_no_refusal(home, monkeypatch, after, 
     adapter, clock, shots = _Adapter(), [1000.0], []
     old = SimpleNamespace(**{**vars(_snap()), "errors": ["Please accept the acknowledgement"]})
     monkeypatch.setattr(forms, "snapshot", lambda page, root: SimpleNamespace(**{**vars(_snap()), "errors": after}) if adapter.clicked else old)
-    monkeypatch.setattr(runner, "click_button", lambda page, btn: setattr(adapter, "clicked", True))
+    monkeypatch.setattr(runner, "press_through", lambda page, btn: setattr(adapter, "clicked", True))
     monkeypatch.setattr(runner.time, "time", lambda: clock.append(clock[-1] + 1) or clock[-1])
     ctx = SimpleNamespace(db_path=path, row=_row(db, "Acme Robotics"), headed=False, submit_clicked=False)
     with pytest.raises(error, match=says):
@@ -323,7 +323,7 @@ def test_an_application_that_never_left_is_not_unconfirmed(home, monkeypatch, se
         net.broke.append("TypeError: x is null")
         if click_fails:
             raise PlaywrightError("Locator.click: Timeout 10000ms exceeded")
-    monkeypatch.setattr(runner, "click_button", click)
+    monkeypatch.setattr(runner, "press_through", click)
     monkeypatch.setattr(runner.time, "time", lambda: clock.append(clock[-1] + 1) or clock[-1])
     ctx = SimpleNamespace(db_path=path, row=_row(_db(path, "Acme Robotics"), "Acme Robotics"), headed=False, submit_clicked=False)
     with pytest.raises(error, match=re.escape(says)):
@@ -340,7 +340,7 @@ def test_one_that_leaves_at_the_last_moment_may_have_been_sent(home, monkeypatch
     adapter.kept_back = lambda snap, what: not what
     monkeypatch.setattr(forms, "traffic", lambda page: net)
     monkeypatch.setattr(forms, "snapshot", lambda page, root: _snap())
-    monkeypatch.setattr(runner, "click_button", lambda page, btn: None)
+    monkeypatch.setattr(runner, "press_through", lambda page, btn: None)
     monkeypatch.setattr(runner.time, "time", lambda: clock.append(clock[-1] + 1) or clock[-1])
     ctx = SimpleNamespace(db_path=path, row=_row(_db(path, "Acme Robotics"), "Acme Robotics"), headed=False, submit_clicked=False)
     with pytest.raises(runner.Unconfirmed):

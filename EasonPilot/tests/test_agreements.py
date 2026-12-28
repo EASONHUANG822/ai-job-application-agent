@@ -139,6 +139,22 @@ def test_the_text_behind_a_consent_box_is_read_before_it_is_ticked(monkeypatch, 
     assert answers.extra_answers.__name__ == "<lambda>" or answers.extra_answers() == ()
 
 
+def test_what_a_bare_i_agree_is_about_is_shown_to_the_model(monkeypatch):
+    """Barge, Kentucky, Turner: the box says "I agree" and no more. The model had nothing to say yes to, and
+    the yes to one employer's statement was the same question as another's."""
+    bare = lambda text, says="I agree": terms_of(ack(text).replace(BOX, says))  # noqa: E731
+    one, other, harsh = bare(HARMLESS), bare("I certify that I have used no one else's login. " * 8), bare(HARSH)
+    assert one["label"].startswith("I agree") and "I certify that the answers given herein are true" in answers._describe(one)["help_text"]
+    assert answers._cache_key(one) != answers._cache_key(other)
+    assert [it.value for it in plan(monkeypatch, [one], {one["label"]: True}).items] == [True]
+    for said in (True, "__UNKNOWN__"):  # the report says what holds it up, whoever stopped it
+        out = plan(monkeypatch, [harsh], {harsh["label"]: said})
+        assert not out.items and "release the Company from any liability" in out.unknown[0]
+    short = bare("I agree that any dispute is settled by binding arbitration.")  # too short to be seen as a statement under any other box
+    assert not plan(monkeypatch, [short], {short["label"]: True}).items
+    assert not bare(HARMLESS, BOX)["note"] and not bare(HARMLESS, "I agree to receive text messages")["note"], "a box that says what it is about"
+
+
 def test_the_text_of_other_questions_is_not_the_consent_boxs():
     assert "terms" not in terms_of(ack("", "<label>Tell us about yourself<textarea></textarea></label>" + "<p>" + HARSH + "</p>").replace("Please review the statement below.", ""))
 

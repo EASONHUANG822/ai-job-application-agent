@@ -448,7 +448,7 @@
       if (el.multiple) {  // Delta's "select all that apply" is one tall list; read as a drop-down it got a single answer
         const all = Array.from(el.options).filter((o) => opts.includes(clean(o.text)));
         fields.push({ ...base, kind: 'checkbox', options: opts, option_ids: all.map((o) => tagId(o, 'o')), value: all.filter((o) => o.selected).map((o) => clean(o.text)) });
-      } else fields.push({ ...base, kind: 'select', options: opts.slice(0, 400), option_count: opts.length, value: placeholder(picked) ? '' : picked });
+      } else fields.push({ ...base, kind: 'select', options: opts.slice(0, 5000), option_count: opts.length, value: placeholder(picked) ? '' : picked });
     } else if (el.getAttribute('data-uxi-widget-type') === 'selectinput') {
       // Workday search-and-pick prompt; selection is announced as "1 item selected, <value>"
       const box = el.closest('[data-automation-id="multiSelectContainer"]') || el.parentElement;
@@ -490,6 +490,10 @@
         base.codeLength = el.maxLength > 0 ? el.maxLength : null;
       }
       if (el.maxLength >= 60 && ['', 'text'].includes(type)) base.maxlength = el.maxLength;  // short ones are phone parts and codes
+      if (el.dataset.jaDate) {  // a plain box for a whole date; the adapter has found out how the page wants it written (Cornerstone)
+        fields.push({ ...base, kind: 'date_parts', format: el.dataset.jaDate, typed: true, part_ids: [base.id], value: el.value });
+        continue;
+      }
       const tags = tagBox ? Array.from(tagBox.querySelectorAll('.react-tagsinput-tag')).map(text) : undefined;
       fields.push({ ...base, kind: ['email', 'tel', 'url', 'number', 'date', 'month'].includes(type) ? type : ['', 'text'].includes(type) && (el.inputMode === 'decimal' || /\(expected a number\)/i.test(el.title)) ? 'number' : 'text', ...(tags ? { tags } : {}),
         value: tags ? tags.join(', ') : type === 'password' ? (el.value ? '••••' : '') : el.value, ...(type === 'password' ? { secret: true } : {}) });  // a password never leaves the page
@@ -618,14 +622,20 @@
     if (f.kind === 'checkbox_single') f.terms = told.slice(0, 12000);
   }
   // what a consent box says yes to: the text it stands under, when that is a block of its own with no other question in it
-  // (Dayforce's last page: "I agree to the Candidate Acknowledgement", worded by each employer)
+  // (Dayforce's last page: "I agree to the Candidate Acknowledgement", worded by each employer). Under a bare "I agree" it is
+  // the question itself: nobody could say yes to it unseen, nor take over the yes given to another employer's
+  const BARE_YES = /^(\W*\b(yes|i|we|hereby|agree|accept|acknowledge|consent|certify|confirm|understand|have|read|and|to|the|all|of|this|these|above|below|following|terms|conditions|statement|disclaimer|agreement)\b)+\W*$/i;
   for (const f of fields) {
     if (f.kind !== 'checkbox_single' || f.terms || !/agree|accept|acknowledg|consent|certif/i.test(f.label || '')) continue;
-    const box = at(f);
-    for (let a = box && box.parentElement; a && a !== document.body; a = a.parentElement) {
+    const box = at(f), bare = BARE_YES.test(f.label), long = (f.label || '').length + 150;
+    let said = '';
+    for (let a = box && box.parentElement; a && a !== document.body && said.length < long; a = a.parentElement) {
       if (Array.from(a.querySelectorAll('input:not([type=hidden]), select, textarea, [role=combobox]')).some((x) => x !== box && visible(x))) break;
-      if (text(a).length >= (f.label || '').length + 150) { f.terms = text(a).slice(0, 12000); break; }
+      said = text(a);
     }
+    if (said.length < (bare ? long - 125 : long)) continue;
+    f.terms = said.slice(0, 12000);
+    if (bare && !f.note) f.note = f.terms.slice(0, 3000);
   }
 
   // UKG's <ukg-button>, ADP's <sdf-button>: buttons of the site's own making

@@ -67,6 +67,23 @@ def test_the_instructions_are_the_same_text_for_every_job(monkeypatch):
     assert "$24 per hour" in a and "BA work" in a and "$31 per hour" in b and "DS work" in b and "expectation for this job" not in c
 
 
+def test_pay_is_read_where_it_is_written(monkeypatch):
+    """Freeman：公司网页那一页只是表格，读到的“正文”里没有工资；总表存的正文里写着 $25。两边写的不一样时，以公司网页今天写的为准。"""
+    profile = {**final_check.config.profile(), "resumes": {}}
+    for name, value in (("profile", lambda: profile), ("settings", lambda: {})):
+        monkeypatch.setattr(final_check.config, name, value)
+    monkeypatch.setattr(final_check, "knowledge", lambda p: "")
+    monkeypatch.setattr(answers, "job_profile", lambda p, row: p)
+    monkeypatch.setattr(final_check.audit, "_resume_summary", lambda row: "")
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: final_check.Path("r.pdf"))
+    llm, told = LLM({"stop": [], "notes": []}), []
+    llm.json_chat = lambda system, user, max_tokens: told.append(user) or llm.reply
+    for page, jd in (("First Name Last Name Submit", "Pay Rate: $25 per hour"), ("Pay: $20 - $24/hour.", "Pay Rate: $25 per hour"), ("First Name", "Competitive pay")):
+        sheet = {"files": [{"label": "Resume", "what": "resume", "file": "r.pdf"}], "fields": [], "page_title": "", "text": "", "posting": page}
+        assert final_check.check({"company": "Acme", "title": "Intern", "location": "", "url": "", "jd": jd}, {"company": "Acme", "resume": "BA"}, sheet, llm) == ([], [])
+    assert "$25 per hour, the middle" in told[0] and "$22 per hour, the middle" in told[1] and "expectation for this job" not in told[2]
+
+
 def test_the_checker_reads_every_confirmed_resume(monkeypatch, tmp_path):
     """“带领四人小组”写在上传的简历里，总核对只看得到整理过的数据，当成编的拦下了。"""
     texts = {"da.pdf": "Led a team of four", "ds.pdf": "Seven classifiers", "no.pdf": "Not confirmed yet"}
@@ -223,6 +240,8 @@ def test_a_list_with_one_option_is_said_to_have_no_other():
     assert "the only option on the site's list" in final_check._lines([f])
     assert "(options: Frontend, iOS | Other)" in final_check._lines([f | {"options": ["Frontend, iOS", "Other"]}])
     assert "were not recorded" in final_check._lines([f | {"options": []}])
+    many = final_check._lines([f | {"value": "O3", "options": [f"O{i}" for i in range(40)]}])  # 只列前 25 个，要说后面还有
+    assert "O24 | … 15 more)" in many and "more" not in final_check._lines([f | {"options": [f"O{i}" for i in range(25)]}])
     claim = {**f, "kind": "checkbox", "label": "Tick what applies", "value": "I am a U.S. citizen", "options": ["I am a U.S. citizen"]}  # 可以不勾，不能说“没有别的可选”
     half = f | {"value": "Backend", "options": ["Loading..."]}  # 选项没读全，和填着的对不上
     assert "nothing else to pick" not in final_check._lines([claim]) and "nothing else to pick" not in final_check._lines([half])

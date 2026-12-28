@@ -804,7 +804,10 @@ def test_words_about_file_types_are_not_a_resume(site, tmp_path, said, drafted):
     ("https://uop.avature.net/careers/JobDetail/1", "https://www.uop.com/Login", False), ("https://delta.avature.net/en_US/careers/JobDetail/1", "https://www.delta.com/Login", False),
     ("https://careers.avature.net/JobDetail/1", "https://careers.com/Login", False), ("https://uop.avature.net/careers/JobDetail/1", "https://www.uop.com/careers/Login", False), ("https://siemens.avature.net/externaljobs/JobDetail/1", "https://jobs.siemens.com/externaljobs/Login?jobId=1", True),
     ("https://careers.twosigma.com/careers/JobDetail/1", "https://careers.twosigma.com/careers/Login", True),
-    ("https://careers.twosigma.com/careers/JobDetail/1", "https://careers.com/Login", False)])
+    ("https://careers.twosigma.com/careers/JobDetail/1", "https://careers.com/Login", False),
+    ("https://twosigma.avature.net/careers/JobDetail/1", "https://careers.twosigma.com/careers/Login", True),  # Its form was filled without an account
+    ("https://twosigma.avature.net/careers/JobDetail/1", "https://www.twosigma.com/careers/Login", False),
+    ("https://uop.avature.net/careers/JobDetail/1", "https://careers.twosigma.com/careers/Login", False)])
 def test_which_addresses_are_the_employers(job, at, ok):
     a = adapters.adapter_for("avature", job)
     a._know_home(SimpleNamespace(row={"url": job}))

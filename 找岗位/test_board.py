@@ -97,6 +97,33 @@ def test_every_result_is_written_back(b, monkeypatch):
     assert len(calls) == len(want)
 
 
+def test_the_description_on_file_goes_along(b, monkeypatch):
+    """Freeman：工资只写在总表存的正文里，填表的看不到，照默认的填，总核对拦下了。投递和试填都要带上。"""
+    jid, seen = job(b, "co"), []
+    b.conn.execute("UPDATE jobs SET jd = 'Pay Rate: $25 per hour' WHERE id = ?", (jid,)), b.conn.commit()
+
+    def run_apply(db, mode, ids=None, **kw):
+        seen.append((mode, kw["descriptions"]))
+        out = runner.Outcome("submitted" if mode == "submit" else "dry_run", "", [], [], "u")
+        runner._record(db, db.get(ids[0]), out, mode)
+        return [(db.get(ids[0]), out)]
+    monkeypatch.setattr(runner, "run_apply", run_apply)
+    apply_jobs.rehearse([jid])
+    apply_jobs.run("submit", 99, checked=True)
+    assert seen == [("dry_run", {jid: "Pay Rate: $25 per hour"}), ("submit", {jid: "Pay Rate: $25 per hour"})]
+
+
+@pytest.mark.parametrize("url, page", [
+    ("https://acme.breezy.hr/p/1-intern/apply", "https://acme.breezy.hr/p/1-intern"),
+    ("https://acme.csod.com/ux/ats/careersite/4/requisition/3731/application?c=acme", "https://acme.csod.com/ux/ats/careersite/4/home/requisition/3731?c=acme"),
+    ("https://acme.csod.com/ux/ats/careersite/4/home/requisition/3731?c=acme", "https://acme.csod.com/ux/ats/careersite/4/home/requisition/3731?c=acme"),
+    ("https://jobs.example.com/requisition/3731/application", "https://jobs.example.com/requisition/3731/application")])
+def test_where_the_description_is(url, page):
+    """Cornerstone 的 /application 只有申请表：MACOM写明只收公民的那句在岗位页上，没读到。"""
+    import find_jobs
+    assert find_jobs.jd_url({"url": url}) == page
+
+
 def test_only_approved_jobs_are_submitted(b, monkeypatch):
     new, no, yes = job(b, "newco", board.NEW), job(b, "noco", board.DROPPED), job(b, "yesco")
     calls = []

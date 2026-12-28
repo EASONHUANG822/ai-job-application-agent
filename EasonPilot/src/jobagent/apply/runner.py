@@ -32,7 +32,7 @@ from ..resume import default_kind
 from ..rules import blocked_company, csv_category, too_old
 from . import accounts, answers, audit, cover_letter, forms, pause, reuse, timing
 from .adapters import (EDU_SCHOOL, OTHER_SCHOOL, Adapter, Blocked, Failed, Skip, Stalled, Unconfirmed, Walled, adapter_for, already_applied_reason, click_button,
-                       close_cookie_window, home_page, looks_like_application, page_lines, settle)
+                       close_cookie_window, home_page, looks_like_application, page_lines, press_through, settle)
 from .adapters import refused as _refused
 from .browser import BrowserSession, bring_forward
 from .mail import Mailbox
@@ -91,6 +91,7 @@ class ApplyContext:
     person_checks: int = 0                     # whole-page "are you human" checks a person passed for this job
     resume_step: bool = False                  # ... or on a first page that asks only for it
     posting: str = ""                          # the job description on the employer's own page, as shown today
+    descriptions: dict = field(default_factory=dict)   # job id → the description the caller has on file
     dialog_upload: bool = False                # the resume was already given to a dialog in front of the form
     workday_auth_attempts: int = 0
     workday_signin_tried: bool = False
@@ -171,7 +172,8 @@ def _uploaded(page: Page, path: Path | None) -> bool:
     """The file's name is already listed on the page (Workday redraws the upload box after each upload)."""
     try:
         # not in a list of files saved earlier, offered but not chosen
-        return bool(path) and page.get_by_text(path.name, exact=False).evaluate_all("es => es.some((e) => e.tagName !== 'OPTION')")
+        return bool(path) and any(page.get_by_text(name, exact=False).evaluate_all("es => es.some((e) => e.tagName !== 'OPTION')")
+                                  for name in {path.name, forms.SENT_AS.get(path.name, path.name)})
     except PlaywrightError:
         return False
 
@@ -660,7 +662,7 @@ def _sheet(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> dict:
     snap = forms.snapshot(page, adapter.root)
     items, text = audit.readback(page, adapter, snap)
     now = [{"label": f.get("label") or "", "kind": f["kind"], "value": audit.shown(f), "required": bool(f.get("required")),
-            "note": f.get("note") or "", "options": f.get("options") or []} for f in items]
+            "note": f.get("note") or "", "options": f.get("options") or ctx.field_options.get((f.get("label"), f.get("nth", 0))) or []} for f in items]
     here = {(f.get("label"), f.get("nth", 0)) for f in items}
     earlier = []
     for f in ctx.seen:
@@ -1209,7 +1211,7 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
             raise Failed("按了提交，但网页什么也没发出去，申请没有交上" + (f"（{'；'.join(seen)}）" if seen else ""))
 
     try:
-        click_button(page, sub)
+        press_through(page, sub)
     except PlaywrightError:  # it may have gone through all the same
         with contextlib.suppress(PlaywrightError):
             page.wait_for_timeout(3000)
@@ -1452,6 +1454,9 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
             adapter.open(page, row, ctx, forms.snapshot)
         elif adapter.name == "generic":
             adapter = adapter_for("other", page.url)  # a company's own page can lead to Dayforce too
+        if not ctx.profile.get("posted_pay") and (pay := answers.posted_pay((getattr(ctx, "descriptions", None) or {}).get(row["id"]) or "")):
+            # Freeman's page is one big form, so nothing of its posting was kept: "Pay Rate: $25 per hour" is in the one on file
+            ctx.profile = {**ctx.profile, "posted_pay": pay}
         last_sig, stuck, reloads, empty_waits, relooks, redrawn, rereads, left = None, 0, 0, 0, 0, "", 0, 0
         thanked = False  # the page "Next" was pressed on had such words itself
         while True:  # Workday's "Something went wrong, refresh the page" can break a click mid-step: reload, go on
@@ -1564,7 +1569,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         timing.mark("翻页")
                         ctx.binds += _binding_text(page, snap, ctx)
                         adapter.save(page, ctx)
-                        click_button(page, nxt)
+                        press_through(page, nxt)
                         if not adapter.redraws_steps:
                             settle(page, 3000)
                             if page.url == snap.url and forms.page_signature(page) == step_sig and not forms.traffic(page).quiet(500):
@@ -1933,7 +1938,7 @@ def _browser_folder(lane: str):
 def run_apply(db: DB, mode: str, target: int | None = None, ids: list[str] | None = None,
               headless: bool | None = None, allow_accounts: bool = False, workers: int | None = None,
               llm: LLM | None = None, screening: threading.Thread | None = None, reviewer=None, held: dict | None = None,
-              still=None, on_result=None, attended: bool = True) -> list[tuple[object, Outcome]]:
+              still=None, on_result=None, attended: bool = True, descriptions: dict | None = None) -> list[tuple[object, Outcome]]:
     """Apply until `target` jobs are submitted (or filled, in dry-run), with parallel browser workers.
     Failures are skipped and land on the manual-apply list; the queue is topped up by screening more jobs.
     `screening` is a background screen of older jobs (pipeline.BacklogScreen): while it runs, the queue is topped up
@@ -1942,16 +1947,17 @@ def run_apply(db: DB, mode: str, target: int | None = None, ids: list[str] | Non
     does `still(row)`: is this job still wanted, now that its turn has come?
     `held`: the caller's own claims on the jobs, by id (claim(row)). The caller releases them.
     `on_result(row, outcome)` hears about each job as soon as it is done, in the caller's thread.
-    `attended=False`: a visible window with nobody at it. A CAPTCHA ends the job there as it does without a window."""
+    `attended=False`: a visible window with nobody at it. A CAPTCHA ends the job there as it does without a window.
+    `descriptions`: job id → its description, for the pay it states when the employer's page can't be read for it."""
     with _apply_lock(lane_of(mode)):
         return _run_apply(db, mode, target, ids, headless, allow_accounts, workers, llm, screening, reviewer, held, still,
-                          on_result, attended)
+                          on_result, attended, descriptions)
 
 
 def _run_apply(db: DB, mode: str, target: int | None, ids: list[str] | None, headless: bool | None,
                allow_accounts: bool, workers: int | None, llm: LLM | None = None,
                screening: threading.Thread | None = None, reviewer=None, claims: dict | None = None, still=None,
-               on_result=None, attended: bool = True) -> list[tuple[object, Outcome]]:
+               on_result=None, attended: bool = True, descriptions: dict | None = None) -> list[tuple[object, Outcome]]:
     cfg = config.settings()["applying"]
     target = target or (len(ids) if ids else cfg.get("batch_size", 20))
     workers = max(1, min(workers or cfg.get("workers", 4), target))
@@ -2004,7 +2010,7 @@ def _run_apply(db: DB, mode: str, target: int | None, ids: list[str] | None, hea
     def worker(i: int) -> None:
         ctx = ApplyContext(llm=llm, profile=profile, mode=mode, mailbox=mailbox, credentials=credentials,
                            shots_dir=shots_dir, headed=not headless and attended, unwatched=not headless and not attended, db_path=db.path, reviewer=reviewer,
-                           accounts_in_dry_run=allow_accounts or bool(cfg.get("accounts_in_dry_run", False)))
+                           accounts_in_dry_run=allow_accounts or bool(cfg.get("accounts_in_dry_run", False)), descriptions=descriptions or {})
         try:
             with _browser_folder(lane_of(mode)) as folder, BrowserSession(folder, headless=headless, behind=not attended) as session:
                 while (row := dispatcher.take()) is not None:

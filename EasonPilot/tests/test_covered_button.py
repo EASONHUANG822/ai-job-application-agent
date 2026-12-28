@@ -1,0 +1,175 @@
+"""A button under the site's own cookie notice: a finished application was never sent, and a site with a "Create an
+account" button passed for one without (CMC).. Local pages only."""
+from types import SimpleNamespace
+
+import pytest
+from playwright.sync_api import Error as PlaywrightError
+
+from jobagent import config
+from jobagent.apply import accounts, adapters, forms, runner
+from test_reuse import ROW, LLM, Site, _own_cache, browser, fill  # noqa: F401
+
+BAR = """<style>#bar{position:fixed;left:0;right:0;bottom:0;height:60%%;background:#fff;z-index:9}</style><div id=bar><div>%s</div>%s</div>
+<script>for (const b of document.querySelectorAll('#bar button')) b.onclick = () => { window.hit = b.innerText; bar.remove(); };</script>"""
+COOKIES = "We use cookies to improve your experience on our website."
+BOTH = "<button type=button>Accept All Cookies</button><button type=button>Reject All Cookies</button>"
+FORM = """<form id=f onsubmit="window.sent = (window.sent || 0) + 1; return false"><p style="height:900px">Form</p><button id=go data-ja-id=b1>Apply</button></form>"""
+
+
+@pytest.fixture
+def page(browser, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(adapters, "click_button", lambda page, btn: page.locator(f'[data-ja-id="{btn["id"]}"]').click(timeout=700))  # ten seconds in earnest
+    page = browser.new_page()
+    yield page
+    page.close()
+
+
+@pytest.mark.parametrize("buttons, hit", [(BOTH, "Reject All Cookies"), ("<button type=button>Accept All</button><button type=button>Use necessary cookies only</button>", "Use necessary cookies only"),
+                                          ("<button type=button>Settings</button><button type=button>Accept</button>", "Accept"), ("<button type=button>OK</button>", "OK")])
+def test_a_cookie_notice_over_the_button_is_closed_and_the_button_pressed(page, buttons, hit):
+    page.set_content(FORM + BAR % (COOKIES, buttons))
+    adapters.press_through(page, {"id": "b1", "text": "Apply"})
+    assert page.evaluate("[window.hit, window.sent]") == [hit, 1]
+
+
+@pytest.mark.parametrize("words, buttons", [
+    ("Are you sure you want to leave? Your changes are lost.", "<button type=button>OK</button>"),
+    (COOKIES, "<label>Email<input></label><button type=button>Accept</button>"),
+    (COOKIES, "<button type=button>Cookie settings</button><button type=button>Apply with LinkedIn</button>")], ids=["no-cookies", "a-form", "no-way-out"])
+def test_anything_else_over_it_stays_and_is_said(page, words, buttons):
+    page.set_content(FORM + BAR % (words, buttons))
+    with pytest.raises(PlaywrightError, match="intercepts pointer events"):
+        adapters.press_through(page, {"id": "b1", "text": "Apply"})
+    assert page.evaluate("[window.hit, window.sent, !!document.getElementById('bar')]") == [None, None, True]
+
+
+@pytest.mark.parametrize("way", ["<button type=button aria-label=Close>×</button>", "<button type=button>Accept</button><button type=button>Decline</button>"])
+def test_the_applications_own_window_is_no_cookie_notice(page, way):
+    """The form in a window fixed to the screen, something of its own over the button: its × throws the application away."""
+    page.set_content(f"""<div role=dialog style="position:fixed;inset:0;overflow:auto;background:#fff">{way}<p>Our privacy and cookies statement applies.</p>
+      <div style="position:relative;display:inline-block"><button data-ja-id=b1>Apply</button><div style="position:absolute;inset:0;background:#ccc"></div></div></div>
+      <script>document.querySelectorAll('button').forEach((b) => b.onclick = () => {{ window.hit = b.innerText; }});</script>""")
+    with pytest.raises(PlaywrightError, match="intercepts pointer events"):
+        adapters.press_through(page, {"id": "b1", "text": "Apply"})
+    assert page.evaluate("window.hit") is None
+
+
+@pytest.mark.parametrize("words", ["By clicking you accept our Terms of Use, including binding arbitration, and our use of cookies.", "Get job alerts and marketing emails from us. We also use cookies."])
+def test_more_than_cookies_is_never_agreed_to(page, words):
+    page.set_content(FORM + BAR % (words, "<button type=button>I agree</button><button type=button>Accept all</button><button type=button>OK</button>"))
+    with pytest.raises(PlaywrightError, match="intercepts pointer events"):
+        adapters.press_through(page, {"id": "b1", "text": "Apply"})
+    assert page.evaluate("[window.hit, window.sent]") == [None, None]
+    for way in ("Decline", "×"):  # refused or closed it may be
+        page.set_content(FORM + BAR % (words, f"<button type=button>I agree</button><button type=button>{way}</button>"))
+        page.evaluate("window.sent = 0")
+        adapters.press_through(page, {"id": "b1", "text": "Apply"})
+        assert page.evaluate("[window.hit, window.sent]") == [way, 1]
+
+
+@pytest.mark.parametrize("words, pressed", [(COOKIES, True), (COOKIES + " See our Terms of Use.", True), ("By using this site you agree to binding arbitration and to our use of cookies.", False),
+                                            ("Get our newsletter and job alerts. We also use cookies.", False)])
+def test_on_opening_a_page_only_cookies_are_agreed_to(page, words, pressed):
+    page.set_content(BAR % (words, "<button type=button data-ja-id=b7>I accept</button>") + "<h1>Data Intern</h1><p>Sign up for job alerts</p>")
+    adapters.dismiss_cookies(page, SimpleNamespace(buttons=[{"id": "b7", "text": "I accept"}]))
+    assert (page.evaluate("window.hit") == "I accept") is pressed
+
+
+def test_a_button_that_may_have_been_pressed_is_not_pressed_again(page, monkeypatch):
+    for said, again in (("Timeout 10000ms exceeded.", False), ("<div> intercepts pointer events\n performing click action", False), ("<div> intercepts pointer events", True)):
+        assert adapters.landed_elsewhere(PlaywrightError(said)) is again
+    page.set_content(FORM + BAR % (COOKIES, BOTH))
+    pressed = []
+
+    def click(page, btn):
+        pressed.append(btn)
+        raise PlaywrightError("Timeout 10000ms exceeded.")
+    monkeypatch.setattr(adapters, "click_button", click)
+    with pytest.raises(PlaywrightError):
+        adapters.press_through(page, {"id": "b1", "text": "Apply"})
+    assert len(pressed) == 1 and page.evaluate("window.hit") is None
+
+
+WINDOW = """<div id=%s></div><script>const r = document.getElementById('%s').attachShadow({mode: 'open'});
+  r.innerHTML = '<div style="position:fixed;inset:0;background:#fff;z-index:9">Privacy Information. We use cookies.%s</div>';
+  r.querySelectorAll('button').forEach((x) => x.onclick = () => { window.hit = x.innerText; r.innerHTML = ''; });</script>"""
+
+
+@pytest.mark.parametrize("where, buttons, hit", [("usercentrics-root", "<button>Accept All</button><button>Deny</button>", "Deny"),
+                                                 ("usercentrics-cmp-ui", "<button>More</button><button>OK</button>", "OK"), ("usercentrics-root", "<button>OK</button><button>Deny</button>", "Deny")])
+def test_usercentrics_is_closed_whatever_it_offers(page, where, buttons, hit):
+    page.set_content(FORM + WINDOW % (where, where, buttons))
+    assert adapters.deny_usercentrics(page) is True and page.evaluate("window.hit") == hit
+    assert adapters.deny_usercentrics(page) is False
+    page.set_content(FORM + WINDOW.replace("const r", "var r") % (where, where, buttons))
+    adapters.press_through(page, {"id": "b1", "text": "Apply"})
+    assert page.evaluate("window.sent") == 1
+
+
+def test_create_an_account_under_it_is_pressed_too(page):
+    page.set_content("<button onclick='window.made = 1'>Create an account</button>" + WINDOW % ("usercentrics-cmp-ui", "usercentrics-cmp-ui", "<button>OK</button>"))
+    accounts._click(page, page.locator("button", has_text="Create"), timeout=700)
+    assert page.evaluate("[window.hit, window.made]") == ["OK", 1]
+    page.set_content("<button onclick='window.made = 1'>Create an account</button><div style='position:fixed;inset:0;background:#fff'>One moment</div>")
+    with pytest.raises(PlaywrightError):
+        accounts._click(page, page.locator("button", has_text="Create"), timeout=700)
+
+
+@pytest.mark.parametrize("on_first", [True, False])
+def test_a_whole_application_gets_past_it(browser, tmp_path, monkeypatch, on_first):  # noqa: F811
+    """Over Next on the first page, and over Submit on the last."""
+    first, last = [(BAR % (COOKIES, BOTH)).replace("`", "")] * 2
+    html = f"""<form id=f onsubmit="return false"><p style="height:900px">Tell us.</p><label for=n>First Name*</label><input id=n required><button type=button id=next>Next</button></form>{first if on_first else ''}
+<script>document.getElementById('next').onclick = () => {{ document.getElementById('f').innerHTML = '<p style="height:900px">More</p><label for=c>City*</label><input id=c required><label for=r>Resume/CV*</label><input id=r type=file required><button type=submit>Submit Application</button>'; }};</script>"""
+
+    class A(Site):
+        def __init__(self): self.html = html
+    pressed = []
+    monkeypatch.setattr(adapters, "click_button", lambda page, btn: (pressed.append(btn["text"]), page.locator(f'[data-ja-id="{btn["id"]}"]').click(timeout=700)) and None)
+    monkeypatch.setattr(runner, "adapter_for", lambda ats, url="": A())
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: config.ROOT / "materials/Resume_Alex_Rivera_SDE.docx")
+    ctx = runner.ApplyContext(llm=LLM(**{"City": "Springfield"}), profile=config.profile(), mode="dry_run", mailbox=None, credentials=None, shots_dir=tmp_path, db_path=tmp_path / "jobs.db")
+    out = runner.apply_job(browser, ROW, ctx)
+    assert out.status == "dry_run", out.reason
+    assert pressed == ["Next", "Next"] if on_first else pressed == ["Next"]
+
+
+@pytest.mark.parametrize("words, buttons, said", [(COOKIES, BOTH, "submitted"), ("Please wait while we check your files.", "<button type=button>OK</button>", None)])
+def test_submit_goes_through_it_too(page, words, buttons, said):
+    """An employer: the last page's Apply lies at the very end, where no scrolling brings it out from under the notice."""
+    html = FORM.replace("window.sent = (window.sent || 0) + 1", "document.body.innerHTML = '<h1>Thank you for applying</h1>We have received your application.'").replace("<p ", "<label for=n>Name</label><input id=n><p ")
+    page.set_content(html + BAR % (words, buttons))
+    a = adapters.Lever()
+    ctx = runner.ApplyContext(llm=None, profile=config.profile(), mode="submit", mailbox=None, credentials=None, shots_dir=None)
+    ctx.row, sub = ROW, {"id": "b1", "text": "Apply"}
+    if said:
+        assert runner._submit(page, a, sub, ctx, [], [], lambda tag: None).status == said and page.evaluate("window.hit") == "Reject All Cookies"
+    else:
+        with pytest.raises((PlaywrightError, adapters.Failed)):
+            runner._submit(page, a, sub, ctx, [], [], lambda tag: None)
+        assert "Thank you" not in page.inner_text("body")
+
+
+def test_the_sign_in_page_drawn_anew_is_no_page_of_questions():
+    """Agropur: "Password" was asked as a question of the application."""
+    w, waited = adapters.Workday(), []
+    w._auth_page = lambda page: False
+    page = SimpleNamespace(wait_for_timeout=waited.append)
+    ask = lambda *fields: w.handle_auth(page, SimpleNamespace(fields=list(fields)), None)  # noqa: E731
+    assert ask({"label": "Email Address"}, {"label": "Password", "secret": True}) is True and waited
+    assert ask({"label": "Email Address"}, {"label": "Legal Name"}) is False
+
+
+AGREE = "Any dispute goes to final and binding arbitration, and you waive a jury trial."
+
+
+@pytest.mark.parametrize("html, button, pressed", [
+    (f"<p>Applicant agreement. {AGREE}</p><button>I accept</button>", "I accept", False),
+    (f"<div role=dialog><h2>Welcome</h2><p>{AGREE}</p><footer><span>Please read this carefully before you go on with your application at our company.</span><button>Agree</button></footer></div>", "Agree", False),
+    ("<div id=root><div><span>We use cookies.</span><button>OK</button></div><main>Data Intern. Sign up for job alerts and our newsletter.</main></div>", "OK", True),
+    ("<div id=root><button>Accept all cookies</button><main>Data Intern. Sign up for job alerts and our newsletter.</main></div>", "Accept all cookies", True)])
+def test_a_notice_is_what_stands_around_its_button(page, html, button, pressed):
+    page.set_content(html + "<label>Name<input></label>")
+    page.evaluate("() => { document.querySelector('button').onclick = (e) => { window.hit = e.target.innerText; }; }")
+    adapters.dismiss_cookies(page, forms.snapshot(page, None))
+    assert page.evaluate("window.hit || ''") == (button if pressed else "")

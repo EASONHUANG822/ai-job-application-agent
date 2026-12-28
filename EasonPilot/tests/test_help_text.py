@@ -31,3 +31,18 @@ def test_help_text_is_kept_apart_from_the_question_and_seen_by_everyone():
         sheet = runner._sheet(page, Adapter(), runner.ApplyContext(None, config.profile(), "dry_run", None, None, None), [])
         assert [f["note"] for f in sheet["fields"]] == [q["note"], "", s["note"], "", ""]
         b.close()
+
+
+def test_a_list_that_shows_nothing_but_the_pick_is_checked_with_all_it_offered():
+    """GoFundMe: the list was closed again, so on the last page "Frontend, iOS" seemed the only thing to choose."""
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        page = b.new_page()
+        page.set_content("<form><label id=l>Which team?</label><input role=combobox aria-labelledby=l value='Frontend'><label for=c>City</label><input id=c value=Austin></form>")
+        ctx = runner.ApplyContext(None, config.profile(), "dry_run", None, None, None)
+        team = lambda: next(f for f in runner._sheet(page, Adapter(), ctx, [])["fields"] if f["label"] == "Which team?")  # noqa: E731
+        assert team()["options"] == []
+        ctx.field_options = {("Which team?", 0): ["Frontend", "Backend"], ("City", 1): ["x"]}
+        assert team()["options"] == ["Frontend", "Backend"]
+        assert next(f for f in runner._sheet(page, Adapter(), ctx, [])["fields"] if f["label"] == "City")["options"] == []
+        b.close()

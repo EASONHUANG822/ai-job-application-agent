@@ -103,6 +103,56 @@ def click_button(page: Page, btn: dict) -> None:
     b.click(timeout=10000)
 
 
+def landed_elsewhere(e: PlaywrightError) -> bool:
+    """Something lay over the button all the while, so the click reached nothing: the browser looks first and lets a covered one go nowhere."""
+    return "intercepts pointer events" in str(e) and "performing click action" not in str(e)
+
+
+def press_through(page: Page, btn: dict) -> None:
+    """click_button for Next and Submit, once more when the site's cookie notice lay over it. An employer's covers the end of the page and
+    Apply with it, where no scrolling helps: two finished applications were never sent."""
+    try:
+        click_button(page, btn)
+    except PlaywrightError as e:
+        if not landed_elsewhere(e) or not close_cover(page, btn):
+            raise
+        click_button(page, btn)
+
+
+# What lies over a button, when that is a notice about cookies fixed to the window and no form of its own: not the application's own
+# window, whose × throws it away. One that asks for more than cookies (terms, arbitration, marketing by e-mail) may be refused or closed, never agreed to
+_COVER_JS = """(id) => {
+  const e = document.querySelector(`[data-ja-id="${id}"]`);
+  if (!e) return '';
+  e.scrollIntoView({ block: 'center' });
+  const r = e.getBoundingClientRect(), fixed = (x) => ['fixed', 'sticky'].includes(getComputedStyle(x).position);
+  let box = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  if (!box || e.contains(box) || box.contains(e)) return '';
+  while (box.parentElement && !fixed(box)) box = box.parentElement;
+  if (!fixed(box) || box.contains(e) || !/\\bcookies?\\b/i.test(box.innerText) || box.querySelector('textarea, select, input:not([type="checkbox"]):not([type="button"]):not([type="hidden"])')) return '';
+  const words = (b) => (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+  const named = (rx) => [...box.querySelectorAll('button, a, [role="button"], input[type="button"]')].find((b) => b.offsetWidth && rx.test(words(b)));
+  const b = named(/^(reject|decline|deny|refuse)( all)?( cookies)?$|^(use |only )?(strictly )?(necessary|essential)( cookies)?( only)?$/i)
+    || !/\\b(terms (of|and)|agreements?|arbitrat\\w*|waiv\\w*|class action|newsletters?|job alerts?|sms|(marketing|promotional|text) (e-?mails?|messages?|texts?|communications?|and (sms|text)))\\b/i.test(box.innerText)
+      && named(/^(accept|allow)( all)?( cookies)?$|^(i )?(accept|agree)$|^(ok|okay|got it)$/i)
+    || named(/^(close|dismiss|×|✕|x)$/i);
+  if (b) b.click();
+  return b ? words(b) : '';
+}"""
+
+
+def close_cover(page: Page, btn: dict) -> bool:
+    try:
+        said = page.evaluate(_COVER_JS, btn["id"])
+        if said:
+            page.wait_for_timeout(700)
+            log.info("   网站的 Cookie 提示盖住了「%s」，关掉了（%s）", btn.get("text", "")[:20], said[:30])
+            return True
+    except PlaywrightError:
+        return False
+    return deny_usercentrics(page)
+
+
 def settle(page: Page, ms: int = 2500) -> None:
     try:
         page.wait_for_load_state("domcontentloaded", timeout=20000)
@@ -121,10 +171,23 @@ def until_visible(page: Page, what: str, ms: int) -> None:
         pass
 
 
+# "I accept" under more than cookies: an agreement to arbitrate, a subscription. The text is that of the window the button is in, else of the
+# smallest box around it that has any. One that speaks of cookies is the notice, however short: around it stands the whole page, with its "job alerts"
+_MORE_THAN_COOKIES_JS = """(id) => {
+  const btn = document.querySelector(`[data-ja-id="${id}"]`), said = (x) => (x.innerText || '').trim();
+  let box = btn && btn.closest('[role="dialog"], [role="alertdialog"], dialog, [aria-modal="true"]');
+  if (!box) for (box = btn; box && box !== document.body && (box === btn || box.parentElement !== document.body) && said(box).length < 80 && !/\\bcookies?\\b/i.test(said(box)); box = box.parentElement);
+  return !!box && /\\b(arbitrat\\w*|waiv\\w*|class action|jury|indemnif\\w*|newsletters?|job alerts?|(marketing|promotional|text) (e-?mails?|messages?|texts?))\\b/i.test(box.innerText);
+}"""
+
+
 def dismiss_cookies(page: Page, snap: Snapshot) -> None:
     for b in snap.buttons:
         if _COOKIES.match(b["text"]):
             try:
+                if page.evaluate(_MORE_THAN_COOKIES_JS, b["id"]):
+                    log.info("   「%s」不只是 Cookie（有仲裁或订阅邮件的内容），没有点", b["text"][:20])
+                    continue
                 click_button(page, b)
                 page.wait_for_timeout(500)
             except PlaywrightError:
@@ -134,16 +197,19 @@ def dismiss_cookies(page: Page, snap: Snapshot) -> None:
     close_cookie_window(page)
 
 
-def deny_usercentrics(page: Page) -> None:
+def deny_usercentrics(page: Page) -> bool:
     """An employer: Usercentrics lays its cookie window over the page some seconds after it has loaded, from inside a
-    shadow root, where the page reader doesn't look."""
+    shadow root, where the page reader doesn't look. For visitors from the U.S. it may have nothing to refuse, only "OK". True if a window was closed."""
     try:
-        deny = page.locator("#usercentrics-root button:visible").filter(has_text=re.compile(r"^\s*(deny|reject|decline)( all)?\s*$", re.I))
-        if deny.count():
-            deny.first.click(timeout=3000)
-            page.wait_for_timeout(500)
+        for words in (r"(deny|reject|decline)( all)?", "ok"):
+            b = page.locator(":is(#usercentrics-root, #usercentrics-cmp-ui) button:visible").filter(has_text=re.compile(rf"^\s*{words}\s*$", re.I))
+            if b.count():
+                b.first.click(timeout=3000)
+                page.wait_for_timeout(500)
+                return True
     except PlaywrightError as e:
         log.info("   Cookie 窗口没关掉：%s", str(e).splitlines()[0][:120])
+    return False
 
 
 # The window with a site's cookie categories. It says what it is in its heading and has a box or switch per category; a
@@ -1018,7 +1084,7 @@ def entry_problems(snap: Snapshot, ctx) -> list[str]:
             problems.append(f"工作经历里没有 {job}（页面上是：{'、'.join(v or '空' for v in on_page['work'])}）")
     key = re.compile(r"(?i)^(work experience \d+|education \d+) — (job title|title|company|company name|from|"
                      r"start date year|school or university|school(?! type\b)|name of (the )?(school|university|college|institution)|degree(?! (received|conferred|awarded|date)\b))\b")  # L3Harris: the day it was conferred
-    empty = [f["label"] for f in snap.fields if key.match(f.get("label") or "") and not f.get("value")
+    empty = [f["label"] for f in snap.fields if key.match(f.get("label") or "") and not f.get("value") and f["kind"] != "checkbox_single"  # "Degree in Progress"
              and not ((m := EDU_SCHOOL.match(f["label"])) and not f.get("required") and written.get(m[1]))]
     if empty:
         problems.append("这些经历字段是空的：" + "；".join(empty[:6]))
@@ -1239,6 +1305,9 @@ class Workday(Adapter):
         """Sign in; if there's no account, create one; whenever Workday asks to verify the email address,
         open the activation link from that company's email, then sign in again and carry on with the application."""
         if not self._auth_page(page):
+            if any(f.get("secret") for f in snap.fields):  # the sign-in page is being drawn anew: "Password" was asked as a question
+                page.wait_for_timeout(1000)
+                return True
             return False
         if ctx.mode != "submit" and not ctx.accounts_in_dry_run:
             raise Blocked("试运行停在 Workday 登录/注册页（试运行默认不登录、不注册账号）")
@@ -1563,7 +1632,7 @@ from . import ats_successfactors  # noqa: E402,F401 - adds itself to ADAPTERS; i
 
 def _own_site(url: str, ats: str = "") -> Adapter | None:
     """Systems recognised by their address, each in its own ats_*.py."""
-    from . import ats_adp, ats_applicantpro, ats_avature, ats_breezy, ats_clearcompany, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
+    from . import ats_adp, ats_applicantpro, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
     if ats == "avature":  # also on the employer's own address: jobs.lenovo.com, careers.ibm.com, apply.deloitte.com
         return ats_avature.Avature()
     if ats == "teamtailor":  # as is this one: careers.robot.com/jobs/619654-…?ats=teamtailor
@@ -1575,7 +1644,7 @@ def _own_site(url: str, ats: str = "") -> Adapter | None:
         return None
     for cls in (ats_ukg.UKG, ats_taleo.Taleo, ats_avature.Avature, ats_adp.ADP, ats_tiktok.TikTok, ats_workable.Workable,
                 ats_breezy.Breezy, ats_paycor.Paycor, ats_pinpoint.Pinpoint, ats_teamtailor.Teamtailor, ats_clearcompany.ClearCompany,
-                ats_applicantpro.ApplicantPro):
+                ats_applicantpro.ApplicantPro, ats_cornerstone.Cornerstone):
         if any(host == h or host.endswith("." + h) for h in cls.HOSTS):
             return cls()
     return None
