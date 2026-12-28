@@ -232,6 +232,16 @@ def test_a_long_list_is_searched_and_shortened_school_names_are_known(form, want
     assert page.locator("#c").input_value() == shown and f.get("picked") == picked
 
 
+def test_an_entry_beyond_the_first_page_that_is_written_differently(form):
+    """Tractor Supply: 116 counties, 100 at a time, and "St. Louis City" stands there as "St. Louis, City of MO"."""
+    page, ctx, a = form
+    page.set_content(PAGED.replace("College/University", "County").replace("['Washington & Lee U', 'Lincoln U', 'Lincoln State U', 'Other']", "['St. Charles County MO', 'St. Louis County MO', 'St. Louis, City of MO']"))
+    f = read(page, a)["County"]
+    assert forms.fill_field(page, f, "St. Louis City", lambda v: None) is None and page.locator("#c").input_value() == "St. Louis, City of MO"
+    page.evaluate("clicks = 0")
+    assert "找不到" in forms.fill_field(page, read(page, a)["County"], "St. Joseph County", lambda v: None)
+
+
 def test_same_school_never_takes_another_campus():
     assert forms.same_school("Lincoln University in St. Louis", ["Lincoln State U", "George Lincoln U", "U Lincoln"]) is None
     assert forms.same_school("University of Texas at Austin", ["U of Texas", "Texas U"]) is None
@@ -461,6 +471,53 @@ def test_school_written_in_the_other_box_is_not_left_open(monkeypatch):
         look()
 
 
+def test_a_country_box_out_of_sight_is_left_alone(form, monkeypatch):
+    """TÜV SÜD: the account's own country box is hidden; picking in it waited five seconds and gave up."""
+    page, ctx, a = form
+    page.set_content(ACCOUNT.replace("<select id=fbclc_country>", "<select id=fbclc_country hidden>").replace("fbclc_country.value &amp;&amp; ", ""))
+    monkeypatch.setattr(sf.accounts, "login", lambda ctx, site: ("alex@example.test", "Secret-1234"))
+    monkeypatch.setattr(sf.SuccessFactors, "site", lambda self, page, ctx: sf.accounts.Site(name="SF", key="successfactors:acme", domains=("example.test",)))
+    ctx.profile = {"contact": {"address": {"country": "United States"}}}
+    assert a.prepare(page, ctx) and page.evaluate("[fbclc_country.value, w.value, ok, sent]") == ["", "Secret-1234", 1, 0]
+
+
+RULES = "<ul><li>Password must be at least 12 characters long.</li><li>Password must not be longer than 18 characters.</li></ul>"
+
+
+@pytest.mark.parametrize("rules, second, typed", [(RULES, "Longer-Horse-9", "Longer-Horse-9"), (RULES, "", "Secret-1234"), ("", "Longer-Horse-9", "Secret-1234"),
+                                                  (RULES.replace("12", "8"), "Longer-Horse-9", "Secret-1234"), (RULES.replace("12", "4").replace("18", "10"), "Horse-9a", "Horse-9a")])
+def test_the_second_password_where_the_page_asks_for_a_longer_one(form, monkeypatch, rules, second, typed):
+    """B. Braun: at least 12 characters. The account made inside the form got the first password all the same."""
+    page, ctx, a = form
+    page.set_content(ACCOUNT.replace("<label for=n>", rules + "<label for=n>"))
+    monkeypatch.setattr(sf.accounts, "login", lambda ctx, site: ("alex@example.test", second if sf.accounts.takes_second(site) and second else "Secret-1234"))
+    monkeypatch.setattr(sf.accounts, "backup_password", lambda: second)
+    monkeypatch.setattr(sf.SuccessFactors, "site", lambda self, page, ctx: sf.accounts.Site(name="SF", key="successfactors:acme-rules", domains=("example.test",)))
+    ctx.profile = {"contact": {"address": {"country": "United States"}}}
+    kept = sf.accounts._second_path()
+    kept.unlink(missing_ok=True)
+    try:
+        a.prepare(page, ctx)
+        assert page.evaluate("[w.value, w2.value, sent]") == [typed, typed, 0]
+        said = kept.read_text() if kept.exists() else ""   # the next application there signs in with it, in another run too
+        assert ("successfactors:acme-rules" in said) == (typed != "Secret-1234") and "Horse" not in said and not sf.accounts._second_now
+    finally:
+        kept.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("url, there", [("https://career8.successfactors.com/sfcareer/jobreqcareer?jobId=94919&company=acme", False), ("https://career8.successfactors.com/career?company=acme", True),
+                                        ("https://career4.successfactors.com/portalcareer?_s.crb=x", True), ("https://jobs.acme.com/job/1", False)])
+def test_a_posting_at_successfactors_is_not_the_form(url, there):
+    """Freeman, Ahlstrom: "no next or submit button"; Apply was never pressed."""
+    assert sf.SuccessFactors().has_form(SimpleNamespace(url=url, wizard=None, buttons=[])) == there
+
+
+def test_a_form_at_the_postings_address_is_the_form():
+    """Its "Apply" sends the application, so enter() must not press it."""
+    snap = SimpleNamespace(url="https://career5.successfactors.eu/sfcareer/jobreqcareer?jobId=1", wizard=None, buttons=[{"text": "Apply", "dom": "9:_submitBtn"}])
+    assert sf.SuccessFactors().has_form(snap)
+
+
 HUBBELL = """<div id=rcmJobApplicationCtr><table><tbody>
 <tr><td colspan=2>Are you legally authorized to work in United States?</td></tr>
 <tr><th><label for=a>Please select one of the options<span>*</span></label></th><td><select id=a><option>No Selection<option>Yes<option>No</select></td></tr>
@@ -478,3 +535,18 @@ def test_a_question_in_the_row_above_its_list(form):
     asked = [f["label"] for f in forms.snapshot(page, a.root).fields]
     assert asked == ["Are you legally authorized to work in United States?", "What are your salary requirements? Please provide a salary range",
                      "If yes, please name them", "Please select one of the options"]   # nothing but another box above the last one
+
+
+COLGATE = """<div id=rcmJobApplicationCtr><div class=row><div><p>To be eligible for a position with Colgate, you cannot be related to any current employee.</p><p>To your knowledge, are you related to a Colgate employee?</p></div></div>
+<div class=row><div class=RCMFormField><label for=a><span class=requiredField>*</span>Indicate Yes or No.</label><div><select id=a><option>No Selection<option>Yes<option>No</select></div></div></div>
+<div class=row><h3>Applicant statement</h3></div><div class=row><div class=RCMFormField><label for=b>Please indicate yes or no</label><select id=b><option>No Selection<option>Yes<option>No</select></div></div>
+<div class=row><div class=RCMFormField><label for=c>Are you 18?</label><input id=c></div></div><div class=row><div class=RCMFormField><label for=d>Select Yes or No</label><select id=d><option>Yes<option>No</select></div></div></div>"""
+
+
+def test_a_question_that_stands_above_its_list(form):
+    """Colgate-Palmolive. A heading asks nothing, and another question's box isn't this one's question."""
+    page, _, a = form
+    page.set_content(COLGATE)
+    asked = [f["label"] for f in forms.snapshot(page, a.root).fields]
+    assert asked == ["To be eligible for a position with Colgate, you cannot be related to any current employee. To your knowledge, are you related to a Colgate employee?",
+                     "Please indicate yes or no", "Are you 18?", "Select Yes or No"]

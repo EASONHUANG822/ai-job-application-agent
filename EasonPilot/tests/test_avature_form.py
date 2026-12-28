@@ -263,6 +263,22 @@ def test_the_employers_own_site_is_a_source():
     assert answers.own_site_option("Meijer", ["indeed.com", "meijer.jobboard.com"], "https://meijer.wd5.myworkdayjobs.com/1") is None
 
 
+@pytest.mark.parametrize("company, options, url, gets", [
+    ("halifaxhealth", ["Saw on Twitter feed", "Halifax Health Website"], "", "Halifax Health Website"), ("Bain Capital, LP", ["Bain Capital Website"], "https://baincapital.wd1.myworkdayjobs.com/x/1", "Bain Capital Website"),
+    ("acmecorp", ["Simply HIred", "RLI Website"], "", "RLI Website"), ("Freddie Mac", ["Indeed.com", "Freddie Mac Talent Advisor", "Freddiemac.com/Careers"], "", "Freddiemac.com/Careers"),
+    ("ACCIONA", ["Corporate Website Acciona Energía France", "Corporate Website Mostostal", "Corporate Website Acciona"], "", "Corporate Website Acciona"),
+    ("SitusAMC", ["CareerBuilder", "SitusAMC Careers"], "", "SitusAMC Careers"), ("Taylor Morrison", ["Taylor Morrison Career Page(s)"], "", "Taylor Morrison Career Page(s)"),
+    ("Pacific Coast Building Products", ["Agency", "Referral", "Website"], "", "Website"), ("Aramark", ["Internet Resources", "Our Website", "Referral"], "", "Our Website"),
+    ("Nissan", ["Career Builder", "Career Website"], "", "Career Website"), ("Ardent Mills", ["Website - Indeed", "Website - Corporate Website"], "", "Website - Corporate Website"),
+    # somebody else's site, or no site at all
+    ("Adobe", ["Career Fair - Virtual", "Adobe Career Academy"], "", None), ("Elevance Health", ["Career Fair", "Former Associate"], "", None), ("KLA", ["Job Board: Facebook", "Social Network: X.com"], "", None),
+    ("Acme", ["Acme", "Acme Employee", "Other Site", "Jobs", "Job Site", "Company Jobs", "Careers", "Other Company Website", "Google Website"], "", None),
+    ("The Career Group", ["Group Website Jobs", "Career Fair Website"], "", None)])
+def test_the_employers_own_site_however_it_is_written(company, options, url, gets):
+    """The employer's own site was on most of the lists."""
+    assert forms.own_site_option(company, options, url) == gets
+
+
 def test_a_registration_page_whose_button_says_confirm(browser):
     """Cancel and Confirm under the new account's boxes."""
     from jobagent.apply import accounts

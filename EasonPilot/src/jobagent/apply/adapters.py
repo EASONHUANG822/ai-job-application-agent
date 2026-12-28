@@ -83,7 +83,7 @@ _CLOSED = re.compile(
 _COOKIES = re.compile(r"(?i)^(accept( all)?( cookies)?|allow all( cookies)?|i accept|agree|got it|ok)$")
 
 
-_ARROWS = re.compile(r"[\u2190-\u21ff\u25a0-\u25ff\u2b00-\u2bff\ue000-\uf8ff\u2303\u2304\u203a\u2039»«>|]+|"
+_ARROWS = re.compile(r"[\u2190-\u21ff\u25a0-\u25ff\u2b00-\u2bff\ue000-\uf8ff\u2303\u2304\u203a\u2039\u276f\u2771\u2794-\u27be\u1405\u1433»«>|]+|"
                      r"(keyboard_)?(arrow|chevron)_(left|right|up|down|forward|back|drop_down)|\bopen_in_new\b")
 # offered by the site itself instead of a sign-in (Dayforce)
 _GUEST = re.compile(r"(?i)^(apply|continue|proceed) (without (an )?(account|signing in|logging in)|as (a )?guest)$")
@@ -91,7 +91,8 @@ _CLOSE = re.compile(r"(?i)^(close|dismiss|skip( tour)?|end tour|not now|no,? tha
 
 
 def caption(btn: dict) -> str:
-    """A button's words without the arrows around them: "Next →" (Jobvite), "Apply now »"."""
+    """A button's words without the arrows around them: "Next →" (Jobvite), "Apply now »", "APPLY NOW ᐳ" (MAHLE, whose
+    arrow is a letter of another script)."""
     return " ".join(_ARROWS.sub(" ", btn["text"]).split())
 
 

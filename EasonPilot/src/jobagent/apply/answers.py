@@ -23,7 +23,7 @@ from ..llm import LLM
 from ..resume import description, details, knowledge
 from ..resume import structured as structured_resume
 from . import resume_fill
-from .forms import _MAJOR_LABEL, CHOICE_KINDS, PAST_EVENT, TEXT_KINDS, asks_school, best_option, heard_option, is_empty, major_pick, norm, school_named
+from .forms import _MAJOR_LABEL, CHOICE_KINDS, PAST_EVENT, TEXT_KINDS, _tenant, asks_school, best_option, heard_option, is_empty, major_pick, norm, own_site_option, school_named
 
 UNKNOWN, OPEN_ENDED = "__UNKNOWN__", "__OPEN_ENDED__"
 
@@ -126,6 +126,9 @@ _SPONSOR = re.compile(r"(?i)sponsor|\b(employer|company)('?s)? support\b[^?]{0,3
 _MINOR = re.compile(r"(?i)\b(degree|academic|college|undergraduate|declared) minors?\b|^\W*minors?\W*(\(s\)|field|of study)?\W*$")
 # Trinity: "… a citizen, permanent resident, or a foreign national with authorization to work in the country …?"
 _AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) to work|authori[sz]ation to work")
+# "Only U.S. Citizens or individuals who have a legal right to work in the U.S. are …" isn't about citizenship
+_RIGHT_TO_WORK = re.compile(r"(?i)\b(legal |lawful )?right to work\b")
+_CITIZEN_OR_RIGHT = re.compile(r"(?i)\bcitizens?,? or (individuals?|persons?|people|those|others?|candidates?|applicants?|anyone)\b[^?.]{0,40}\bright to work\b")
 # an option that says the applicant holds a permit: an employer's "I have an active temporary work permit." was picked for an F-1 student
 # without CPT yet, in one run of two
 _HOLDS_PERMIT = re.compile(r"(?i)\b(work(ing)? (permit|visa)|employment visa|employment authori[sz]ation (document|card)|\bEAD\b|green card)\b")
@@ -186,32 +189,9 @@ _NAMES_F1 = re.compile(r"(?i)\bf[- ]?1\b")
 # An employer: "If you will be working under a student visa for this role, please select "Yes.""
 # an employer: "require sponsorship …? This includes student visas and visa extensions."
 _STUDENT_VISA_YES = re.compile(r"(?i)\bstudent visa\b[^.?]{0,60}\b(select|answer|choose|check|mark|enter)\W{1,3}yes\b|"
-                               r"(?<!not )\b(includes?|including)\b(?! not)[^.?]{0,30}\bstudent visas?\b")
+                               r"(?<!not )\b(includes?|including)\b(?! not)[^.?]{0,30}\bstudent visas?\b|"
+                               r"(?<!not )\b(for example|e\.g\.|such as)[^.?()]{0,40}\bstudent (visa|sponsorship)s?\b")  # Choice Bank: "(For example: H1-B, Student Sponsorship, etc.)"
 _BUT_F1 = re.compile(r"(?i)(other than|exclud\w+|except\w*|besides|not includ\w+|aside from)[^?.]{0,40}\bf[- ]?1\b")
-
-
-def own_site_option(company: str, options: list[str], url: str = "") -> str | None:
-    """"Maximus_Website" at an employer: the employer's own site, which the applicant picks when nothing on their list is offered."""
-    name = norm(company)
-    return next((o for o in options if name and re.fullmatch(rf"{re.escape(name)}(( com| corp| corporate| company| careers?)* (web ?site|careers?( (web ?)?(site|page))?)| com| corp(orate)? site)", norm(o))), None) or \
-        next((o for o in options if _own_web_address(o, name, url)), None)
-
-
-def _tenant(url: str) -> str:
-    """"som" in som.wd5.myworkdayjobs.com: the short name the employer goes by at its recruiting system."""
-    host = (urlsplit(url or "").hostname or "").lower()
-    return host.split(".")[0] if host.endswith((".myworkdayjobs.com", ".avature.net", ".icims.com")) else ""
-
-
-def _own_web_address(option: str, name: str, url: str) -> bool:
-    """"jobs.meijer.com" at an employer; "Acme Website" at an employer, whose jobs are at clearwateranalytics.wd1.myworkdayjobs.com."""
-    site = _tenant(url)
-    if m := re.fullmatch(r"(?:https?://)?(?:www\.|jobs\.|careers?\.)?([a-z0-9-]+)\.(com|org|net|edu|jobs)/?", option.strip().lower()):
-        said = m[1].replace("-", "")
-        # "SOM.com" at som.wd5.myworkdayjobs.com; som.org is somebody else's, and jobs.icims.com names nobody
-        return said == name.replace(" ", "") or said == site and m[2] in ("com", "jobs") and site not in ("jobs", "job", "careers", "career")
-    said = re.fullmatch(r"(.+?) (?:web ?site|careers? (?:web ?)?(?:site|page))", norm(option))
-    return bool(said and len(site) > 3 and said[1].replace(" ", "") == site)
 
 
 def sponsorship_offer(posting: str) -> str:
@@ -1443,6 +1423,8 @@ def applied_before(company: str, label: str, profile: dict | None = None) -> boo
 # not "Which campus event or university career fair did you attend?"
 _WHICH_SCHOOL = re.compile(r"(?i)^(?!.*(?:high school|career fair|\bevents?\b|info(?:rmation)? session)).*\b(which|what|name of (the|your))\b.*\b(college|university|school)\b"
                            r"|^(please )?(pick|select|choose) (your |the |an? )?(school|college|university)\W*$")  # An employer: "Pick school:", after its first letter
+# "… further information as requested by our immigration counsel to help assess … your request for sponsorship?"
+_WILLING_TO_TELL = re.compile(r"(?i)^\W*(would|are|will) you (be )?willing to (provide|share|give|supply|submit)\b[^?]{0,40}\b(information|details|documents?|documentation)\b")
 _CLAIMS_VETERAN = re.compile(r"(?i)\bidentify as (a|one or more)\b.*veteran|\bi am a (protected )?veteran\b")
 
 
@@ -1451,40 +1433,51 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
     label = f.get("label", "")
     if re.search(r"(?i)veteran", label) and isinstance(value, str) and _CLAIMS_VETERAN.search(value) \
             and re.search(r"(?i)\bnot\b|\bnever\b|\bno\b", str(p["eeo"].get("veteran", ""))):
-        return f"{label[:80]} → {value}"  # the applicant is not a veteran of any kind
-    if _SPONSOR.search(label) and re.search(r"(?i)\binclud|\bf-?1\b(?:(?!\b(?:not|no|unless|only)\b)[^.])*\byes\b", f.get("note") or ""):
-        label = f"{label} {f['note']}"  # An employer: "Includes CPT/OPT and H1B adjacent work authorization." under the question
-    wa = p["work_authorization"]
+        return f"{label[:300]} → {value}"  # the applicant is not a veteran of any kind
+    wa, note = p["work_authorization"], f.get("note") or ""
+    if _WILLING_TO_TELL.search(label) and not _AUTHORIZED.search(label) and not _CITIZEN_OR_PR.search(label):
+        return None
+    first = norm(value).split(" ")[0] if isinstance(value, str) and value else ""
+    # not "F-1 students with OPT or CPT should answer No", "F-1/OPT is not considered sponsorship"
+    against = any(_names_own_status(x, wa) and re.search(r"(?i)\b(no|not|never|without|unless)\b|n['’]t\b", x) for x in re.split(r"(?<=[.;!?])\s+", note))
+    if first in ("yes", "no") and not against and not (f.get("kind") in CHOICE_KINDS and not wa.get("holds_work_permit") and _claims_permit(label, value)) and \
+            _SPONSOR.search(label) and note and not _WITHOUT_SPONSOR.search(label) and not _names_own_status(label, wa) and _names_own_status(f"{label} {note}", wa):
+        # the small print counts F-1 or CPT: "(e.g., H-1B, TN, E-3, F-1 visa status)" (Matic Robots), "Candidates currently authorized to work on an
+        # F-1 visa's optional practical training … should answer Yes": "Yes" was stopped as a contradiction, "No" went through
+        return f"{label[:300]} → {value}" if first == "no" else None
+    if _SPONSOR.search(label) and re.search(r"(?i)\binclud|\bf-?1\b(?:(?!\b(?:not|no|unless|only)\b)[^.])*\byes\b", note):
+        label = f"{label} {note}"  # An employer: "Includes CPT/OPT and H1B adjacent work authorization." under the question
     if not wa.get("holds_work_permit") and f.get("kind") in CHOICE_KINDS:
         for v in value if isinstance(value, list) else [value]:
             if isinstance(v, str) and _claims_permit(label, v):
-                return f"{label[:80]} → {v}"
-    first = norm(value).split(" ")[0] if isinstance(value, str) and value else ""
+                return f"{label[:300]} → {v}"
     if wa.get("ask_future_sponsorship") and _SPONSOR.search(label) and _SPONSOR_LATER.search(label) and first in ("yes", "no"):
-        return f"{label[:80]}（问到将来的 sponsorship，由你自己回答）"  # the applicant answers these in person
-    if wa.get("authorized_for_any_employer") is False and _AUTHORIZED.search(f"{label} {value}") and not _NOT_ALLOWED.search(label):
+        return f"{label[:300]}（问到将来的 sponsorship，由你自己回答）"  # the applicant answers these in person
+    if wa.get("authorized_for_any_employer") is False and (_AUTHORIZED.search(f"{label} {value}") or _RIGHT_TO_WORK.search(label)) and not _NOT_ALLOWED.search(label):
         if _NOT_ALLOWED.search(str(value)):
             if _ANY_EMPLOYER.search(f"{label} {value}"):
                 return None  # "No, I am not authorized to work for any employer"
         elif _ANY_EMPLOYER.search(label):  # An employer: no Yes / No, "I am authorized to work in this country for any employer"
-            return f"{label[:80]} → {value}" if first == "yes" or first != "no" and _ANY_EMPLOYER.search(str(value)) else None
+            return f"{label[:300]} → {value}" if first == "yes" or first != "no" and _ANY_EMPLOYER.search(str(value)) else None
         elif _ANY_EMPLOYER.search(str(value)):  # An employer: a plain "Are you legally authorized …?" whose option says "for any employer"
-            return f"{label[:80]} → {value}"
+            return f"{label[:300]} → {value}"
     named = _SPONSOR.search(label) and _names_own_status(label, wa)
     can = not _AUTHORIZED.search(label) and _CAN_WORK.search(label) and not _ASKS_NEED.search(_WITHOUT_SPONSOR.sub("", label))
     turned = _WITHOUT_SPONSOR.search(label) and (_AUTHORIZED.search(label) or can)
     if turned and can:
         if _ANY_EMPLOYER.search(label) or _PERMANENT.search(label) or _FOR_GOOD.search(label):
-            return f"{label[:80]} → {value}" if first == "yes" else None  # for any employer, for good: No, with or without sponsorship
+            return f"{label[:300]} → {value}" if first == "yes" else None  # for any employer, for good: No, with or without sponsorship
         if not (wa["requires_sponsorship_now_or_future"] or named):
-            return f"{label[:80]} → {value}" if first == "no" else None  # none needed: Yes, they can
+            return f"{label[:300]} → {value}" if first == "no" else None  # none needed: Yes, they can
     if turned and (wa["requires_sponsorship_now_or_future"] or named):
         # "authorized to work without sponsorship?": the answer turns on the time asked about; no time given: the user decides
         dated = named or _SPONSOR_NOW.search(label) or _SPONSOR_LATER.search(label) or "requires_sponsorship_now" not in wa
         ok = dated and first == _yn(not _needs_sponsorship(label, wa))
-        return None if ok or first not in ("yes", "no") else f"{label[:80]} → {value}"
+        return None if ok or first not in ("yes", "no") else f"{label[:300]} → {value}"
     matched = [(pat, _yn(_needs_sponsorship(label, wa)) if pat is _SPONSOR else want)
-               for pat, want in _sensitive_rules(p) if pat.search(label)]
+               for pat, want in _sensitive_rules(p) if pat.search(label) and not (pat is _CITIZEN_OR_PR and _CITIZEN_OR_RIGHT.search(label))]
+    if _RIGHT_TO_WORK.search(label) and not matched:  # beside a question about citizenship or sponsorship, that one decides
+        matched = [(_AUTHORIZED, _yn(wa["authorized_to_work_in_us"]))]
     expect = {want for _, want in matched}
     if [pat for pat, _ in matched] == [_AUTHORIZED] and _PERMANENT.search(label):
         expect = {_yn(p["work_authorization"].get("permanent_or_indefinite", False))}  # permanent / indefinite status
@@ -1496,7 +1489,7 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
     if re.search(r"(?i)department of homeland security|\bdhs\b|employment authorization document|\bead\b", label):
         return None  # "do you need DHS authorization (EAD)?": Yes for an F-1 student on OPT (answers.yaml)
     if first in ("yes", "no") and first != expect.pop():
-        return f"{label[:80]} → {value}"
+        return f"{label[:300]} → {value}"
     return None
 
 
@@ -1863,13 +1856,14 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                 value, basis = own, "resume"  # An employer's "Field of Study (Max 2)": only the first of its majors were read
             if _HEARD.search(label) and f["kind"] in CHOICE_KINDS and (wants := config.heard_options(row["company"] if row is not None else "")):
                 f["heard"] = wants
+                f["employer_site"] = [row["company"], dict(row).get("url") or ""] if row is not None else None
                 # only what the applicant listed: an "Online Job Board" sub-list once gave an unrelated university
                 real = f.get("options") or []
                 pick = next((o for o in (heard_option(w, real) for w in wants) if o), None)
                 if pick is None and row is not None and (pick := own_site_option(row["company"], real, dict(row).get("url") or "")):
                     # Ocean Spray: "Ocean Spray Website" only opens a list, and in it "Ocean Spray Careers Site"
                     own = re.sub(r"(?i)[\s_]*\b(corporate |company |careers? )?(web ?site|site|page)\W*$", "", pick).strip()
-                    f["heard"] = [pick, *(f"{own} {x}" for x in ("Careers Site", "Career Site", "Careers Page", "Careers") if own and own != pick)]
+                    f["heard"] = [pick, *([f"{own} {x}" for x in ("Careers Site", "Career Site", "Careers Page", "Careers")] if own and own != pick else wants)]
                 if pick is None and f["kind"] == "combobox" and (f.get("prompt") or f.get("editable") or f.get("searches") or not real):
                     pick = wants[0]  # nested or searched lists: fill_field looks for each of them in turn, the employer's own site last
                     if row is not None and len(wants) > 1:

@@ -495,12 +495,26 @@
   for (const f of fields) {
     const el = at(f);
     // An employer's own questions stand in a table row of their own; the list in the next row is only called "Please select one of
-    // the options", and the salary box "Please provide a salary range"
-    const hint = /^please (select one of the options|provide a salary range)\W*$/i.exec(f.label || '');
-    const row = hint && el && el.closest('tr'), up = row && row.previousElementSibling;
-    if (up && visible(up) && !up.querySelector('input:not([type=hidden]), select, textarea, button, [role="combobox"]') && text(up)) {
-      const asks = stripMarks(text(up)), short = asks.length > 900 ? `${asks.slice(0, 250)} … ${asks.slice(-600)}` : asks;
-      f.label = /select/i.test(hint[1]) ? short : `${short} ${f.label}`;
+    // the options", and the salary box "Please provide a salary range". Colgate's list is only called
+    // "Indicate Yes or No.", under "To your knowledge, are you related to a Colgate employee?"
+    const BOX = 'input:not([type=hidden]), select, textarea, [role="combobox"]';
+    const holds = (s) => [s, ...s.querySelectorAll('*')].some((e) => e.matches(BOX) && visible(e));
+    const HINT = /^(please )?(select one of the options|provide a salary range|(indicate|select|choose|answer)( either)? yes or no)\W*$/i;
+    if (el && HINT.test(f.label || '')) {
+      const row = el.closest('tr');
+      let up = row && row.previousElementSibling;
+      if (!(up && visible(up) && text(up))) up = null;
+      for (let n = el, depth = 0; !up && n && depth < 8 && !n.matches('form, body'); n = n.parentElement, depth++) {
+        let s = n.previousElementSibling;
+        while (s && !holds(s) && !(visible(s) && text(s) && !HINT.test(stripMarks(text(s))))) s = s.previousElementSibling;
+        if (s && holds(s)) break;  // another question's box: what stands above it belongs to that one
+        if (s && !text(s).includes('?')) break;  // further away only what asks something
+        up = s;
+      }
+      if (up && !up.querySelector('input:not([type=hidden]), select, textarea, button, [role="combobox"]')) {
+        const asks = stripMarks(text(up)), short = asks.length > 900 ? `${asks.slice(0, 250)} … ${asks.slice(-600)}` : asks;
+        f.label = /salary/i.test(f.label) ? `${short} ${f.label}` : short;
+      }
     }
     const entry = el && entryName(el);
     if (entry && /^(Education|Work Experience) /.test(entry) && el.closest('.rcmFormSection')) {
@@ -611,6 +625,9 @@
     // a posting pasted from Word keeps its marks for doubtful spelling: "SpellingErrorV2Themed"
     if (e.matches('span[class*="SpellingError"], span[class*="GrammarError"]')) continue;
     const t = text(e);
+    // SuccessFactors' cover while it sends: taken for red text, an employer,
+    // Cintas and an employer went down as "failed"
+    if (/^(loading|please wait|processing)\W*$/i.test(t)) continue;
     if (t && t.length < 300 && !errors.includes(t)) errors.push(t);
   }
 

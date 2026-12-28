@@ -184,6 +184,14 @@ def test_sources_are_picked_only_from_the_list_and_the_error_says_what_it_holds(
     assert "Internet、Walk In" in forms._fill_combobox(None, f, "Other")
 
 
+def test_the_employers_own_site_is_known_while_filling_too():
+    """Workday and SuccessFactors show the second level of the list only once the first is picked."""
+    f = {"id": "f", "kind": "combobox", "label": "How did you hear about this position?", "heard": ["Social Media", "Other"], "employer_site": ["Aramark", "https://career4.successfactors.com/1"]}
+    pick = lambda texts, f=f: next((o for _, p in forms._own_picks(f, "Social Media") if (o := p(texts))), None)  # noqa: E731
+    assert pick(["Referral", "Our Website"]) == "Our Website" and pick(["Our Website", "Social Media"]) == "Social Media"
+    assert pick(["Referral", "Career Fair"]) is None and pick(["Our Website"], {**f, "employer_site": None}) is None
+
+
 def test_a_companys_own_source_is_for_that_company_only(tmp_path, monkeypatch):
     (tmp_path / "answers.yaml").write_text("- {match: x, answer: y}\n- {match: hear, company: Phoenix Contact, heard_options: [Other Website], answer: z}\n")
     monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)

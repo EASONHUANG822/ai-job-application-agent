@@ -570,6 +570,36 @@ def test_other_country_and_dhs_questions_are_not_conflicts():
     assert _sensitive_conflict({"label": "Are you a U.S. citizen or permanent resident?"}, "Yes") is not None
 
 
+@pytest.mark.parametrize("label, note, right", [
+    ("Do you now or in the future require sponsorship for employment visa status?", "(e.g., H-1B, TN, E-3, F-1 visa status)", "Yes"),   # Matic Robots
+    ("Will you need F&G to sponsor you for a visa to work legally in the United States in the future?", "* Candidates eligible to renew employment authorization without employer sponsorship, such as "
+     "beneficiaries of DACA, should answer “No”. ** Candidates currently authorized to work on an F-1 visa’s optional practical training should answer “Yes\".", "Yes"),
+    ("Will you now, or in the future, require sponsorship to work in the USA?", "If you are on H1B, F1, OPT, EAD, or similar status, you should answer yes.", "Yes"),
+    ("Will you require a work sponsorship now or in the future? (For example: H1-B, Student Sponsorship, etc.)", "", "Yes"),   # Choice Bank
+    ("Will you now or in the future require sponsorship for employment visa status?", "including H-1B, E-3, or I-140 / Adjustment of Status portability", "No"),
+    ("Will you now or in the future require sponsorship for employment visa status?", "", "No")])
+def test_small_print_that_counts_f1_as_sponsorship(label, note, right):
+    """A question that names F-1 itself is answered Yes. The right answer was stopped, the wrong one went through."""
+    from jobagent import config
+    p = {**config.profile()}
+    p["work_authorization"] = {**p["work_authorization"], "requires_sponsorship_now_or_future": False, "requires_sponsorship_now": False, "requires_sponsorship_undated": False,
+                               "f1_counts_when_named": True, "cpt_counts_when_named": True, "ask_future_sponsorship": False}
+    wrong = {"Yes": "No", "No": "Yes"}[right]
+    assert _sensitive_conflict({"label": label, "note": note}, right, p) is None and _sensitive_conflict({"label": label, "note": note}, wrong, p)
+
+
+def test_what_is_not_a_question_about_citizenship_or_sponsorship():
+    assert _sensitive_conflict({"label": "Would you be willing to provide further information as requested by our immigration counsel to help assess our ability to accommodate your request for sponsorship?"}, "Yes") is None
+    either = "Only U.S. Citizens or individuals who have a legal right to work in the U.S. are eligible. Do you?"   # Halifax Health
+    assert _sensitive_conflict({"label": either}, "Yes") is None
+    assert _sensitive_conflict({"label": "Are you a U.S. citizen?"}, "Yes") and _sensitive_conflict({"label": "Do you have the legal right to work in the United States?"}, "No")
+
+
+def test_a_stopped_legal_question_is_shown_whole():
+    label = "Are you a U.S. citizen or permanent resident? " + "This position requires access to export controlled technology. " * 4
+    assert label[:300] in _sensitive_conflict({"label": label}, "Yes")
+
+
 def _resume_data():
     return {
         "experience": [

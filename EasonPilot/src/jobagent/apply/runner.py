@@ -406,8 +406,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             forms.close_list(page)
             page.wait_for_timeout(600)
             f = fresh.get((it.field["kind"], it.field["label"], it.field.get("nth", 0)), it.field)
-            if it.field.get("heard"):
-                f["heard"] = it.field["heard"]
+            f.update({k: it.field[k] for k in ("heard", "employer_site") if it.field.get(k)})
             if f is not it.field and f["kind"] != "file" and isinstance(f.get("value"), str) and isinstance(it.value, str) \
                     and f["value"] and forms.best_option(it.value, [f["value"]], fuzzy=False):
                 qa[qa_index]["error"] = None  # the redrawn field already holds the wanted value (e.g. auto-selected)
@@ -498,8 +497,7 @@ def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict
         for f, it, _ in lost:
             adapter.clear_way(page, ctx)
             f["options"] = f.get("options") or it.field.get("options") or []
-            if it.field.get("heard"):
-                f["heard"] = it.field["heard"]
+            f.update({k: it.field[k] for k in ("heard", "employer_site") if it.field.get(k)})
             forms.fill_field(page, f, it.value, lambda v: None)
         page.wait_for_timeout(1500)
     for f, it, n in lost:
@@ -844,6 +842,16 @@ def _plain_phone(page: Page, snap: forms.Snapshot) -> bool:
 
 
 LATE_SECONDS = 30  # after the usual wait: a slow server, looked at for this much longer
+COVER_SECONDS = 150  # and this long while the page still says "Loading..." over the form it is sending
+_COVER = re.compile(r"^\s*(loading|please wait|processing)\W*$", re.I)  # the browser matches it: no (?i) there
+
+
+def _still_sending(page: Page) -> bool:
+    """The page's own "Loading..." stands over the form."""
+    try:
+        return page.get_by_text(_COVER).locator("visible=true").count() > 0
+    except (PlaywrightError, AttributeError):
+        return False
 
 
 def _code_boxes(snap: forms.Snapshot, before_ids: set[str]) -> list[dict]:
@@ -1168,14 +1176,17 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
         raise Unconfirmed("点了提交，真人检查 5 分钟内没有完成，不确定申请有没有发出去：先查邮箱，没有确认信再自己投")
     if waited_for_human:
         raise Blocked("人机验证 5 分钟内没有完成，申请没有提交，请手动投")
-    late = time.time() + LATE_SECONDS
+    late, longest = time.time() + LATE_SECONDS, time.time() + COVER_SECONDS
     while snap and not [e for e in snap.errors if e not in before.errors] and time.time() < late:
         with contextlib.suppress(PlaywrightError):  # An employer's "Congratulations!" came in the 31st second
             snap = forms.snapshot(page, None)
             if adapter.is_success(snap):
                 shot("submitted")
                 return Outcome("submitted", "提交成功（看到确认页面）", qa, shots, page.url)
+            covered = _still_sending(page)
             page.wait_for_timeout(2000)
+            if covered and time.time() < longest:
+                late = max(late, time.time() + 10)  # what comes after the cover gets a look too
     if snap and (new := [e for e in snap.errors if e not in before.errors]):
         raise Failed("提交后页面报错：" + "；".join(new[:3]))
     # Paylocity leaves "Please accept the acknowledgement" in red under a box that is ticked and that its own program knows

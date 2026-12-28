@@ -297,6 +297,59 @@ def heard_option(want: str, options: list[str]) -> str | None:
         next((o for o in options if norm(o) == f"{norm(want)} other"), None)  # "Job Board - Other": a board, none of the named ones
 
 
+_SITE_WORDS = {"website", "websites", "web", "site", "sites", "page", "pages", "career", "careers", "portal", "jobs", "com"}
+_SITE_FILLER = _SITE_WORDS | {"corporate", "corp", "company", "official", "online", "our", "the", "s"}
+_FIRM_ENDING = re.compile(r"(inc|llc|ltd|corp|corporation|co|plc|group|company|companies|holdings|usa|us|careers?|jobs|external)$")
+
+
+def _names_of(company: str, url: str) -> set[str]:
+    """How an employer may be written in its own list, without spaces: "halifaxhealth", "rli" for acmecorp, "bcbsm"."""
+    words = [w for w in norm(company).split() if w != "the"]
+    whole = {"".join(words), _tenant(url).replace("-", "")}
+    out = {n for w in whole for n in (w, _FIRM_ENDING.sub("", w), _FIRM_ENDING.sub("", _FIRM_ENDING.sub("", w)))}
+    initials = "".join(w[0] for w in words if w not in ("of", "and", "for"))
+    return {n for n in out | ({initials} if len(initials) > 2 else set()) if len(n) > 1 and n not in _SITE_FILLER | {"job"}}
+
+
+def own_site_option(company: str, options: list[str], url: str = "") -> str | None:
+    """"Maximus_Website" at an employer: the employer's own site, which the applicant picks when nothing on their list is offered.
+    However the list writes it: "Halifax Health Website" at halifaxhealth, "Corporate Website Acciona", "SitusAMC Careers",
+    "Taylor Morrison Career Page(s)"; last, a bare "Website"."""
+    name, names = norm(company), _names_of(company, url)
+
+    def rest(o: str) -> list[str]:
+        return [w for w in norm(o).split() if w not in _SITE_FILLER]
+
+    def named(o: str) -> bool:
+        return bool(_SITE_WORDS & set(norm(o).split())) and "".join(rest(o)) in names
+
+    def bare(o: str) -> bool:
+        w = set(norm(o).split())
+        if w & {"websites", "sites"} and w & {"career", "careers"}:
+            return False  # "Career Websites" beside "Job Sites": the boards
+        return bool(w) and not rest(o) and "jobs" not in w and (bool(w & {"website", "websites"}) or "web" in w and bool(w & {"site", "sites", "page"})
+                                                                or bool(w & {"site", "sites", "page", "pages", "portal"}) and bool(w & {"career", "careers", "company", "corporate", "our"}))
+    return next((o for o in options if name and re.fullmatch(rf"{re.escape(name)}(( com| corp| corporate| company| careers?)* (web ?site|careers?( (web ?)?(site|page))?)| com| corp(orate)? site)", norm(o))), None) or \
+        next((o for o in options if _own_web_address(o, name, url)), None) or next((o for test in (named, bare) for o in options if test(o)), None)
+
+
+def _tenant(url: str) -> str:
+    """"som" in som.wd5.myworkdayjobs.com: the short name the employer goes by at its recruiting system."""
+    host = (urlsplit(url or "").hostname or "").lower()
+    return host.split(".")[0] if host.endswith((".myworkdayjobs.com", ".avature.net", ".icims.com")) else ""
+
+
+def _own_web_address(option: str, name: str, url: str) -> bool:
+    """"jobs.meijer.com" at an employer; "Acme Website" at an employer, whose jobs are at clearwateranalytics.wd1.myworkdayjobs.com."""
+    site = _tenant(url)
+    if m := re.fullmatch(r"(?:https?://)?(?:www\.|jobs\.|careers?\.)?([a-z0-9-]+)\.(com|org|net|edu|jobs)/?", option.strip().lower()):
+        said = m[1].replace("-", "")
+        # "SOM.com" at som.wd5.myworkdayjobs.com; som.org is somebody else's, and jobs.icims.com names nobody
+        return said == name.replace(" ", "") or said == site and m[2] in ("com", "jobs") and site not in ("jobs", "job", "careers", "career")
+    said = re.fullmatch(r"(.+?) (?:web ?site|careers? (?:web ?)?(?:site|page))", norm(option))
+    return bool(said and len(site) > 3 and said[1].replace(" ", "") == site)
+
+
 _STRONG_OTHER = re.compile(r"\b(medicine|surgery|health|laws?|nursing|music|education|pharmacy|divinity)\b")
 _WEAK_OTHER = re.compile(r"\b(arts?|business|administration|management)\b")
 
@@ -771,7 +824,9 @@ def _own_picks(f: dict, value: str, merged: bool = True) -> list[tuple[str, Call
     label = f.get("label") or ""
     strict = lambda v: (v, lambda texts: strict_major(v, texts))  # noqa: E731
     if _HEARD_LABEL.search(label):
-        return [(v, lambda texts, v=v: heard_option(v, texts)) for v in f.get("heard") or config.heard_options()]
+        picks = [(v, lambda texts, v=v: heard_option(v, texts)) for v in f.get("heard") or config.heard_options()]
+        # the list is often read only while filling, one level after the other: the employer's own site is known there too
+        return picks + [(who, lambda texts: own_site_option(who, texts, url)) for who, url in [f.get("employer_site") or ("", "")] if who]
     if _MAJOR_LABEL.search(label) and (alts := config.major_alternatives(value)):
         shared = [(v, lambda texts, v=v: shared_option(v, texts, alts)) for v in alts] if merged else []
         if value in alts:  # already one of the replacements: "Business" is not "Agricultural Business and Management" (Seagate)
@@ -852,8 +907,13 @@ def _fill_paged(page: Page, f: dict, value: str, school: bool, pick: Callable | 
     opt = choose(texts)
     if many and opt is not None and norm(opt) != norm(value) and not (school and same_school(value, [opt])):
         opt = None
-    terms = [value, value.split()[0]] if school and len(value.split()) > 1 else [value]
+    words = value.split()
+    terms = [value, words[0]] if school and len(words) > 1 else [value]
+    if not school and pick is None and len(words) > 2:  # "St. Louis City" stands there as "St. Louis, City of MO" (Tractor Supply)
+        terms.append(" ".join(words[:-1]))
     for term in terms if opt is None and many else []:
+        if term is not value and not school:
+            choose = lambda texts: best_option(value, texts, fuzzy=False)  # noqa: E731 - a shorter search brings up others as well
         loc.fill(term[:60][:-1], timeout=5000)  # it searches after a key; one for every letter took an employer past 15 s once
         loc.press_sequentially(term[:60][-1], timeout=8000)
         texts = first

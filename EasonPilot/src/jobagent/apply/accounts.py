@@ -131,9 +131,10 @@ def takes_second(site: Site) -> bool:
         return False
 
 
-def switch_password(site: Site, refused: str) -> bool:
+def switch_password(site: Site, refused: str, for_good: bool = False) -> bool:
     """The site doesn't take `refused` for a new account. True when the applicant wrote down a second one that hasn't been tried
-    here: login() gives that from now on. The program never makes one up."""
+    here: login() gives that from now on. The program never makes one up. `for_good`: the page states a rule `refused` can't meet,
+    so whatever account there is or will be has the second one."""
     if site.key in accounts():
         return False  # there is an account already, with the password it was made with
     if not (second := backup_password()) or second == refused:
@@ -141,7 +142,10 @@ def switch_password(site: Site, refused: str) -> bool:
             _second_now.discard(site.key)
             _keep_second(site.key, False)
         return False
-    _second_now.add(site.key)
+    if for_good:
+        _keep_second(site.key, True)
+    else:
+        _second_now.add(site.key)
     log.info("   %s 不收第一个密码，改用 credentials.txt 里的备用密码", site.name)
     return True
 

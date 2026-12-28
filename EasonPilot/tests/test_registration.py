@@ -88,7 +88,7 @@ def test_a_system_with_its_own_name_keeps_its_adapter():
     assert adapters.adapter_for("workday", TALEO_JOB) is adapters.ADAPTERS["workday"]
 
 
-@pytest.mark.parametrize("text", ["NEXTchevron_right", "Next chevron_right", "keyboard_arrow_left Next", "Next →"])
+@pytest.mark.parametrize("text", ["NEXTchevron_right", "Next chevron_right", "keyboard_arrow_left Next", "Next →", "NEXT \u1433"])
 def test_icon_words_are_not_part_of_the_caption(text):
     assert adapters.caption({"text": text}).lower() == "next"
 

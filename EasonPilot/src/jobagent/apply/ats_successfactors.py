@@ -141,6 +141,15 @@ def _accept_terms(page: Page) -> list[str]:
     return [text.removeprefix("Press the ESC key to close the dialog. ")[:160]]
 
 
+def _too_short_or_long(page: Page, password: str) -> bool:
+    """The page says so beside the box: "Password must be at least 12 characters long." B. Braun refused six applications for a
+    password of ten, one after the other, while the second one would have done."""
+    text = " ".join(page.locator("body").inner_text(timeout=5000).split())
+    least = re.search(r"(?i)password must (?:be|have|contain) at least (\d+) characters", text)
+    most = re.search(r"(?i)password must not be longer than (\d+)", text)
+    return bool(least and len(password) < int(least[1]) or most and len(password) > int(most[1]))
+
+
 def _narrowest_audience(page: Page) -> None:
     """An employer's newer page asks "Make my profile visible to:" with radio buttons that forms.snapshot doesn't see."""
     for radio in page.locator('input[type="radio"][name="data.visibility"]').locator("visible=true").all():
@@ -178,8 +187,8 @@ class SuccessFactors(SuccessFactorsForm):
     def has_form(self, snap: Snapshot) -> bool:
         """`enter()` presses Apply until this is true. On the employer's posting, never yet: its boxes are search and job
         alerts. On SuccessFactors, always: a signed-in applicant lands straight on the form, all sections folded, where the
-        button called "Apply" sends the application."""
-        return at_successfactors(snap.url)
+        button called "Apply" sends the application. But /sfcareer/jobreqcareer?jobId=… there is the posting itself."""
+        return at_successfactors(snap.url) and (not urlsplit(snap.url).path.endswith("/jobreqcareer") or self.submit_button(snap) is not None)
 
     def relevant(self, f: dict) -> bool:
         return not f.get("chrome") and not f.get("secret")  # the new account's password: _account_boxes
@@ -227,6 +236,8 @@ class SuccessFactors(SuccessFactorsForm):
         site, changed = self.site(page, ctx), False
         address, password = accounts.login(ctx, site)
         if page.locator('input[type="password"]:visible').evaluate_all("es => es.some(e => !e.value)"):
+            if _too_short_or_long(page, password) and accounts.switch_password(site, password, for_good=True):
+                address, password = accounts.login(ctx, site)
             accounts.fill_new_account(page, ctx, site, address, password, every=False)
             log.info("   %s 上还没有账号：投递时会顺带注册", site.name)
             changed = True
@@ -235,7 +246,7 @@ class SuccessFactors(SuccessFactorsForm):
             if tick.count() and tick.first.is_checked():
                 tick.first.uncheck(timeout=5000, force=True)
                 changed = True
-        country = page.locator("#fbclc_country")
+        country = page.locator("#fbclc_country:visible")  # TÜV SÜD keeps one out of sight, and its own "Country/Region" beside it
         if country.count() and not country.first.input_value():  # the statement depends on it, and doesn't open without
             country.first.select_option(label=ctx.profile["contact"]["address"]["country"], timeout=5000)
             country.first.press("Tab")
