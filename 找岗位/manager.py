@@ -434,6 +434,7 @@ def brief(b: board.Board, plan: dict) -> str:
     return "\n".join(out)
 
 
+DATASET = Path(__file__).with_name("上次读数据集.txt")  # 公开职位数据集每天更新一次，一天读一次就够
 WHOLE, WHOLE_EVERY = Path(__file__).with_name("上次全找.txt"), 4 * 3600  # 马上能投的不够时，隔这么久把公开搜索整个翻一遍，不只看最近两天的
 
 
@@ -455,6 +456,9 @@ def _refill() -> int:
         whole = ready(b) < board.low_water() and (not WHOLE.exists() or time.time() - WHOLE.stat().st_mtime >= WHOLE_EVERY)
     if whole:
         WHOLE.touch()
+    if not DATASET.exists() or date.fromtimestamp(DATASET.stat().st_mtime) != date.today():
+        DATASET.touch()  # 先记下：读不成也等明天，不每小时下载一遍 1.6 GB
+        subprocess.run([sys.executable, "-B", str(HERE / "dataset.py")])
     subprocess.run([sys.executable, "-B", str(HERE / "more_boards.py"), *(["--sites", "0"] if whole else ["--fresh"])])  # 名单以外的公司、没有整页接口的系统（Paylocity、SuccessFactors、Breezy）：公开职位搜索里最近两天新出的，约一分钟
     for _ in range(2):
         for script, args in (("find_jobs.py", ["--refill"]), ("tag.py", [])):

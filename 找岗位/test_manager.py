@@ -330,6 +330,8 @@ def test_refill_looks_beyond_the_known_boards_first(monkeypatch, tmp_path):
     ran = []
     monkeypatch.setattr(manager.subprocess, "run", lambda cmd, **k: ran.append(cmd[2:]) or type("R", (), {"returncode": 0})())
     monkeypatch.setattr(manager.board.Board, "ammo", lambda self: 10_000), monkeypatch.setattr(manager, "WHOLE", tmp_path / "whole")
+    read = tmp_path / "数据集"
+    read.touch(), monkeypatch.setattr(manager, "DATASET", read)
     left = [500]
     monkeypatch.setattr(manager, "ready", lambda b, plan=None: left[0])
     assert manager._refill() == 0
@@ -337,6 +339,20 @@ def test_refill_looks_beyond_the_known_boards_first(monkeypatch, tmp_path):
     assert names == ["boards.py", "more_boards.py", "find_jobs.py", "tag.py", "big_list.py", "ask_ahead.py"] and ran[1][1:] == ["--fresh"]
     left[0] = 5  # 不够 200：整个翻一遍，四小时内只翻一次
     assert manager._refill() == 0 and ran[7][1:] == ["--sites", "0"] and manager._refill() == 0 and ran[13][1:] == ["--fresh"]
+
+
+def test_the_public_data_set_is_read_once_a_day(monkeypatch, tmp_path):
+    """公开职位数据集每天更新一次、一次下载 1.6 GB：一天只读一次，读不成也等明天；排在配简历前面，当天找到的当天就能投。"""
+    import os
+    import time
+    ran, read = [], tmp_path / "数据集"
+    monkeypatch.setattr(manager.subprocess, "run", lambda cmd, **k: ran.append(Path(cmd[2]).name) or type("R", (), {"returncode": int("dataset" in cmd[2])})())
+    monkeypatch.setattr(manager.board.Board, "ammo", lambda self: 10_000), monkeypatch.setattr(manager, "WHOLE", tmp_path / "whole")
+    monkeypatch.setattr(manager, "DATASET", read), monkeypatch.setattr(manager, "ready", lambda b, plan=None: 500)
+    assert manager._refill() == 0 and ran.count("dataset.py") == 1 and ran.index("dataset.py") < ran.index("tag.py")
+    assert manager._refill() == 0 and ran.count("dataset.py") == 1
+    os.utime(read, (time.time() - 86400,) * 2)
+    assert manager._refill() == 0 and ran.count("dataset.py") == 2
 
 
 def test_a_firm_that_stopped_us_is_not_tried_again_with_its_other_jobs():
