@@ -43,3 +43,20 @@ def test_the_text_comes_from_the_dataset_not_from_the_site(wants, monkeypatch): 
     new, pages, _ = more_boards.sift([d.posting("workday", row(), "2026-12-23"), d.posting("avature", row(url="https://careers.beta.example/JobDetail/7", company="Beta", title="Data Science Intern"), "2026-12-23")], wants, plan, reader=d.with_text)
     assert [j["jd"] for j in new] == ["Master students welcome"] * 2
     assert ("workday", "acme.wd5.myworkdayjobs.com/Careers") in pages
+
+
+def test_a_job_without_its_text_gets_it_from_the_dataset(b):  # noqa: F811
+    def job(jid, url, text=""):
+        b.add({"id": jid, "category": "数据", "company": "Acme", "title": "Data Intern", "location": "Austin, TX", "url": url, "ats": "workday", "jd": text, "problem": "" if text else "官网不让程序读"})
+    job("a", "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Austin-TX/Data-Intern_JR123456")
+    job("b", "https://acme.wd5.myworkdayjobs.com/Careers/job/Austin-TX/Data-Intern_JR999999")  # 数据集里没有这个编号
+    job("c", "https://acme.wd5.myworkdayjobs.com/Careers/job/Austin-TX/Data-Intern_JR777777", "had one")
+    job("d", "https://acme.wd5.myworkdayjobs.com/Careers/job/Austin-TX/Data-Intern_JR555555")  # 数据集里也没有正文
+    job("e", "https://acme.wd5.myworkdayjobs.com/Careers/job/Austin-TX/Data-Intern_R26_1139")  # 数据集里那个是去年的
+    long = "<p>" + "Master students welcome. " * 40 + "</p>"
+    found = [row(url=f"https://acme.wd5.myworkdayjobs.com/Campus/job/Austin-TX/Data-Intern_JR{n}", description=text) for n, text in (("123456-1", long), ("777777", long), ("555555", ""))] + [
+        row(url="https://acme.wd5.myworkdayjobs.com/Careers/job/Austin-TX/Data-Intern_R25_1139", description=long)]
+    assert d.fill_in(b, found, dry=True) == ["a"] and not b.get("a")["jd"]
+    assert d.fill_in(b, found) == ["a"]
+    assert b.get("a")["jd"].startswith("Master students welcome.") and b.get("a")["problem"] == d.FROM_DATA
+    assert [b.get(x)["jd"] for x in "bcde"] == ["", "had one", "", ""]

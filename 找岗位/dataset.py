@@ -26,6 +26,7 @@ import find_jobs
 import manager
 import more_boards
 import sponsor
+from jobagent import jd
 
 DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
 SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "bamboohr", "greenhouse", "ashby")  # 程序真投成过的
@@ -35,6 +36,7 @@ TAKEN = (board.NEW, board.QUEUED, board.APPLYING, board.DONE, board.UNSURE, boar
 _US_LINK = re.compile(r"(?i)united-states|\bUSA?\b")
 _INSIDE = re.compile(r"(?i)non-?public|/private\b|/internal|confidential")  # 不对外的招聘页
 _NAMES = {"jobs.bmwgroup.com": "BMW Group"}  # 数据集写错的公司名
+FROM_DATA = "JD 来自公开职位数据集（stapply），官网程序读不到；投之前请点开官网看一眼"
 _ENTRY = re.compile(r"\s*\((?:external|college|campus|intern|student|early)[^)]*\)\s*$", re.I)  # An employer (CollegeInternships)
 
 
@@ -112,6 +114,28 @@ def with_text(j: dict, get=None) -> dict:
     return {**{k: v for k, v in j.items() if k != "text"}, "jd": more_boards.plain(j["text"])}
 
 
+def fill_in(b, found, dry: bool = False) -> list[str]:
+    """总表里还没有正文的（Workday 官网不让程序读，公开转载上也没有），数据集里有同一个岗位的就补上，tag.py 才能核对硬性条件。返回补了哪些。"""
+    want = {_same(r["url"]): r for r in b.rows(board.NEW) if not (r["jd"] or "").strip()}
+    done = []
+    for row in found if want else ():
+        if (r := want.get(_same(row["url"] or ""))) is None or len(text := more_boards.plain(row["description"] or "")) < jd.MIN_TEXT:
+            continue
+        del want[_same(row["url"])]
+        done.append(r["id"])
+        if not dry:
+            b.conn.execute("UPDATE jobs SET jd = ?, problem = ?, checked_at = ? WHERE id = ? AND TRIM(jd) = ''", (text, FROM_DATA, board.now(), r["id"]))
+    return done
+
+
+def _same(url: str) -> str:
+    """同一个岗位的网址一样。Workday 的只看哪家公司和最后一段（标题加编号）：前面的语言、入口、地点各处写得不一样；光看编号不行，R25_1139 和 R26_1139 会混。"""
+    p = urlsplit(url.lower())
+    if not (p.hostname or "").endswith(".myworkdayjobs.com"):
+        return url.split("?")[0].rstrip("/").lower()
+    return p.hostname.split(".")[0] + " " + re.sub(r"(\d{4,})-\d{1,2}$", r"\1", p.path.rstrip("/").removesuffix("/apply").rsplit("/", 1)[-1])
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry", action="store_true", help="只看，不写")
@@ -127,7 +151,8 @@ def main() -> None:
         every, pages, why = more_boards.sift(found, wants, plan, reader=with_text)
         every = [{**j, "company": _NAMES.get(urlsplit(j["url"]).hostname or "") or j["company"]} for j in every]  # 总表里以前就写错的，sift 会照着写回来
         new = cap(every, wants.rows, wants.most)
-        print("，".join(f"{k} {n}" for k, n in why.most_common()) + f"；每家最多 {wants.most} 个，留下 {len(new)} 个")
+        texts = fill_in(b, (r for s in SYSTEMS for r in rows(folder / f"{s}.parquet") if str(r["fetched_at"] or "9") >= oldest), a.dry)
+        print("，".join(f"{k} {n}" for k, n in why.most_common()) + f"；每家最多 {wants.most} 个，留下 {len(new)} 个；补上正文 {len(texts)} 个")
         for j in new if a.dry else ():
             print(f"  {j['company']} — {j['title']}（{str(j['location'])[:40]}）{j['url']}")
         if not a.dry:
