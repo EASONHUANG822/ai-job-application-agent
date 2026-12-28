@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 HERE = Path(__file__).resolve().parent
 STATE, LOG = HERE / "自动开始.json", HERE / "自动开始.log"
 MARK = HERE.parent / "EasonPilot" / "data" / "llm_no_credit"
-MAIN = ("greenhouse,ashby,oracle,successfactors,paylocity,breezy,paycor,avature,cornerstone,pinpoint,teamtailor", "--chrome", "ashby")  # 投成过的系统，和 manager.TESTED 一样
+MAIN = ("greenhouse,ashby,oracle,successfactors,paylocity,breezy,paycor,avature,cornerstone,pinpoint,teamtailor,applicantpro,clearcompany", "--chrome", "ashby")  # 投成过的系统，和 manager.TESTED 一样
 AFTER = 60  # 重置后多等几秒
 RETRY = 30 * 60  # 问不到重置时间时，过多久再试
 SAME = 5 * 60  # 能投的还是同样那几个时，多久再叫一次投递程序
