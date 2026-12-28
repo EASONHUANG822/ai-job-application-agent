@@ -1,12 +1,84 @@
-# EasonPilot · AI Job Application Agent
+# Companies have AI. Job seekers should too.
 
-**AI drafts the application. A second AI can veto it. I set the rules.**
+**EasonPilot is an AI job application assistant that runs on your own computer.** It reads postings, rules out the ones that don't fit, picks a résumé, fills in the form and checks it again before anything is submitted.
 
-[简体中文](README.zh-CN.md) · [Try a prompt](#one-job-five-résumés) · [My role](#who-did-what) · [Architecture](#how-it-works) · [Results](#results) · [Run the demo](#run-the-demo)
+[简体中文](README.zh-CN.md) · [Get started](#get-started) · [What it won't do](#what-it-wont-do) · [Why I built it](#why-i-built-it) · [Watch it work](#watch-it-work) · [How it works](#how-it-works)
 
-I got tired of retyping my work history on every application. Applying across five career tracks raised a bigger question. **How can I make sure the form sends the résumé I chose and the answers I reviewed?**
+In six days of my own search it read **5,084** postings and ruled out **2,053** that had a requirement I didn't meet, quoting the posting each time. It also stopped **166** applications at the final check because something looked wrong. [Where these numbers come from](#results)
 
-I built EasonPilot on [AutoApply](https://github.com/Maxwell-LuoJY/AutoApply) to handle that workflow. I defined the screening rules, separated drafting from review and decided when the system should wait for me. [How I worked with AI coding agents](#who-did-what)
+## Get started
+
+**You don't install anything yourself, and you don't need to code.** Hand the project to your AI agent, such as Claude Code or Codex. It comes with a [manual written for the agent](AGENTS.md), which installs it, sets it up, runs it and asks you when something is missing.
+
+Copy this, put in where your résumé is, and send it:
+
+```text
+Install and set up this project for me:
+https://github.com/EASONHUANG822/ai-job-application-agent
+Read AGENTS.md in the main folder first and follow it.
+My resume is at: (the file's location, or drag the file in)
+Tell me in plain words what you are doing, and ask me when you need something.
+Trial runs only. Don't submit any application without my OK.
+```
+
+**What happens the first time**
+
+1. It installs the program, reads your résumé and fills in what it can.
+2. It asks you what a résumé doesn't say, such as whether you can work in the U.S. and when you can start.
+3. It shows you a few postings and why each one fits or doesn't.
+4. You pick one. It fills in the form, stops before Submit and goes through every answer with you.
+5. It submits only when you say so.
+
+**Before you start**
+
+- **Who it's for:** People looking for internships in the United States
+- **Computer:** Used on a Mac. Linux and Windows (through WSL) haven't been fully tried
+- **AI agent:** One that can run commands on your computer, like Claude Code or Codex. A chat website can't
+- **Language:** The program's reports are in Chinese. Your agent can explain them in yours
+
+**What it costs**
+
+- **EasonPilot:** Free and open source
+- **With Claude Code:** The account you're signed in with is enough, with no separate API key. It counts toward your Claude usage
+- **With Codex or another agent:** Your agent costs what it always does. The program also needs an API key to read postings and answer questions, billed by use
+
+I haven't measured the average cost of one application, so start with a few.
+
+## What it won't do
+
+- **Make things up.** Answers come only from what you give it. Your agent asks you about visa, identity and legal questions and doesn't guess.
+- **Apply where you don't qualify.** It compares hard requirements such as degree level, graduation date and work permission with your details, leaves out postings you don't meet and tells you why. AI can misread a posting, so uncertain ones are left for you.
+- **Break human checks.** At a CAPTCHA or a blocked page it stops and gives you the link. It reads the codes Greenhouse sends by email only if you agree to connect your inbox.
+- **Start applying as soon as it's installed.** It begins with trial runs, and real submissions need your clear yes. One command, `daily`, does submit for real when it runs. The manual tells your agent to ask you first.
+
+My own setup submits by itself once the checks pass. That is permission I gave for my own applications, and it doesn't carry over to yours.
+
+**Where your information goes**
+
+| Place | What it gets |
+| --- | --- |
+| Your computer | Your résumé, details, passwords and application history are kept here |
+| The AI provider you choose | Postings, form questions, your details and résumé text. Also job-related email, if you connect your inbox |
+| The companies you apply to | What is typed into the form and uploaded. Even in a trial run, some sites receive the file or keep a draft |
+| Me | Nothing |
+
+## Why I built it
+
+Looking for a job shouldn't take this much time.
+
+I rewrote my résumé again and again. Then every application page asked me to type the same history once more. After I sent it, a program could screen it out within moments, and nobody would tell me why. **AI saves the company's time. We are the ones who spend ours.**
+
+I think a job seeker should do two things well: **show who they are, truthfully and in full, and be seen by more companies.** The repeated form filling should go to AI.
+
+A good market needs real competition, and real competition needs open information. When more companies see me, I have more chances. When a company sees more people, it is more likely to find the right one. **Time spent retyping forms helps neither side.**
+
+Some will say that more applications only make hiring harder. Then matching should get better. Wasting applicants' time is no way to keep the numbers down.
+
+The best thing about the AI era is that it evens out who gets to use technology. What only large companies could do, ordinary people can now do too. So I built EasonPilot to read postings, choose résumés, fill in forms and check them for me.
+
+I believe the web application form has no place in the AI era. One day a job seeker's agent will talk directly with a company's agent and work out whether the two are a fit.
+
+We aren't there yet. Until then, let's give people looking for work their time back.
 
 ## Watch it work
 
@@ -30,6 +102,8 @@ I built EasonPilot on [AutoApply](https://github.com/Maxwell-LuoJY/AutoApply) to
 </details>
 
 ## One job, five résumés
+
+From here on, this page is about how I use it and how it works inside.
 
 I use five résumés for business analytics and consulting, data science, data engineering, quantitative finance, and investment banking and research.
 
@@ -76,6 +150,8 @@ The draft has DS.pdf attached. The applicant has not approved any PDF yet.
 </details>
 
 ## Who did what
+
+EasonPilot is built on [AutoApply](https://github.com/Maxwell-LuoJY/AutoApply).
 
 | Contribution | Scope |
 | --- | --- |
@@ -147,7 +223,7 @@ Local records showed a confirmation page after 96% of submissions and a median o
 
 ## Run the demo
 
-**Start here for the actual code.** The [replay](examples/review.py) uses a fictional job and fixed model replies. It exercises the real selection and review functions. It needs no API key, résumé, browser, inbox or Orca session. It cannot submit applications.
+**To see how it decides without setting up your own details, run this offline demo.** The [replay](examples/review.py) uses a fictional job and fixed model replies. It exercises the real selection and review functions. It needs no API key, résumé, browser, inbox or Orca session. It cannot submit applications.
 
 ### 1. Get a fresh copy and run it
 
@@ -196,23 +272,7 @@ a browser, access email, run jobagent or submit anything. Stop on failure.
 
 </details>
 
-<details>
-<summary><strong>Optional next step</strong> · Set up your own engine configuration</summary>
-
-Do this only in your own fresh checkout after the replay. The following commands add the example configuration and copy templates into the local engine directory. They do not start the application workflow.
-
-```bash
-git sparse-checkout add EasonPilot/config &&
-JOBAGENT_HOME="$PWD/EasonPilot" uv run --project EasonPilot --locked --offline jobagent init
-```
-
-1. In `EasonPilot/config/profile.yaml`, replace fictional entries with your own local details. Store documents in `EasonPilot/materials/`. Set each résumé to `reviewed: false` until you have inspected it. Omitting this flag does not trigger the hold.
-2. Review `config/answers.yaml` under the engine directory. Supply your own answers for identity, eligibility and consent. Under `applying` in `config/settings.yaml`, keep `mode: dry_run` and `accounts_in_dry_run: false`. Keep keys in your local `.env`. Never paste credentials or raw configuration into a chat or issue.
-3. From the repository root, run `JOBAGENT_HOME="$PWD/EasonPilot" uv run --project EasonPilot --locked --offline jobagent check` to identify missing settings. Untouched templates are expected to fail the check. Keep the output private. Stop here for a setup-only test.
-
-**Before using a real site** · A browser dry run can send data to employers and leave drafts. The `daily` command submits by default. The author's account, email and submission permissions never apply to you. The full board also needs its own private queue plan. The recorded workflow is a separate installation.
-
-</details>
+To use it for yourself, see [Get started](#get-started).
 
 **Troubleshooting** · A GitHub 404 can mean the signed-in account lacks access. If uv reports missing packages, rerun `uv sync --project EasonPilot --locked` with internet access. If you see `No module named fcntl`, use macOS, Linux or WSL.
 
@@ -224,9 +284,11 @@ JOBAGENT_HOME="$PWD/EasonPilot" uv run --project EasonPilot --locked --offline j
 | Code written, no confirmed submission yet | ADP, ApplicantPro, ClearCompany, Dayforce, Lever, Pinpoint, Teamtailor, TikTok, Workable |
 | Sign-in only | Taleo, UKG |
 
+A new install lists Oracle, SuccessFactors, TikTok and a few others for you to apply by hand. Your agent can turn them on later in the settings.
+
 ## Limits and responsible use
 
-- Live mode can submit real applications. Start with the offline example, then use a trial run and review every answer. The second reviewer is optional outside the board workflow.
+- Live mode can submit real applications. Use a trial run first and review every answer. The second reviewer is optional outside the board workflow.
 - The system leaves CAPTCHAs to the applicant and pauses workers when a site refuses access. Respect each employer’s terms and use it only for your own applications.
 - Four openings listed at different URLs received duplicate applications. A stricter matching rule has only been tried on a copy of the data.
 - The workflow runs on one Mac. Windows is untested. Models and checks can both miss errors.
@@ -237,15 +299,16 @@ JOBAGENT_HOME="$PWD/EasonPilot" uv run --project EasonPilot --locked --offline j
 
 | Directory | Contents |
 | --- | --- |
+| [`AGENTS.md`](AGENTS.md) | The manual for your AI agent. Start here. |
 | [`EasonPilot/`](EasonPilot/) | Form engine and [configuration examples](EasonPilot/config/). The [engine guide](EasonPilot/README.md) reports earlier dry runs from December 21, before the results above. |
-| [`找岗位/`](找岗位/) | Job board, screening, queue, review, inbox and follow-up. The interface is in Chinese. |
+| [`找岗位/`](找岗位/) | My own job board, screening, queue, review, inbox and follow-up. It needs private settings from my computer, so new users don't need it. The interface is in Chinese. |
 | [`examples/`](examples/) · [`docs/images/`](docs/images/) | Offline example, tests and diagrams. |
 
-**Repository and local setup.** A [one-way sync](tools/sync.py) copies selected code into this repository. The live setup uses a local engine directory called `AutoApply/`, published here as `EasonPilot/`. Personal configuration, credentials, résumé files, databases and application history are excluded from that sync. A full installation needs its own settings, queue plan (`找岗位/总管计划.yaml`) and local paths. The included launcher references machine-specific paths. Use the demo above for a portable example.
+**Repository and local setup.** A [one-way sync](tools/sync.py) copies selected code into this repository. The live setup uses a local engine directory called `AutoApply/`, published here as `EasonPilot/`. Personal configuration, credentials, résumé files, databases and application history are excluded from that sync. The board workflow also needs a private queue plan (`找岗位/总管计划.yaml`) and local paths, so new users only need the `EasonPilot/` part.
 
 ## Tests
 
-The full checkout contains 1,471 engine tests. If you followed the sparse setup, add them first with `git sparse-checkout add EasonPilot/tests EasonPilot/config`. The job board suite also needs private configuration. To run the engine and offline example tests separately, use the following commands.
+The full checkout contains more than 1,500 engine tests. If you followed the sparse setup, add them first with `git sparse-checkout add EasonPilot/tests EasonPilot/config`. The job board suite also needs private configuration. To run the engine and offline example tests separately, use the following commands.
 
 ```bash
 uv run --project EasonPilot --locked --extra dev pytest EasonPilot/tests
