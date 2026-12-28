@@ -2109,6 +2109,14 @@ def test_employer_support_for_a_permit_is_the_sponsorship_question():
         assert answers._sensitive_conflict(g, "No", p) is None and answers._SPONSOR.search(g["label"]), w
     assert not answers._SPONSOR.search("Do you have company support experience?")
     assert not answers._SPONSOR.search("Did you use company assistance to obtain your degree?")
+    # asked the other way round, "No" would say that the applicant can't work there; "Yes" was stopped and "No" went through
+    for w in ("Are you able to work in the U.S. without company assistance to obtain work authorization?",
+              "Are you authorized to work in the U.S. without the company's help to obtain or maintain a visa?"):
+        assert answers._sensitive_conflict({**f, "label": w}, "Yes", p) is None and answers._sensitive_conflict({**f, "label": w}, "No", p), w
+    # and these have nothing to do with it
+    for w in ("Do you need company assistance to obtain a parking permit?", "Did you receive employer assistance to maintain your forklift operator's permit?",
+              "Would you be willing to relocate without company assistance?"):
+        assert all(answers._sensitive_conflict({**f, "label": w}, v, p) is None for v in ("Yes", "No")), w
 
 
 def test_the_facts_name_a_minor_so_the_final_check_knows_it():

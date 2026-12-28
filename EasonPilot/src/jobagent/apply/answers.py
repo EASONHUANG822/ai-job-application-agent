@@ -123,7 +123,7 @@ def of_hometown(fields: list[dict]) -> set[str]:
 
 
 # "Will you require employer support to obtain or maintain authorization to work …?" asks the same thing
-_SPONSOR = re.compile(r"(?i)sponsor|\b(employer|company)('?s)? (support|assistance|help)\b[^?]{0,30}\b(obtain|maintain)\w*\b[^?]{0,40}\b(authori[sz]ation|visa|permit)")
+_SPONSOR = re.compile(r"(?is)sponsor|^(?=.*\b(requir|need|request)).*\b(employer|company)('?s)? (support|assistance|help)\b[^?]{0,30}\b(obtain|maintain)\w*\b[^?]{0,40}\b(authori[sz]ation to work|(work|employment) (authori[sz]ation|permit)|visa)\b")
 _MINOR = re.compile(r"(?i)\b(degree|academic|college|undergraduate|declared) minors?\b|^\W*minors?\W*(\(s\)|field|of study)?\W*$")
 # Trinity: "… a citizen, permanent resident, or a foreign national with authorization to work in the country …?"
 _AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) to work|authori[sz]ation to work")
@@ -163,7 +163,7 @@ _SPONSOR_LATER = re.compile(r"(?i)future|\blater\b|\bever\b|eventually|at any (t
 _SPONSOR_NOW = re.compile(r"(?i)\b(do|are) you (now|currently|presently|at this time)\b[^?.]*\b(requir|need)|"
                           r"\b(at this time|right now|at present|currently|now|today)\s*[?.]?\s*$|"
                           r"\b(for|during) (this|the|your|our) ((summer|fall|spring|winter|20\d\d) )*(internship|co-?op)\b")
-_WITHOUT_SPONSOR = re.compile(r"(?i)\bwithout\b[^?.]{0,60}sponsor")
+_WITHOUT_SPONSOR = re.compile(r"(?i)\bwithout\b[^?.]{0,60}(sponsor|\b(employer|company)('?s)? (support|assistance|help)\b(?=[^?.]{0,60}\b(authori[sz]ation|visa|permit)\b))")
 
 
 # The posting itself says the employer sponsors visas. Whole sentences, so "sponsorship is not available" doesn't count;
