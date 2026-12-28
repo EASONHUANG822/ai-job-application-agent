@@ -769,6 +769,20 @@ _NOT_BOUND = re.compile(rf"(?i)^\W*(no\W+)?i (am|have) not (currently |presently
                         r"( with (a|any|my) ((former|current|previous|prior|past|present|or|other|another)\s+)*(employers?|company|companies))?\W*$")
 
 
+# about ties to somebody else, where nothing is promised: "it is your responsibility to notify NCR Atleos' hiring authority of any
+# non-competition … covenants that may apply to you", "These restrictions (for example, non-competition … clauses) are often found in
+# offer letters". As above, only these words may
+# stand in them; anything else ("of, and you agree to,", "in our agreement, which you accept by signing") is read as a promise
+_TIE = rf"(?:{_KINDS}|and|post|clauses?|provisions?|obligations?|restrictions?|contractual)"
+_PAPER = (r"(?:offer|letters?|employment|employee|agreements?|contracts?|handbooks?|polic(?:y|ies)|documents?|other|similar|or|and|an?|"
+          r"(?:that |which )?you may have (?:signed|acknowledged|received)(?: or (?:signed|acknowledged|received))?)")
+_TIES_ELSEWHERE = re.compile(
+    r"(?i)^\W*(?:please (?:understand|note)(?: that)? )?(?:it is your (?:sole |own )?responsibility to (?:notify|inform|tell|advise) (?:(?!(?:that|which|whose?|you|and|or|if|of)\b)[\w.&’'-]+ ){1,6}"
+    rf"(?:of|about) (?:{_TIE}[\s,/-]+)+that (?:may|might|could) apply to you\W*$"
+    rf"|(?:these|such) restrictions (?:\((?:for example|such as|e\.g\.),? (?:{_TIE}[\s,/-]+)*{_TIE}\) )?are (?:often|commonly|typically|usually) (?:found|included|contained) in (?:{_PAPER}[\s,/-]+)*{_PAPER}\W*$)")
+_COMPETES = re.compile(r"(?i)\bnon-?\s?(compet|solicit)\w*")
+
+
 def binding_sentences(text: str) -> list[str]:
     """The sentences of a page by which the applicant gives up a right, takes on a secret or accepts arbitration. Initech Industrial
     and an employer print them above a box that is headed only "First & Last Name", and the name was
@@ -778,6 +792,8 @@ def binding_sentences(text: str) -> list[str]:
     for s in re.split(r"(?<=[.!?;:])\s+(?![a-z(\"“])|(?<=[a-z]\.)(?=[A-Z])|\n+", text):
         s = " ".join(s.split())
         asks = re.search(r"\?\W*(\(?required\)?)?\W*$", s) or re.match(r"(?i)\W*(are|do|does|did|have|has|is|will|would|if yes)\b", s)
+        if _TIES_ELSEWHERE.match(s) and not _GIVES_UP.search(_COMPETES.sub("", s)):
+            continue
         if not asks and not (_NOT_BOUND.match(s)) and _GIVES_UP.search(s) and _COMMITS.search(s) and _IN_OWN_NAME.search(s) and not settled(s) and s[:300] not in out:
             out.append(s[:300])
     return out
@@ -1068,7 +1084,7 @@ def transcript_kind(label: str) -> str:
     return f"transcript_{levels[0]}" if len(levels) == 1 else "transcript"
 
 
-_EDU_SCHOOL = re.compile(r"^education (\d+) (school or university|school|university|institution)( name)?$")
+_EDU_SCHOOL = re.compile(r"^education (\d+) ((school or university|school|university|institution)( name)?|name of (the )?(school|university|college|institution))$")
 _LEVEL_WORDS = {"master": ("master", "masters", "m s", "ms"),
                 "bachelor": ("bachelor", "bachelors", "b s", "bs", "b eng", "b e", "b tech", "be", "btech"),
                 "phd": ("doctor", "doctorate", "phd", "ph d")}
@@ -1713,7 +1729,8 @@ def of_a_reference(fields: list[dict]) -> set[str]:
     # keeps its "Apply with resume" on every step, the one with the references too: there two such questions follow the name directly
     own = not any(x in ("first name", "legal first name") for x in labels) and any(f.get("kind") == "file" for f in fields)
     about = [i for i, x in enumerate(labels) if _REFERENCE.match(x) or re.search(r"\bcontact (your|this|these) references?\b", x)]
-    out = set()
+    # "Reference 1 — First Name": Paycor's, named after the line above them (ats_paycor.py)
+    out = {f["id"] for f, x in zip(fields, labels) if re.match(r"^reference \d+ \w", x)}
     for n in about:  # from the "Name" box next to it, and the few boxes after that one
         near = n - 5
         # An employer asks last, after six boxes: name, company, phone, e-mail, occupation. The first person got the applicant's name

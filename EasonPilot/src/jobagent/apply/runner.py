@@ -259,6 +259,7 @@ def _put(page: Page, f: dict, it, ctx: ApplyContext, row) -> str | None:
 def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: ApplyContext, resume_pdf: Path, qa: list) -> bool:
     done, handled, typed = set(), set(), {}
     refused = set()  # uploads the site didn't take: its "resume.pdf could not be processed" shows the file's name as well
+    locked: dict[str, answers.Item] = {}  # boxes another answer switched off: asked again if they are ever open
     errors: dict[tuple, str] = {}  # question → what went wrong; answered right in a later pass, it is no error any more
     asks = lambda f: (f["kind"], f["label"], f.get("nth", 0))  # noqa: E731
 
@@ -342,7 +343,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         for it in plan.kept:
             if audit.correction(ctx, it.field) is None:
                 right_after_all(it.field)
-        retry = []
+        retry, shut = [], []
         # "Did you graduate? No" hides the degree box and keeps what is in it, the site's own guess
         for it in sorted(plan.items, key=lambda it: (it.field["kind"] != "file", bool(_GRADUATED.search(it.field.get("label") or "")))):
             if forms.page_signature(page) != sig:
@@ -380,6 +381,9 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                     qa.append({"label": f["label"], "kind": "file", "value": it.value, "basis": it.basis, "error": None,
                                "nth": f.get("nth", 0)})  # left by an earlier draft: the reviewer must see it was sent
                 continue  # already uploaded; uploading again would attach a second copy
+            if f["kind"] in ("date_parts", "text", "combobox") and forms.is_locked(page, f) and not forms.holds(page, f):
+                shut.append(it)  # else 8 to 20 s of trying, and "not filled" at the end; the others first
+                continue
             adapter.clear_way(page, ctx)
             timing.mark("上传简历" if f["kind"] == "file" else "填")
             err = _put(page, f, it, ctx, row)
@@ -397,6 +401,12 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                 refused.discard(asks(f))
                 adapter.resume_read(page, 3500)  # let resume parsing finish before typing answers
         timing.mark("填")
+        # A list may only wait for its server, "State" after "Country"; Corning's Graduation Date stays shut after "Completed: No"
+        locked = {i: it for i, it in locked.items() if i not in {f["id"] for f in todo}} | {it.field["id"]: it for it in shut}
+        for _ in range(12 if shut else 4 if locked else 0):
+            if not all(forms.is_locked(page, it.field) for it in locked.values()):
+                break
+            page.wait_for_timeout(500)
         if retry:  # Workday redraws sections after a pick, so look the field up again instead of reusing a stale id
             forms.close_list(page)
             page.wait_for_timeout(600)
@@ -434,10 +444,16 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                 errors[asks(it.field)] = f"{f['label'][:60]}：{err}"
             else:
                 right_after_all(it.field)
-        done |= {f["id"] for f in todo}
+        done |= {f["id"] for f in todo} - locked.keys()
         handled |= {(f["kind"], f["label"], f.get("nth", 0)) for f in todo}
         page.wait_for_timeout(800)
         snap = forms.snapshot(page, adapter.root)
+    for it in locked.values():
+        f, open_now = it.field, any(asks(g) == asks(it.field) and forms.is_empty(g) for g in snap.fields)
+        if not open_now:
+            log.info("   「%s」被网页关掉了，不用填", (f.get("label") or "")[:60])
+        qa.append({"label": f["label"], "kind": f["kind"], "value": _show(it.value) if open_now else "", "basis": it.basis if open_now else "网页变灰，不用填",
+                   "error": "网页把它变灰了一会儿，没填上" if open_now else None, "nth": f.get("nth", 0)})
     for old in [k for k in errors if k not in {asks(g) for g in snap.fields}]:
         # read before the site's script had turned the plain list into its own box, then answered there
         same = [g for g in snap.fields if (g["label"], g.get("nth", 0)) == old[1:]]

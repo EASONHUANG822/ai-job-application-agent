@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 from jobagent import resume
 from jobagent.apply import ats_successfactors as sf
 from jobagent.apply import ats_successfactors_form as sf_form
-from jobagent.apply import answers, audit, forms, resume_fill, runner
+from jobagent.apply import adapters, answers, audit, forms, resume_fill, runner
 from jobagent.apply.adapters import Blocked, Failed
 from jobagent.apply.ats_successfactors import SuccessFactors
 
@@ -254,6 +254,33 @@ def test_an_entry_beyond_the_first_page_that_is_written_differently(form):
     assert "找不到" in forms.fill_field(page, read(page, a)["County"], "St. Joseph County", lambda v: None)
 
 
+SLOW = """<form style="padding-top:20px"><div class=RCMFormField><label for=a>College/University</label><input id=a></div><div class=RCMFormField><label for=b>Country</label><input id=b></div></form><script>
+let came = 0;
+for (const [id, wait, list] of [['a', 1700, ['Other', 'State University']], ['b', 100, ['Canada', 'United States']]]) { const e = document.getElementById(id);
+  e.className = 'rcmpaginatedselectinput'; e.setAttribute('role', 'combobox'); e.setAttribute('aria-expanded', 'false');
+  const shut = () => { document.getElementById(id + 'l')?.remove(); e.setAttribute('aria-expanded', 'false'); };
+  e.onclick = () => setTimeout(() => { shut(); came++; e.setAttribute('aria-expanded', 'true');
+    document.body.insertAdjacentHTML('beforeend', `<ul id=${id}l role=listbox style="position:fixed;inset:0;margin:0;background:#fff">${list.map((o) => `<li role=option>${o}</li>`).join('')}</ul>`);
+    document.querySelectorAll(`#${id}l li`).forEach((li) => li.onclick = () => { e.value = li.innerText; shut(); }); }, wait);
+  e.onkeydown = (k) => { if (k.key === 'Escape') shut(); }; }</script>"""
+
+
+def test_a_list_that_comes_late_and_stays(form):
+    """1.7 s after the click, over everything, its own box too; leaving the box doesn't close it."""
+    page, _, a = form
+    page.set_content(SLOW)
+    school, country = forms.snapshot(page, a.root).fields
+    begun = time.monotonic()
+    assert forms.fill_field(page, school, "State University", lambda v: None) is None
+    page.locator("#a").click()
+    page.wait_for_timeout(200)
+    page.locator("#b").focus()
+    page.wait_for_timeout(1800)  # the list of the first is there now, and nobody wants it
+    assert page.locator("#al").count() == 1
+    assert forms.fill_field(page, country, "United States", lambda v: None) is None
+    assert page.evaluate("[a.value, b.value]") == ["State University", "United States"] and time.monotonic() - begun < 9
+
+
 def test_same_school_never_takes_another_campus():
     assert forms.same_school("Lincoln University in St. Louis", ["Lincoln State U", "George Lincoln U", "U Lincoln"]) is None
     assert forms.same_school("University of Texas at Austin", ["U of Texas", "Texas U"]) is None
@@ -320,6 +347,97 @@ def test_a_required_file_can_only_be_replaced(form):
     assert read(page, a)["Resume"]["value"].replace(" ", "") == "Resume_Alex.pdf"
     a._resume_first(page, ctx)
     assert page.evaluate("up") == 1, "waited for the new file, not the old name"
+
+
+CLOSES = """<form><div class=RCMFormField><label for=c class=rcmFormFieldLabel>* Education 1 - Completed</label><select id=c aria-required=true onchange="const off = c.value === 'No';
+  d.disabled = off; d.shadowRoot.querySelector('input').disabled = off; e.disabled = true; setTimeout(() => { e.disabled = false; }, 400)"><option value="">No Selection<option>Yes<option>No</select></div>
+<div class=RCMFormField><label class=rcmFormFieldLabel>* Education 1 - Graduation Date</label><div class=datePicker><ui5-date-picker-test id=d style="display:inline-block" title="Graduation Date" format-pattern="MM/dd/yyyy" required></ui5-date-picker-test></div></div>
+<div class=RCMFormField><label for=e class=rcmFormFieldLabel>* Subject</label><input id=e aria-required=true></div></form><script>customElements.define('ui5-date-picker-test', class extends HTMLElement {
+  connectedCallback() { this.attachShadow({mode: 'open'}).innerHTML = '<input>'; this.shadowRoot.querySelector('input').onchange = (x) => { this.value = x.target.value; }; } });</script>"""
+
+
+@pytest.mark.parametrize("done, date, basis", [("No", "", "网页变灰，不用填"), ("Yes", "12/31/2027", "resume-data")])
+def test_a_box_another_answer_closes_is_left(form, monkeypatch, tmp_path, done, date, basis):
+    """Corning's Graduation Date after "Completed: No" was tried for 16 s and stopped the application. A box that is grey
+    only for a moment is waited for."""
+    page, ctx, a = form
+    page.set_content(CLOSES)
+    want = {"Education 1 - Completed": done, "Education 1 - Graduation Date": "2027-12-31", "Subject": "Statistics"}
+    monkeypatch.setattr(answers, "plan", lambda todo, *rest: answers.Plan(items=[answers.Item(f, want[f["label"].replace("—", "-")], "resume-data") for f in todo]))
+    monkeypatch.setattr(runner, "_match_education_to_schools", lambda *a: None)
+    monkeypatch.setattr(runner.audit, "correction", lambda ctx, f: None)
+    step = SimpleNamespace(profile={}, llm=None, answer_cache={}, field_options={}, resume_pdf=None, row={"resume": "X"}, qa=[], dialog_upload=True)
+    qa = []
+    runner._fill_step(page, a, forms.snapshot(page, a.root), {}, step, tmp_path / "r.pdf", qa)
+    said = {q["label"].split("— ")[-1].split("- ")[-1]: q for q in qa}
+    assert (page.evaluate("d.value || ''"), said["Graduation Date"]["basis"]) == (date, basis) and page.locator("#e").input_value() == "Statistics"
+    assert not any(q["error"] for q in qa)
+
+
+STATE = """<form><label for=c>Country *</label><input id=c required><label for=s>State *</label><input id=s required><label for=z>City *</label><input id=z required></form>
+<script>c.oninput = () => { s.disabled = true; s.value = "%s"; if (%d) setTimeout(() => { s.disabled = false; }, %d); };</script>"""
+
+
+@pytest.mark.parametrize("own, shut_for, ends", [("", 3000, "Missouri"), ("", 0, ""), ("Alaska", 0, None)])
+def test_a_box_that_waits_for_the_answer_before_it(form, monkeypatch, tmp_path, own, shut_for, ends):
+    """"State" is grey until its list has come for the country: left after 0.7 s, it was noted as "不用填" and went out empty. And a
+    box that the site fills with its own and shuts isn't an empty one."""
+    page, _, _ = form
+    page.set_content(STATE % (own, shut_for, shut_for))
+    a = adapters.Adapter()
+    want = {"Country *": "United States", "State *": "Missouri", "City *": "Riverton"}
+    monkeypatch.setattr(answers, "plan", lambda todo, *rest: answers.Plan(items=[answers.Item(f, want.get(f["label"]) or want[f["label"] + " *"], "resume-data") for f in todo]))
+    monkeypatch.setattr(runner, "_match_education_to_schools", lambda *a: None)
+    monkeypatch.setattr(runner.audit, "correction", lambda ctx, f: None)
+    step = SimpleNamespace(profile={}, llm=None, answer_cache={}, field_options={}, resume_pdf=None, row={"resume": "X"}, qa=[], dialog_upload=True)
+    qa, fill = [], lambda: runner._fill_step(page, a, forms.snapshot(page, a.root), {"company": "Acme"}, step, tmp_path / "r.pdf", qa)
+    if ends is None:
+        with pytest.raises(Failed, match="State"):
+            fill()
+        return
+    fill()
+    assert page.evaluate("[c.value, s.value, z.value]") == ["United States", ends, "Riverton"]
+    assert [(q["value"], q["basis"], q["error"]) for q in qa if "State" in q["label"]] == [(ends, "resume-data" if ends else "网页变灰，不用填", None)]
+
+
+def test_boxes_that_open_one_after_the_other(form, monkeypatch, tmp_path):
+    page, _, _ = form
+    page.set_content("""<form><label for=c>Country *</label><input id=c required><label for=s>State *</label><input id=s required><label for=z>County *</label><input id=z required></form>
+      <script>c.oninput = () => { s.disabled = z.disabled = true; setTimeout(() => { s.disabled = false; }, 2000); }; s.oninput = () => setTimeout(() => { z.disabled = false; }, 1500);</script>""")
+    a, want = adapters.Adapter(), {"Country": "United States", "State": "Missouri", "County": "Riverton"}
+    monkeypatch.setattr(answers, "plan", lambda todo, *rest: answers.Plan(items=[answers.Item(f, want[f["label"].strip(" *")], "resume-data") for f in todo]))
+    monkeypatch.setattr(runner, "_match_education_to_schools", lambda *a: None)
+    monkeypatch.setattr(runner.audit, "correction", lambda ctx, f: None)
+    step = SimpleNamespace(profile={}, llm=None, answer_cache={}, field_options={}, resume_pdf=None, row={"resume": "X"}, qa=[], dialog_upload=True)
+    runner._fill_step(page, a, forms.snapshot(page, a.root), {"company": "Acme"}, step, tmp_path / "r.pdf", qa := [])
+    assert page.evaluate("[c.value, s.value, z.value]") == [*want.values()] and [q["value"] for q in qa] == [*want.values()]
+
+
+def test_an_older_answer_of_the_server_is_not_the_one_waited_for(form, server):
+    page, _, _ = form
+    page.goto(server[1])
+    ask = "fetch('/xi/ajax/ControllerProxy.getJobApplication.dwr', {method: 'POST'}).then(() => { window.read = (window.read || 0) + 1; });"
+    page.evaluate(f"() => {{ {ask} }}")
+    page.wait_for_timeout(1200)
+    with sf_form._until_read(page):
+        page.evaluate(f"() => {{ {ask} }}")
+    assert page.evaluate("window.read") == 2
+
+
+def test_a_school_s_type_is_not_its_name(monkeypatch):
+    """Colgate-Palmolive has "School Type: University/College" beside "Name of School"."""
+    monkeypatch.setattr(resume, "structured", lambda kind: DATA)
+    row = lambda n, name: [{"label": f"Education {n} — {k}", "kind": "text", "value": v} for k, v in  # noqa: E731
+                           (("Name of School", name), ("School Type", "University/College"), ("Degree", "Master's"))]
+    ctx = SimpleNamespace(row={"resume": "X"})
+    on = lambda *names: SimpleNamespace(fields=[f for i, name in enumerate(names, 1) for f in row(i, name)])  # noqa: E731
+    assert adapters.entry_problems(on("State University", "City College"), ctx) == []
+    assert "没有 City College" in "".join(adapters.entry_problems(on("State University", "Valley College"), ctx))
+    assert "没有 City College（页面上是：State University、空）" in "".join(adapters.entry_problems(on("State University", ""), ctx))
+    assert "多了简历上没有的学校：Valley College" in "".join(adapters.entry_problems(on("State University", "City College", "Valley College"), ctx))
+    bare = on("State University", "City College")
+    bare.fields[1]["value"] = ""
+    assert adapters.entry_problems(bare, ctx) == [], "its type may stay empty"
 
 
 def test_a_date_closed_by_another_answer_is_not_asked(form):
@@ -602,7 +720,11 @@ const drawn = () => { FORM._sections = sessionStorage.file && location.search.in
 const plain = draw; draw = () => { plain(); drawn(); };
 up = () => { document.getElementById('pop').innerHTML = '<div role=dialog><input type=file name=fileData1></div>'; document.querySelector('#pop input').onchange = (e) => {
   sessionStorage.loads = 0; sessionStorage.file = e.target.files[0].name; document.getElementById('pop').innerHTML = ''; file = sessionStorage.file;
-  plain(); FORM._sections = [{id: '900:'}]; }; };
+  const broken = () => { plain(); FORM._sections = [{id: '900:'}]; }, how = new URLSearchParams(location.search).get('after');
+  if (!how) return broken();
+  draw();  // whole and still while the server reads
+  fetch('/xi/ajax/remoting/call/plaincall/rcmHybridJobApplicationControllerProxy.getJobApplication.dwr', {method: 'POST'}).then(() => how === 'half' ? broken() : document.body.insertAdjacentHTML('beforeend',
+    '<div id=ajaxErrorDialog role=dialog style="position:fixed;inset:0;background:#eee">Error occurred. Please refresh the page and try the action again.<button>OK</button></div>')); }; };
 if (sessionStorage.file) { file = sessionStorage.file; rows = {work: [['x', 'y', '', '']], edu: [['STATE UNIVERSITY; CITY COLLEGE']]}; sessionStorage.loads = +sessionStorage.loads + 1; }
 draw();
 </script>"""
@@ -620,6 +742,11 @@ def server(form):
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(body or b"")
+
+        def do_POST(self):
+            time.sleep(2.5 if self.path.endswith("getJobApplication.dwr") else 0)
+            self.send_response(200)
+            self.end_headers()
 
         def log_message(self, *a):
             pass
@@ -641,6 +768,15 @@ def test_a_resume_the_site_cannot_read(form, server):
     assert not any("画到一半" in p for p in a.check(page, forms.snapshot(page, a.root), ctx))
     page.evaluate("FORM._sections = []")
     assert a.check(page, forms.snapshot(page, a.root), ctx) == ["网站的申请表画到一半坏了，现在按 Apply 什么也发不出去"]
+
+
+@pytest.mark.parametrize("after", ["half", "error"])
+def test_a_resume_the_site_takes_its_time_to_fail_on(form, server, after):
+    """L3Harris broke off 8 s after the upload, Daiichi Sankyo and an employer laid "Error occurred" over the form."""
+    page, ctx, a = form
+    page.goto(f"{server[1]}?after={after}")
+    assert a.prepare(page, ctx)
+    assert page.evaluate("[file, sessionStorage.loads, rows.work.length, rows.edu.length]") == ["Resume_Alex.pdf", "1", 2, 2] and not sf_form._broke(page)
 
 
 @pytest.mark.parametrize("has, address, says", [(b"%PDF-1.4 another resume, same name", "", "不是刚传的那份简历"), (b"%PDF-1.4", "?never", "还是坏的")])

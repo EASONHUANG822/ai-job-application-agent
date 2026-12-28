@@ -138,9 +138,19 @@ def _conflicts(a: str, b: str) -> bool:
     return bool(wa & _NEGATION) != bool(wb & _NEGATION)
 
 
+def _close_left_open(page: Page) -> None:
+    """SuccessFactors' lists stay when their box is left, over whatever is below, and take Escape only in that box. One that came
+    late covered the next question or its own box (Fluor), 8 s each time."""
+    if page.evaluate("() => { const box = document.querySelector('.rcmpaginatedselectinput[aria-expanded=\"true\"]');"
+                     " if (!box || box === document.activeElement) return false; box.focus(); return true; }"):
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+
+
 def close_list(page: Page) -> None:
     """Escape, so that no dropdown stays open over the next field. In a closed box of the older react-select it clears the
     choice instead: an employer's University, Degree and Field of Study were empty again after every pick."""
+    _close_left_open(page)
     if page.evaluate("() => { const box = document.activeElement && document.activeElement.closest('.Select');"
                      " return !box || box.classList.contains('is-open'); }"):
         page.keyboard.press("Escape")
@@ -381,7 +391,11 @@ def is_locked(page: Page, f: dict) -> bool:
     """The question is still on the page, but the site has switched it off and left it empty."""
     try:
         loc = page.locator(f'[data-ja-id="{f.get("id")}"]')
-        return bool(f.get("id")) and loc.count() == 1 and loc.is_visible() and loc.is_disabled()
+        if not f.get("id") or loc.count() != 1 or not loc.is_visible():
+            return False
+        # a calendar is no input of its own: SAP's says "disabled" itself, Workday's has three boxes in it
+        return loc.is_disabled() or f.get("kind") == "date_parts" and loc.evaluate("""e => { const own = [...e.querySelectorAll('input')];
+            return e.disabled === true || own.length > 0 && own.every((x) => x.disabled); }""")
     except PlaywrightError:
         return False
 
@@ -408,6 +422,15 @@ def click_option(page: Page, index: int) -> None:
 
 # pre-filled dropdowns whose options are read again: resume parsing / drafts often hold a wrong pick
 _RELOAD = re.compile(r"(?i)\bdegree\b|(visa|immigration) (status|type)")
+
+
+def holds(page: Page, f: dict) -> str:
+    """What stands in a box that can't be read any more: the site may put its own there and shut it, the state of a zip code."""
+    try:
+        return page.locator(f'[data-ja-id="{f.get("id")}"]').first.evaluate(
+            "e => (typeof e.value === 'string' && e.value || [...e.querySelectorAll('input')].map((x) => x.value).join('')).trim()", timeout=2000)
+    except PlaywrightError:
+        return ""
 
 
 def _open_box(loc, timeout: int) -> None:
@@ -894,7 +917,11 @@ def same_school(want: str, options: list[str]) -> str | None:
 def _open_paged(page: Page, loc) -> list[str]:
     """Open the list and wait for the server to fill it. Now and then a click only takes the focus, so look whether it opened and click again."""
     texts: list[str] = []
-    for _ in range(4):
+    for i in range(4):
+        if not i:
+            _close_left_open(page)
+        elif (texts := _settled(page, 300)):
+            break  # it came after all: over its own box, so that a second click is no use
         loc.click(timeout=8000)
         texts = _settled(page, 800)
         if not texts and loc.get_attribute("aria-expanded", timeout=5000) != "false":

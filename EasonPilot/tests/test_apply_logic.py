@@ -2084,6 +2084,18 @@ def test_no_permit_yet_is_no_answer_where_the_students_own_status_stands():
         assert _sensitive_conflict({**f, "options": [yes, "No"]}, "No", prof), yes
 
 
+def test_paycors_names_count_only_inside_an_entry():
+    """Bare, "Qualification Status" may be a certificate's, and "Currently Employed?" ask whether the applicant has a job at all."""
+    from jobagent.apply.resume_fill import resolve
+    data = {"education": [{"school": "Riverton University", "degree": "Master of Science", "level": "master", "field": "Statistics", "start": "2098-08", "end": "2099-12"}],
+            "experience": [{"title": "Data Intern", "company": "Acme", "start": "2021-05", "end": "2021-08"}]}
+    box = lambda label, kind="text", *options: {"id": label, "label": label, "kind": kind, "options": list(options)}  # noqa: E731
+    page = [box("Job Title"), box("Company"), box("Currently Employed?", "radio", "Yes", "No"), box("School"), box("Qualification Type"), box("Qualification Status", "combobox", "Completed", "In Progress")]
+    assert set(resolve(page, data)) == {"Job Title", "Company", "School"}
+    named = [box("Work Experience 1 — Currently Employed?", "radio", "Yes", "No") | {"own_row": True}, box("Education 1 — School Name"), box("Education 1 — Qualification Status", "combobox", "Completed", "In Progress")]
+    assert resolve(named, data) == {"Work Experience 1 — Currently Employed?": "No", "Education 1 — School Name": "Riverton University", "Education 1 — Qualification Status": "In Progress"}
+
+
 def test_the_send_button_on_an_employers_own_greenhouse_page():
     """"Submit your application" wasn't known, and the "Next" of a row of pictures was pressed instead."""
     from types import SimpleNamespace

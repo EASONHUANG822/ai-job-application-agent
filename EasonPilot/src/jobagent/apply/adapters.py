@@ -965,7 +965,8 @@ def resume_targets(ctx) -> dict[str, int]:
 
 
 OTHER_SCHOOL = re.compile(r"(?i)^education (\d+) — if (?:other|not listed)\b.{0,30}\b(?:school|institution|university)\b.{0,20}$")
-EDU_SCHOOL = re.compile(r"(?i)^education (\d+) — (?:school or university|school|university)\b")
+# not its "School Type: University/College", which stood beside "Name of School"
+EDU_SCHOOL = re.compile(r"(?i)^education (\d+) — (?:school or university|school(?! type\b)|university|name of (?:the )?(?:school|university|college|institution))\b")
 
 
 def entry_problems(snap: Snapshot, ctx) -> list[str]:
@@ -991,7 +992,7 @@ def entry_problems(snap: Snapshot, ctx) -> list[str]:
     mine = data.get("education") or []
     for f in snap.fields:
         v = bare(f.get("value")) if isinstance(f.get("value"), str) else ""
-        if v and mine and re.match(r"(?i)^education \d+ — (school or university|school|university)( name)?\W*(\(.*)?$", f.get("label") or "") and not is_unlisted_school(v) \
+        if v and mine and re.match(r"(?i)^education \d+ — ((school or university|school|university)( name)?|name of (the )?(school|university|college|institution))\W*(\(.*)?$", f.get("label") or "") and not is_unlisted_school(v) \
                 and not any(best_option(bare(e.get("school", "")), [v], fuzzy=False) or same_school(e.get("school", ""), [v])
                             or unlisted_option({"school_country": home_country(e)}, [v]) for e in mine):
             problems.append(f"教育经历里多了简历上没有的学校：{v}")
@@ -1010,7 +1011,7 @@ def entry_problems(snap: Snapshot, ctx) -> list[str]:
                                        for v in on_page["work"] if v):
             problems.append(f"工作经历里没有 {job}（页面上是：{'、'.join(v or '空' for v in on_page['work'])}）")
     key = re.compile(r"(?i)^(work experience \d+|education \d+) — (job title|title|company|company name|from|"
-                     r"start date year|school or university|school|degree(?! (received|conferred|awarded|date)\b))\b")  # L3Harris: the day it was conferred
+                     r"start date year|school or university|school(?! type\b)|name of (the )?(school|university|college|institution)|degree(?! (received|conferred|awarded|date)\b))\b")  # L3Harris: the day it was conferred
     empty = [f["label"] for f in snap.fields if key.match(f.get("label") or "") and not f.get("value")
              and not ((m := EDU_SCHOOL.match(f["label"])) and not f.get("required") and written.get(m[1]))]
     if empty:

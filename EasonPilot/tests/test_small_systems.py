@@ -28,6 +28,7 @@ def page():
 def at(page, adapter, url, body):
     """The page after the adapter has put its names on it."""
     page.goto(url)
+    body = "".join(x + (f"gnewton_section_{i}" if i < body.count("NTH") else "") for i, x in enumerate(body.split("NTH")))
     page.set_content(body)
     adapter.tidy(page)
     return forms.snapshot(page, adapter.root)
@@ -77,6 +78,152 @@ def test_paycor_questions_and_pay(page):
     page.locator("#y-q1").click()
     assert not forms.is_empty(named(forms.snapshot(page, p.root), "18 or older"))
     assert not named(at(page, p, url, PAYCOR.format(sent="a1b2")), "Apply with a Resume")["required"]  # it is up already
+
+
+def _cell(label, box="text", required=False, options=()):
+    """One question of a Paycor form: its words in a <div>, in a label that belongs to no box."""
+    need = ' required="required" class="gnewtonRequired"' if required else ""
+    inner = {"select": f"<select{need}><option></option>{''.join(f'<option>{o}</option>' for o in options)}</select>",
+             "checkbox": f'<div><input type="checkbox" name="NTH" value="{options and options[0]}">{options and options[0]}</div>'}.get(box, f'<input type="{box}" title="{label}"{need}>')
+    return f'<div><div class="gnewtonQuestionLabelClass">{"<span>* </span>" if required else ""}<label>{label}</label></div><div class="gnewtonQuestionInputClass"><input type="hidden" value="{label}">{inner}</div></div>'
+
+
+def _section(title, *parts):
+    head = f'<dt class="gnewtonSectionTitleClass">{title}</dt>' if title else ""
+    return f"<dl>{head}<dd>{''.join(p if p.startswith('<div') else f'<div><input type=hidden id=s_question_10_desclaimerText><p><b>{p}</b></p></div>' for p in parts)}</dd></dl>"
+
+
+STATUS = ["Completed / Graduated", "Incomplete / Qualification Not Earned", "Incomplete / Still Attending"]
+KIND = ["Bachelor of Arts", "Bachelor of Engineering", "High School Diploma / GED", "Master of Business Administration", "Master of Science"]
+_SCHOOL = [_cell("School Name"), _cell("City"), _cell("Qualification Type", "select", options=KIND), _cell("Qualification Status", "select", options=STATUS)]
+_JOB = [_cell("Job Title"), _cell("Employer Name"), _cell("City"), _cell("Currently Employed?", "checkbox", options=["This is my current employer"]), _cell("Start Date", "date"), _cell("Supervisor")]
+_PERSON = [_cell("First Name"), _cell("Last Name"), _cell("Email", "email"), _cell("Phone", "tel"), _cell("Years Known")]
+LONG = '<div class="gnewtonSubmitResume"><form id="gnewtonForm">' + "".join([
+    _section("Personal Information", _cell("First Name", required=True), _cell("Email", "email", required=True)),
+    _section("Contact Information", _cell("City", required=True), _cell("Mobile Phone", "tel", required=True)),
+    _section("Education/Training", "High School or last grade completed", *_SCHOOL), _section("", "College or Technical School", *_SCHOOL),
+    _section("", "Other Schooling or Training", *_SCHOOL),
+    _section("Military Experience", _cell("Start Date", "date"), _cell("Rank/Type of Service")),
+    _section("Employment History", "List positions starting with most recent. Current or Most Recent Employer", *_JOB), _section("", "2nd Previous Employer", *_JOB),
+    _section("Work-Related References", "Please list three professional references. Do not include relatives. 1st Reference", *_PERSON), _section("", "2nd Reference", *_PERSON),
+    _section("Applicant's Statement", _cell("Signature", required=True)),
+    '<a id="saveBtn">Submit</a></form></div>'])
+PAYCOR_URL = "https://recruitingbypaycor.com/career/SubmitResume.action?clientId=1&id=2"
+SAM = {"education": [{"school": "Riverton University", "degree": "Master of Science", "level": "master", "field": "Statistics", "location": "Riverton, MO", "start": "2098-08", "end": "2099-12"},
+                     {"school": "Lakeside College", "degree": "Bachelor of Engineering", "level": "bachelor", "field": "Software Engineering", "location": "Lakeside, IL", "start": "2016-09", "end": "2020-06"}],
+       "experience": [{"title": "Data Intern", "company": "Acme", "location": "Riverton, MO", "start": "2021-05", "end": "2021-08"},
+                      {"title": "Lab Assistant", "company": "Globex", "location": "Lakeside, IL", "start": "2019-05", "end": "2019-08"}]}
+
+
+def test_paycor_long_form_says_whose_box_it_is(page):
+    """"School Name" three times, "First Name" three times more. The applicant stood there as all three of
+    his references, and his university as his high school."""
+    from jobagent.apply import resume_fill
+    from jobagent.apply.answers import of_a_reference
+    snap = at(page, Paycor(), PAYCOR_URL, LONG)
+    names = {f["id"]: f["label"] for f in snap.fields}
+    assert [n for n in names.values() if n.endswith("School Name")] == ["High School — School Name", "Education 1 — School Name", "Education 2 — School Name"]
+    assert [n for n in names.values() if n.endswith("Start Date")] == ["Military Service — Start Date", "Work Experience 1 — Start Date", "Work Experience 2 — Start Date"]
+    assert [n for n in names.values() if n.endswith("City")] == ["City", "High School — City", "Education 1 — City", "Education 2 — City", "Work Experience 1 — City", "Work Experience 2 — City"]
+    assert named(snap, "Signature")["label"] == "Signature" and named(snap, "Signature")["required"]
+    people = of_a_reference(snap.fields)
+    assert [n for i, n in names.items() if i in people] == [f"Reference {k} — {x}" for k in (1, 2) for x in ("First Name", "Last Name", "Email", "Phone", "Years Known")]
+    assert [names[i] for i in names if i not in people and names[i].endswith(("First Name", "Email"))] == ["First Name", "Email"], "his own are still his"
+
+    said = {names[i]: v for i, v in resume_fill.resolve([f for f in snap.fields if f["id"] not in people], SAM, snap.fields).items()}
+    assert not [n for n in said if n.startswith(("High School", "Military", "Reference"))]
+    assert (said["Education 1 — School Name"], said["Education 1 — Qualification Type"], said["Education 1 — Qualification Status"]) == ("Riverton University", "Master of Science", STATUS[2])
+    assert (said["Education 2 — School Name"], said["Education 2 — Qualification Type"], said["Education 2 — Qualification Status"]) == ("Lakeside College", "Bachelor of Engineering", STATUS[0])
+    assert (said["Work Experience 1 — Employer Name"], said["Work Experience 2 — Job Title"], said["Work Experience 2 — City"]) == ("Acme", "Lab Assistant", "Lakeside")
+    assert said["Work Experience 1 — Currently Employed? — This is my current employer"] is False
+
+
+def test_paycor_entries_without_a_line_between_them(page):
+    """HC Forklift: "Employment History" with the same boxes twice in a row, then "Education History" with other questions after it."""
+    snap = at(page, Paycor(), PAYCOR_URL, '<div class="gnewtonSubmitResume"><form id="gnewtonForm">' + _section("Employment History", *_JOB, *_JOB) +
+              _section("Education History", *_SCHOOL, _cell("Location preferred"), _cell("Will you relocate?")) + _section("U.S. Equal Employment Opportunity", _cell("City")) + "</form></div>")
+    labels = [f["label"] for f in snap.fields]
+    assert labels[0] == "Work Experience 1 — Job Title" and labels[6] == "Work Experience 2 — Job Title" and labels[11] == "Work Experience 2 — Supervisor"
+    assert labels[12] == "Education 1 — School Name" and labels[-2:] == ["Will you relocate?", "City"]
+
+
+def test_paycor_stops_where_references_are_required(page):
+    ctx = SimpleNamespace(profile={"name": "Sam Rivers"}, row={"company": "Acme"})
+    must = _section("Professional Reference #1", _cell("First Name", required=True), _cell("Phone", "tel", required=True), _cell("Employer Name"))
+    at(page, Paycor(), PAYCOR_URL, LONG)
+    assert not Paycor().prepare(page, ctx)  # there they may stay empty, and the page was named before
+    page.set_content(LONG.replace("NTH", "c").replace('<a id="saveBtn">', must + '<a id="saveBtn">'))
+    with pytest.raises(Blocked, match="推荐人.*手动投"):
+        Paycor().prepare(page, ctx)
+
+
+def _paycor(*sections):
+    return '<div class="gnewtonSubmitResume"><form id="gnewtonForm">' + "".join(sections) + '<a id="saveBtn">Submit</a></form></div>'
+
+
+@pytest.mark.parametrize("title", ["References", "Professional Referees"])
+def test_paycor_boxes_of_a_reference_by_any_name(page, title):
+    """Each employer words its own. "Name:" and "Phone #" weren't taken for somebody else's and got the applicant's."""
+    from jobagent.apply.answers import of_a_reference
+    boxes = ["Name:", "Contact Name", "Phone #", "Cell Phone #:", "Name and Phone Number", "Company/Organization", "Relationship", "How long have you known this person?"]
+    snap = at(page, Paycor(), PAYCOR_URL, _paycor(_section("Personal Information", _cell("First Name", required=True), _cell("Email", "email", required=True)),
+                                                  _section(title, *map(_cell, boxes), _cell("May we contact your current employer?"))))
+    people = of_a_reference(snap.fields)
+    assert [f["label"] for f in snap.fields if f["id"] not in people] == ["First Name", "Email", "May we contact your current employer?"]
+
+
+@pytest.mark.parametrize("line", [
+    "Acme is an equal opportunity employer.", "Federal law requires all employers to verify the identity of all persons hired.",
+    "Your reference number will be sent to the address below.", "I authorize Acme to contact my former employers, schools and references."])
+def test_paycor_a_sentence_is_no_heading(page, line):
+    """The applicant's own city became the first job's, and the name under a declaration a reference's: "这家必须填推荐人"."""
+    body = _paycor(_section("Current Address", line, _cell("Address"), _cell("City", required=True), _cell("State"), _cell("Full Name", required=True), _cell("Signature", required=True)))
+    assert [f["label"] for f in at(page, Paycor(), PAYCOR_URL, body).fields] == ["Address", "City", "State", "Full Name", "Signature"]
+    assert not Paycor().prepare(page, SimpleNamespace(profile={}, row={"company": "Acme"}))
+
+
+def test_paycor_a_way_to_hear_about_the_job_is_no_reference(page):
+    pick = '<div><div class="gnewtonQuestionLabelClass"><label>How did you hear about us?</label></div><div class="gnewtonQuestionInputClass">' + "".join(
+        f'<div><input type="radio" name="how" required value="{x}">{x}</div>' for x in ("Website", "Reference from a current employee")) + "</div></div>"
+    at(page, Paycor(), PAYCOR_URL, _paycor(_section("General Information", pick)))
+    assert not Paycor().prepare(page, SimpleNamespace(profile={}, row={"company": "Acme"}))
+
+
+def test_paycor_schools_by_level_and_two_ticks_in_one(page):
+    """"College" above "Graduate School": the newest school, the resume's first, went under "College" and the bachelor's under the other."""
+    from jobagent.apply import resume_fill
+    school = [_cell("School Name"), _cell("Graduated?", "checkbox", options=["Yes"]), _cell("Currently Attending?", "checkbox", options=["Yes"])]
+    snap = at(page, Paycor(), PAYCOR_URL, _paycor(_section("Education", "High School", *school, "College or University", *school, "Graduate or Professional School", *school, "Business or Trade School", *school)))
+    assert [f["label"] for f in snap.fields] == [f"{k} — {x}" for k in ("High School", "College", "Graduate School", "Other School") for x in ("School Name", "Graduated? — Yes", "Currently Attending? — Yes")]
+    assert resume_fill.resolve(snap.fields, SAM, snap.fields) == {}
+
+
+def test_paycor_says_what_is_agreed_to(page):
+    """"I have read and agree to this statement" came without the statement, and the LLM would not tick it."""
+    from jobagent.apply import answers
+    fair = "I certify that all the statements in this application are true and that any falsification shall be sufficient cause for refusal to hire. This application will be active for a period of ninety days."
+    hard = fair + " Any dispute between me and the Company shall be submitted to binding arbitration."
+    agree = '<div><div class="gnewtonQuestionLabelClass"><label>Acceptance</label></div><div class="gnewtonQuestionInputClass"><div><input type="checkbox" name="NTH" required>I have read and agree to this statement</div></div></div>'
+    privacy = "By checking this box, you acknowledge and consent to terms of the privacy policy, which says how your data will be collected, how it will be used and disclosed, how long it is kept and which rights you have."
+
+    def boxes(statement):
+        snap = at(page, Paycor(), PAYCOR_URL, '<div class="gnewtonSubmitResume"><form id="gnewtonForm">' + _section("Applicant's Statement", statement, agree, _cell("Signature", required=True)) +
+                  _section("Comments", _cell("Comments")) + f'<dl><dt class="gnewtonSectionTitleClass">Privacy Policy Acknowledgement</dt><dd><div class="gnewtonFieldClass">{privacy}</div>{agree}</dd></dl></form></div>')
+        return snap.fields
+    tick, sign, comments, own = boxes(fair)
+    assert tick["terms"] == tick["note"] == sign["note"] == fair and own["terms"] == privacy and not comments.get("note")
+    assert not answers.binding_part(tick)
+    tick, sign, *_ = boxes(hard)
+    assert "arbitration" in answers.binding_part(tick) and answers.binds(tick, True, "Acme") and answers.binds(sign, "Sam Rivers", "Acme")
+    assert not boxes("Please read this carefully.")[1].get("note"), "a short line is no statement"
+
+
+def test_paycor_does_not_fill_the_form_from_the_resume(page):
+    """Its own reading put the university in as the high school and ticked a past internship as the current job."""
+    at(page, Paycor(), PAYCOR_URL, LONG + "<script>var gnns = {upload_helpers: {done: 'ok', success: function (r, again) { window.got = [r, again, this.done]; }}};</script>")
+    Paycor().tidy(page)
+    page.evaluate("gnns.upload_helpers.success({tempFileName: 't1', fields: [{id: 'email', value: 'sam@example.com'}, {id: 'q_20', value: 'Riverton University'}], checkedFields: [{id: 'q_70', value: 'yes'}]}, true)")
+    assert page.evaluate("got") == [{"tempFileName": "t1", "fields": [{"id": "email", "value": "sam@example.com"}], "checkedFields": []}, True, "ok"]
 
 
 def test_paycor_addresses():

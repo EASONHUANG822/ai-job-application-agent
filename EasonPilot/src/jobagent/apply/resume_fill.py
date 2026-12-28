@@ -26,7 +26,7 @@ _WORK = {
     "city": re.compile(r"^city$|^locality$"),
     "country": re.compile(r"^country$"),
     "division": re.compile(r"^(division|department|dept)( (or )?(division|department|dept))?$"),
-    "current": re.compile(r"^i currently work here$|^current(ly)? (employer|job|position)$"),
+    "current": re.compile(r"^i currently work here$|^current(ly)? (employer|job|position)$|^currently employed( this is my current employer)?$"),
     "description": re.compile(r"^(role )?description$|^(job )?(responsibilities|duties)$|^summary$"),
     "start": re.compile(r"^(from|start date|start)$"),
     "end": re.compile(r"^(to|end date|end)( actual or expected)?$"),
@@ -36,13 +36,14 @@ _PLACE = re.compile(r"^(city|locality|country|state|province|state (or )?provinc
 _HOME = re.compile(r"\b(street|zip|postal)\b|(?<!email )\baddress\b|\bphone\b|\bmobile\b")
 _DATE_PART = re.compile(r"^(start|end) date (month|year)$")
 _EDU = {
-    "school": re.compile(r"^(school|university|school or university|institution|college)( name)?( if you select .*)?$"),  # An employer adds what to do for a GED
-    "degree": re.compile(r"^degree( type| level| earned| obtained)?$"),
+    "school": re.compile(r"^(school|university|school or university|institution|college)( name)?( if you select .*)?$|"  # An employer adds what to do for a GED
+                         r"^name of (the )?(school|university|college|institution)$"),  # Colgate-Palmolive
+    "degree": re.compile(r"^degree( type| level| earned| obtained)?$|^qualification type$"),
     "minor": re.compile(r"^(minor|second major( minor)?)$"),
     "state": re.compile(r"^(school )?state( (or )?province)?$"),
-    "graduated": re.compile(r"^(did you graduate|graduated|completed|result)$"),  # "Result: In Progress" (SuccessFactors)
+    "graduated": re.compile(r"^(did you graduate|graduated|completed|result|qualification status)$"),  # "Result: In Progress" (SuccessFactors)
     "unfinished": re.compile(r"^not completed$|^(still|currently) (enrolled|attending|in school)$"),
-    "field": re.compile(r"^(field of study|major|discipline|area of study|program)$"),
+    "field": re.compile(r"^(field of study|major( area of study)?|discipline|area of study|program)$"),
     "gpa": re.compile(r"^(overall result( gpa)?|gpa|g p a|cumulative gpa|grade point average)$"),
     "start": re.compile(r"^(from|start date|start|start year)$"),
     "end": re.compile(r"^(to|end date|end|end year|graduation date)( actual or expected)?$"),
@@ -51,6 +52,8 @@ _EDU = {
     "end_month": re.compile(r"^end date month$"),
     "end_year": re.compile(r"^end date year$"),
 }
+# Paycor's; bare on another site's page they may be about a certificate, or ask whether the applicant has a job at all
+_IN_AN_ENTRY = re.compile(r"^(qualification (type|status)|currently employed\b.*)$")
 _COMPLETED = re.compile(r"\b(highest|last) .*\bcompleted$")
 _CERTIFICATE = re.compile(r"^(certificat\w+|licen[cs]es?)( (or )?(certificat\w+|licen[cs]es?))?( name)?$")
 _SKILLS = re.compile(r"skill")
@@ -253,6 +256,8 @@ def resolve(fields: list[dict], data: dict, page: list[dict] | None = None) -> d
                 if (v := _work_value(f, base, {**job, "title": position.get(idx + 1) or job.get("title")})) is not None:
                     out[f["id"]] = v
                 continue
+        if section is None and _IN_AN_ENTRY.match(base):
+            continue
         if section != "edu" and (_WORK["company"].match(base) or _WORK["title"].match(base)):
             at = ("work", idx)
         elif section != "work" and _EDU["school"].match(base):
@@ -398,7 +403,7 @@ def _edu_value(f: dict, base: str, school: dict):
             return None
         done = end < (date.today().year, date.today().month)
         yes = done if _EDU["graduated"].match(base) else not done
-        named = [] if _EDU["unfinished"].match(base) else ["Graduated", "Completed"] if done else ["In Progress", "Currently Attending"]
+        named = [] if _EDU["unfinished"].match(base) else ["Graduated", "Completed", "Completed / Graduated"] if done else ["In Progress", "Currently Attending", "Incomplete / Still Attending"]
         return yes if f["kind"] == "checkbox_single" else _choice(f, ["Yes" if yes else "No", *named])
     if _EDU["gpa"].match(base):
         if (mark := re.sub(r"\s*/.*$", "", school.get("gpa") or "")):  # "3.70/4.00" → "3.70"

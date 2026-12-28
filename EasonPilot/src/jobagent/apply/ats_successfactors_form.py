@@ -9,6 +9,7 @@ The button at the end is called "Apply", as on the posting; it sends the applica
 """
 from __future__ import annotations
 
+import contextlib
 import html
 import logging
 import re
@@ -90,6 +91,40 @@ def _dead(page: Page) -> bool:
         return bool((page.evaluate(_PROGRAM_JS) or {}).get("dead"))
     except PlaywrightError:
         return False
+
+
+def _broke(page: Page) -> bool:
+    """The site failed to read the resume: the form broke off halfway, or its "Error occurred ... refresh the page and try the action
+    again" lies over everything."""
+    try:
+        return _dead(page) or page.locator("#ajaxErrorDialog:visible").count() > 0
+    except PlaywrightError:
+        return False
+
+
+_READING = re.compile(r"/upload\?|ControllerProxy\.getJobApplication\.dwr")
+
+
+@contextlib.contextmanager
+def _until_read(page: Page):
+    """Goes on once the site has read the resume that is put in here: with the file in, it asks its server for the form anew. That took
+    8 s at L3Harris, Daiichi Sankyo and an employer; the form looked whole and still until then and broke right after."""
+    asked = set()  # not counted: one that was sent before and comes back now would stand for the one that matters
+    back = lambda r: asked.discard(r)  # noqa: E731, PLW0108 - Playwright takes no built-in for a handler
+    hear = {"request": lambda r: asked.add(r) if _READING.search(r.url) else None, "requestfinished": back, "requestfailed": back}
+    for event, note in hear.items():
+        page.on(event, note)
+    try:
+        yield
+        quiet = 0
+        for _ in range(150):  # 45 s
+            quiet = 0 if asked else quiet + 1
+            if quiet > 3:
+                break
+            page.wait_for_timeout(300)
+    finally:
+        for event, note in hear.items():
+            page.remove_listener(event, note)
 
 
 def _still(page: Page) -> None:
@@ -198,11 +233,12 @@ class SuccessFactorsForm(Adapter):
                 raise Failed(f"上次留在 {ctx.row['company']} 档案里的简历删不掉，没有接着填")
             _still(page)
             box = tile() or box
-        if err := forms.fill_field(page, box, "resume", lambda v: ctx.resume_pdf):
-            raise Failed(f"简历没传上去：{err}")
+        with _until_read(page):
+            if err := forms.fill_field(page, box, "resume", lambda v: ctx.resume_pdf):
+                raise Failed(f"简历没传上去：{err}")
         _still(page)
         settle(page, 500)
-        if _dead(page):
+        if _broke(page):
             self._open_again(page, ctx)
         self._own_rows(page, ctx)
         self._blank_rows(page, ctx)
@@ -234,11 +270,11 @@ class SuccessFactorsForm(Adapter):
         return [name for name in page.evaluate(_SKILLS_JS) if name in wrong]
 
     def _open_again(self, page: Page, ctx) -> None:
-        """The site couldn't read the resume and stopped halfway through drawing the form (_PROGRAM_JS). The file is in the
+        """The site couldn't read the resume and stopped halfway through drawing the form (_PROGRAM_JS), or says so (_broke). The file is in the
         applicant's profile by then: loaded once more, the form is whole and has it. All five resumes go by the same name, so
         what the site has is compared with ours."""
         from .ats_successfactors import wait_for_form  # it builds on this module
-        log.info("   网站自己读简历出错，表格画到一半；重新打开这一页接着填")
+        log.info("   网站自己读简历出错；重新打开这一页接着填")
         page.reload(wait_until="domcontentloaded", timeout=45000)
         settle(page)
         wait_for_form(page)

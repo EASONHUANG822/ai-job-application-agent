@@ -527,6 +527,7 @@
       f.label = SF_NAMES[(f.label || '').toLowerCase()] || f.label;
       f.own_row = true;  // the n-th row is the resume's n-th entry: ats_successfactors_form.py made it so
     }
+    if (el && el.dataset.jaOwnRow) f.own_row = true;  // an empty form asks for them in the resume's order (ats_paycor.py)
     if (el && el.matches('.rcmpaginatedselectinput')) f.paged = true;
     if (entry && !f.label.startsWith(entry)) f.label = `${entry} — ${f.label}`;
   }
@@ -600,10 +601,17 @@
     return all.length > 700 ? `${all.slice(0, 450)} … ${all.slice(-230)}` : all;
   };
   for (const f of fields) f.note = noteOf(f);
+  // a statement that stands apart from the box that accepts it and from the signature under it (ats_paycor.py says which)
+  for (const f of fields) {
+    const box = at(f), told = box && box.dataset.jaTerms ? text(byId(box.dataset.jaTerms)) : '';
+    if (!told) continue;
+    f.note = told.slice(0, 3000);
+    if (f.kind === 'checkbox_single') f.terms = told.slice(0, 12000);
+  }
   // what a consent box says yes to: the text it stands under, when that is a block of its own with no other question in it
   // (Dayforce's last page: "I agree to the Candidate Acknowledgement", worded by each employer)
   for (const f of fields) {
-    if (f.kind !== 'checkbox_single' || !/agree|accept|acknowledg|consent|certif/i.test(f.label || '')) continue;
+    if (f.kind !== 'checkbox_single' || f.terms || !/agree|accept|acknowledg|consent|certif/i.test(f.label || '')) continue;
     const box = at(f);
     for (let a = box && box.parentElement; a && a !== document.body; a = a.parentElement) {
       if (Array.from(a.querySelectorAll('input:not([type=hidden]), select, textarea, [role=combobox]')).some((x) => x !== box && visible(x))) break;

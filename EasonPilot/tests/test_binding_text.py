@@ -40,3 +40,27 @@ def test_a_yes_counts_for_the_employer_it_was_given_to(monkeypatch, tmp_path):
         '- {match: "recorded", company: Globex, answer: "Yes"}\n', encoding="utf-8")
     monkeypatch.setattr(answers.config, "CONFIG_DIR", tmp_path)
     assert [answers.agreed_with(c) for c in ("Acme, Inc.", "WEG", "Globex", "Initech Industrial", "")] == [True, True, False, False, False]
+
+
+NOTIFY = "Please understand it is your responsibility to notify Acme’s hiring authority of any non-competition, non-solicitation or other post-employment restrictive covenants that may apply to you."
+OFTEN = "These restrictions (for example, non-competition or non-solicitation clauses) are often found in offer letters, employment agreements, employee handbooks, policies or other documents you may have signed or acknowledged."
+
+
+def test_a_line_about_ties_to_a_former_employer_promises_nothing():
+    """ICF and NCR Atleos say what a non-compete is, then ask whether there is one."""
+    assert answers.binding_sentences(f"{NOTIFY} {OFTEN}\nAre you subject to any such restrictions?") == []
+
+
+@pytest.mark.parametrize("text", [
+    NOTIFY[:-1] + ", and you agree to hold Acme harmless.", NOTIFY[:-1] + "; you accept Acme's own non-competition agreement.",
+    "These restrictions are often found in the non-competition agreement you accept by applying, by which you waive any claim.",
+    "You agree to these restrictions (for example, non-competition or non-solicitation clauses).",
+    "It is your responsibility to notify Acme of any non-competition agreement, and to sign the Company's.",
+    "It is your responsibility to notify Acme of your acceptance of, and you hereby agree to be bound by, the non-competition covenants that may apply to you.",
+    "It is your responsibility to inform Acme that you will comply with any non-competition covenants of the Company that may apply to you.",
+    "It is your responsibility to advise us of, and to honor after you leave Acme, the non-solicitation covenants that may apply to you.",
+    "These restrictions (non-solicitation of Acme customers for one year) are commonly contained in our employment agreement, which you accept by signing below.",
+    "Such restrictions are usually found in the non-competition agreement, and by applying you consent to them.",
+    "Please understand that these restrictions (non-competition, non-solicitation) are commonly included in our handbook, and you must sign it on your first day."])
+def test_one_that_also_promises_something_still_stops(text):
+    assert answers.binding_sentences(text)
