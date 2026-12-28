@@ -1,10 +1,26 @@
-# Companies have AI. Job seekers should too.
+<a name="flight-motion"></a>
 
-**EasonPilot is an AI job application assistant that runs on your own computer.** It reads postings, rules out the ones that don't fit, picks a résumé, fills in the form and checks it again before anything is submitted.
+<h1 align="center">
+  <img src="docs/images/flight-en.svg" width="100%" alt="EasonPilot · Give job seekers their time back.">
+</h1>
 
-[简体中文](README.md) · [Get started](#get-started) · [What it won't do](#what-it-wont-do) · [Why I built it](#why-i-built-it) · [Watch it work](#watch-it-work) · [How it works](#how-it-works)
+<h2 align="center">Companies have AI. Job seekers should too.</h2>
 
-In six days of my own search it read **5,084** postings and ruled out **2,053** that had a requirement I didn't meet, quoting the posting each time. It also stopped **166** applications at the final check because something looked wrong. [Where these numbers come from](#results)
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong> · <a href="#team-motion">Meet the team ↓</a></p>
+
+<p align="center">
+  <strong>EasonPilot is an AI job application assistant that runs on your own computer.</strong><br>
+  It reads postings, rules out the ones that don't fit, picks a résumé, fills in the form and checks it again before anything is submitted.
+</p>
+
+<p align="center">
+  <a href="#get-started">Get started</a> · <a href="#what-it-wont-do">What it won't do</a> · <a href="#why-i-built-it">Why I built it</a> · <a href="#watch-it-work">Watch it work</a> · <a href="#how-it-works">How it works</a>
+</p>
+
+<p align="center">
+  In six days of my own search it scanned about <strong>2.69 million</strong> public listings, checked about <strong>5,500</strong> postings against my requirements and ruled out <strong>2,397</strong>. It submitted <strong>990</strong> applications and stopped <strong>174</strong> at the final check because something looked wrong.<br>
+  <a href="#results">Where these numbers come from</a>
+</p>
 
 ## Get started
 
@@ -36,13 +52,42 @@ Trial runs only. Don't submit any application without my OK.
 - **AI agent:** One that can run commands on your computer, like Claude Code or Codex. A chat website can't
 - **Language:** The program's reports are in Chinese. Your agent can explain them in yours
 
+<a name="costs"></a>
+
 **What it costs**
 
 - **EasonPilot:** Free and open source
 - **With Claude Code:** The account you're signed in with is enough, with no separate API key. It counts toward your Claude usage
 - **With Codex or another agent:** Your agent costs what it always does. The program also needs an API key to read postings and answer questions, billed by use
 
-I haven't measured the average cost of one application, so start with a few.
+I use Opus 5.6 to fill out forms and Fable 5.2 for the final check. This uses my Claude Code subscription allowance, so I don’t pay a separate API fee for each application.
+
+If I switched to API billing, at one quarter of my original estimate I’d budget **$0.1025 per submitted application** or **$10.25 per 100**.
+
+<details>
+<summary>How much would other models cost per submission?</summary>
+
+Each figure is one quarter of the original API cost estimate and excludes subscription fees. For my setup, dividing 0.41 USD by four gives 0.1025 USD per submission.
+
+- **Claude Opus 5.6**　0.08 USD each, 8 USD per 100
+- **Claude Sonnet 5.6**　0.04 USD each, 4 USD per 100
+- **Claude Haiku 5.5**　0.0025 USD each, 0.25 USD per 100
+- **GPT-6.3 Astra**　0.1625 USD each, 16.25 USD per 100
+- **GPT-6.2 Sol**　0.04 USD each, 4 USD per 100
+- **GPT-5.3 Codex**　0.04 USD each, 4 USD per 100
+- **GPT-6 Luna**　0.0025 USD each, 0.25 USD per 100
+- **Gemini Carbon**　0.07 USD each, 7 USD per 100
+- **Gemini 3.8 Flash**　0.015 USD each, 1.5 USD per 100
+- **DeepSeek V4 Pro**　0.01–0.02 USD each, 1–2 USD per 100
+- **DeepSeek Flash**　0.0025–0.005 USD each, 0.25–0.5 USD per 100
+- **MiniMax M4**　0.015 USD each, 1.5 USD per 100
+- **MiniMax M3.1 Flash**　0.0025 USD each, 0.25 USD per 100
+
+The DeepSeek ranges assume peak rates twice the off-peak rates. If Gemini 3.8 Flash rates double on January 1, the estimate rises to 0.03 USD per submission or 3 USD per 100.
+
+Form length, retries and actual rates affect the bill. Start with a few applications and check your usage.
+
+</details>
 
 ## What it won't do
 
@@ -183,7 +228,41 @@ Python and Playwright handle the browser. The job board and the form engine each
 
 ### The team
 
+**I only talk to the CEO.** I set the goals and the rules. The CEO assigns the work, collects the results and brings decisions back to me.
+
+<a name="team-motion"></a>
+
+<p align="center">
+  <img src="docs/images/team-tree-en.svg" width="100%" alt="I talk to the CEO, who coordinates seven teams. QA spots the wrong résumé. The CEO asks Forms for a fix and waits for my approval before submitting.">
+</p>
+
+<p align="right"><a href="#flight-motion">Back to top ↑</a></p>
+
+<details>
+<summary>Read the dialogue</summary>
+
+**Me → CEO** “Find internships. Don’t apply yet.”
+
+**CEO** “I’ll get the teams working in parallel.”
+
+**QA → CEO** “Wrong résumé. I’ve blocked it.”
+
+**CEO → Forms** “Switch résumés. Send it back to QA.”
+
+**CEO → Me** “QA cleared it. Ready to submit?”
+
+**Me → CEO** “Yes, go ahead.”
+
+**CEO → Submit** “Approved. Send it now.”
+
+</details>
+
+<details>
+<summary>Show the original team diagram</summary>
+
 ![The applicant has the final say. A CEO assigns work to sourcing, accounts, forms, speed, QA, submission and inbox. A monitor and timekeeper track delays. A mentor and researcher review problems.](docs/images/team-en.png)
+
+</details>
 
 The diagram maps responsibilities. Some roles are AI agents, others are programs, and I make the final decisions.
 
@@ -196,20 +275,45 @@ The diagram maps responsibilities. Some roles are AI agents, others are programs
 
 ## Results
 
-**166 applications stopped at final review.** By the end of the reporting window, 56 had been submitted after a fix and 110 remained unsubmitted.
+<a name="six-days"></a>
 
-| Recorded by the workflow | December 22–27, 2026 · One applicant on one Mac |
+### Six days, about 2.69 million public listings scanned, 6,151 added to my job board and 990 applications submitted
+
+I ran EasonPilot on one Mac from December 22 through 27, 2026. The December 27 scan included **about 28,000 U.S. internships**. Over the six days, the AI checked the hard requirements of **about 5,500 postings** individually and paused **174 applications** before submission.
+
+The [dashboard screenshot](docs/images/applications-zh.png) shows **1,148** automated submissions in total, including those from the morning of December 28.
+
+| Recorded by the workflow | Result |
 | --- | ---: |
-| Postings screened for hard requirements | 5,084 |
-| Exclusions with a quote located in the posting | 2,053 of 2,053 |
-| Uncertain cases set aside for my review | 351 |
+| Public listings scanned | about 2.69 million |
+| U.S. internships among them | about 28,000 |
+| Postings added to my job board | 6,151 |
+| Postings screened for hard requirements | about 5,500 |
+| Postings ruled out | 2,397 |
+| Hard-requirement exclusions with a quote located in the posting | 2,214 of 2,214 |
+| Uncertain cases set aside for my review | about 370 |
+| Applications submitted | 990 |
+| Applications paused at final review | 174 |
+| Of those, submitted after a fix | 58 |
+| Of those, still unsubmitted at the end of December 27 | 116 |
 
-**How to read these numbers.** The figures come from local records. Quote coverage measures whether the cited words appear in the posting. Screening accuracy, résumé selection accuracy, false alarms and interview outcomes still need separate evaluation.
+**What did the scan cover?** On December 27, the program made one pass over a public dataset covering ten hiring systems worldwide. It filtered listings by title, location and field. AI did not read all 2.69 million listings individually.
+
+**Which counts are estimates?** I had no complete snapshot at the end of December 27. I estimated the 5,500 individual checks and 370 uncertain cases from records taken on the afternoon of December 27 and the morning of December 28.
+
+<details>
+<summary>Which exclusions required a quote from the posting?</summary>
+
+Of the 2,397 exclusions, 2,214 were based on hard requirements. Every supporting quote appeared in the posting, though the model could still have misinterpreted it. My preferences also ruled out some jobs, including 161 out-of-town internships during the academic term.
+
+Screening accuracy, résumé selection accuracy, false alarms and interview outcomes still need separate evaluation.
+
+</details>
 
 <details>
 <summary>Preliminary timing and confirmation figures</summary>
 
-Local records showed a confirmation page after 96% of submissions and a median of 93 seconds per application. The exact submission count, retry policy for these metrics and timing boundaries are undocumented. A confirmation page describes the browser outcome only.
+Local records showed a confirmation page after 97% of submissions and a median of 94 seconds per application. The denominator for the confirmation rate, the handling of retries and the timing boundaries are not fully documented. Browser confirmations and confirmation emails are counted separately.
 
 </details>
 
@@ -324,3 +428,11 @@ uv run --project EasonPilot --locked python -m unittest discover -s examples
 ## License
 
 MIT. The original [AutoApply](https://github.com/Maxwell-LuoJY/AutoApply) notice is kept in [LICENSE](LICENSE). Employer list data comes from [ats-scrapers](https://github.com/kalil0321/ats-scrapers) (MIT). Postings come from public lists by Simplify, SpeedyApply, CoAwp and Notify, and from employers' own career pages.
+
+<a name="delivery"></a>
+
+<p align="center">
+  <img src="docs/images/delivery.gif" width="120" alt="EasonPilot’s AI pilot flies a résumé in a gold envelope. A green check marks delivery.">
+</p>
+
+<p align="center"><sub>May your next interview invite land soon.</sub></p>
