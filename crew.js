@@ -84,12 +84,16 @@
   function select(i,force=false) {
     if(i===current&&!force) return;
     current=i;
-    nodes.forEach((n,j)=>n.setAttribute('aria-pressed',String(i===j)));
-    const [,head,body]=copy[lang].roles[i];
+    nodes.forEach((n,j)=>{
+      n.setAttribute('aria-pressed',String(i===j));
+      n.tabIndex=i===j?0:-1;
+    });
+    const [name,head,body]=copy[lang].roles[i];
+    $('.cu-label').textContent=name;
     $('.cu-headline').textContent=head;
     $('.cu-body').textContent=body;
     if(pen) pen();
-    if(!force && !motion.matches) {
+    if(!force && !motion.matches && !document.body.classList.contains('paused')) {
       for (const t of el.querySelectorAll('.cu-readout p')) {
         t.getAnimations?.().forEach(a=>a.cancel());
         t.animate?.([{opacity:.45,transform:'translateY(3px)'},{opacity:1,transform:'translateY(0)'}],{duration:220,easing:'ease-out'});
@@ -101,6 +105,7 @@
     el.lang=lang==='zh'?'zh-CN':'en';
     const c=copy[lang];
     el.setAttribute('aria-label',c.label);
+    tree.setAttribute('aria-label',lang==='zh'?'AI 团队':'AI team');
     $('.cu-ask').textContent=c.ask;
     $('.cu-reply').textContent=c.reply;
     $('.cu-prev').setAttribute('aria-label',c.prev);
@@ -110,15 +115,14 @@
   }
   function adjacent(delta){return (current+nodes.length+delta)%nodes.length}
   nodes.forEach((n,i)=>{
-    n.addEventListener('pointerenter',e=>{if(e.pointerType==='mouse'&&matchMedia('(hover:hover)').matches)select(i)});
-    n.addEventListener('focus',()=>select(i));
     n.addEventListener('click',()=>select(i));
     n.addEventListener('keydown',e=>{
+      if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
       const key=e.key;
       if(!['Home','End','ArrowRight','ArrowLeft','ArrowDown','ArrowUp'].includes(key))return;
       e.preventDefault();
       const idx=key==='Home'?0:key==='End'?nodes.length-1:(i+(key==='ArrowLeft'||key==='ArrowUp'?-1:1)+nodes.length)%nodes.length;
-      nodes[idx].focus(); select(idx);
+      select(idx); nodes[idx].focus();
     });
   });
   $('.cu-prev').addEventListener('click',()=>select(adjacent(-1)));

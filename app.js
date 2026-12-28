@@ -15,11 +15,12 @@ const content={
     "lang": "切换到英文",
     "target": "EN",
     "menu": "页面导航",
+    "videoLanguage": "视频语言",
     "headlineA": "我雇了一群 AI，",
     "headlineB": "替我找工作。",
     "subtitleA": "筛岗位、选简历、填申请。",
     "subtitleB": "把时间还给找工作的人。",
-    "start": "免费开始",
+    "start": "开始使用",
     "watch": "观看演示",
     "planeAlt": "EasonPilot 的 AI 驾驶橙色小飞机，带着简历飞过云端的城市。",
     "more": "查看六天实测数据",
@@ -92,7 +93,7 @@ const content={
     "estimate": "约 5,500 个岗位和约 370 个待判断的岗位，是根据 27 日下午及 28 日上午的记录推算的。修改后成功投出的 58 份已计入 990 份。",
     "accuracy": "用时和确认页比例为初步统计，重试和计时范围尚未完整记录。看到确认页不代表收到确认邮件。",
     "teamTitle": "我只和 CEO 对话。",
-    "teamLine": "我定目标，CEO 负责分工。点选成员，看看它们怎么配合。",
+    "teamLine": "我定目标，CEO 负责分工。\n点选成员，看看它们怎么配合。",
     "whyLabel": "为什么做 EasonPilot",
     "whyA": "公司有 AI，",
     "whyB": "求职者也该有。",
@@ -154,11 +155,12 @@ const content={
     "lang": "Switch to Chinese",
     "target": "中文",
     "menu": "Page navigation",
+    "videoLanguage": "Video language",
     "headlineA": "I hired an AI team ",
     "headlineB": "to find me a job.",
     "subtitleA": "They screen jobs, pick a résumé and fill out forms. ",
     "subtitleB": "I get time back for interviews.",
-    "start": "Start for free",
+    "start": "Get started",
     "watch": "Watch demo",
     "planeAlt": "EasonPilot’s orange plane carries a résumé above the clouds and city skyline.",
     "more": "Explore the six-day results",
@@ -304,6 +306,8 @@ function show(el){
  const d=$('#'+el.dataset.open);
  d.showModal();
  d.scrollTop=0;
+ const article=d.querySelector('article');
+ if(article)article.scrollTop=0;
  if(d.id==='film')playFilm(lang,true)
 }
 $$('[data-open]').forEach(el=>el.addEventListener('click',()=>show(el)));
@@ -321,6 +325,10 @@ function closeMenu(){body.classList.remove('menu-open');$('.burger').setAttribut
 $('.burger').addEventListener('click',()=>{
  const open=body.classList.toggle('menu-open');
  $('.burger').setAttribute('aria-expanded',String(open));
+ if(open)tabLinks[0].focus({preventScroll:true});
+});
+document.addEventListener('focusin',e=>{
+ if(body.classList.contains('menu-open')&&!e.target.closest('.bar'))closeMenu()
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape' && body.classList.contains('menu-open')){closeMenu();$('.burger').focus()}});
 document.addEventListener('click',e=>{if(!e.target.closest('.bar')||e.target.closest('.bar a'))closeMenu()});
@@ -364,19 +372,24 @@ cbtn.addEventListener('click',async()=>{
  clearTimeout(copyTimer);
  let ok=false;
  const code=trans('prompt');
+ const from=lang;
  try{await navigator.clipboard.writeText(code);ok=true}catch{
+  if(lang!==from)return;
   const block=$('.install pre');const range=document.createRange();
   block.focus({preventScroll:true});range.selectNodeContents(block);
   const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
   try{ok=document.execCommand('copy')}catch{}
   if(ok){selection.removeAllRanges();cbtn.focus({preventScroll:true})}
  }
+ if(lang!==from)return;
  copyState(ok?'copied':'selected');
  copyTimer=setTimeout(()=>copyState(),2600)
 });
 function setLang(next){
  lang=next==='en'?'en':'zh';
  root.lang=lang==='zh'?'zh-CN':'en';
+ const alternate=document.querySelector('link[hreflang="'+root.lang+'"]');
+ if(alternate)document.querySelector('link[rel=canonical]').href=alternate.href;
  document.title=trans('title');
  $('meta[name="description"]').content=trans('description');
  $$('[data-t]').forEach(el=>{el.textContent=trans(el.dataset.t)});
@@ -407,7 +420,6 @@ $$('.language').forEach(btn=>btn.addEventListener('click',()=>{
    url.search=params.toString();
    url.hash=location.hash;
    history.replaceState(history.state,'',url);
-   document.querySelector('link[rel=canonical]').href=new URL(url.pathname,url.origin).href;
  }
  closeMenu();
  if(wasBottom)window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'});
@@ -440,6 +452,16 @@ if('IntersectionObserver' in window){
  },{threshold:.055,rootMargin:'0px 0px 4% 0px'});
  $$('.reveal').forEach(s=>watcher.observe(s))
 }
-const requested = new URLSearchParams(location.search).get('lang');
-setLang(['zh','en'].includes(requested)?requested:(root.lang==='en'?'en':'zh'));
+function addressLanguage(){
+ const requested=new URLSearchParams(location.search).get('lang');
+ if(['zh','en'].includes(requested))return requested;
+ return location.pathname.endsWith('/en.html')?'en':'zh';
+}
+window.addEventListener('popstate',()=>{
+ closeMenu();
+ const next=addressLanguage();
+ if(next!==lang)setLang(next);
+ queue();
+});
+setLang(addressLanguage());
 })();
