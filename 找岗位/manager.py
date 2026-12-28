@@ -49,7 +49,7 @@ from jobagent.llm import no_credit
 HERE = Path(__file__).resolve().parent
 PLAN = HERE / "总管计划.yaml"
 WHO = "大总管（本人同意的名单）"
-TESTED = {"greenhouse", "ashby", "oracle", "successfactors", "paylocity", "breezy", "paycor", "avature", "cornerstone"}  # 真的投成功过的招聘系统
+TESTED = {"greenhouse", "ashby", "oracle", "successfactors", "paylocity", "breezy", "paycor", "avature", "cornerstone", "pinpoint", "teamtailor"}  # 真的投成功过的招聘系统
 ONE_BY_ONE = {"oracle", "successfactors"}  # 每家公司各开各的门：有的让程序进，有的一打开就拒绝（403）
 CAN_REHEARSE = TESTED | {"workday"}  # 可以提前试填的；Workday 要先注册账号，只有计划里“投要注册账号的网站”是 true 才会挑到
 AUTO = "大总管（试填通过就投）"
