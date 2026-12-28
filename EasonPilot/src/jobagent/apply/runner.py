@@ -843,7 +843,7 @@ def _plain_phone(page: Page, snap: forms.Snapshot) -> bool:
 
 LATE_SECONDS = 30  # after the usual wait: a slow server, looked at for this much longer
 COVER_SECONDS = 150  # and this long while the page still says "Loading..." over the form it is sending
-_COVER = re.compile(r"^\s*(loading|please wait|processing)\W*$", re.I)  # the browser matches it: no (?i) there
+_COVER = re.compile(r"^\s*((loading|please wait|processing|submitting|sending|saving|one moment)\W*)+$", re.I)  # the browser matches it: no (?i) there
 
 
 def _still_sending(page: Page) -> bool:
@@ -938,6 +938,16 @@ def _keep_code_page(page: Page, ctx: ApplyContext, snap: forms.Snapshot | None, 
         shots.append(str(path))
     except PlaywrightError:
         pass
+
+
+def _keep_unsure(ctx: ApplyContext, sent: list[str], broke: list[str], snap: forms.Snapshot | None) -> None:
+    """What the page did after a click no answer came to, on this computer only: addresses it sent something to, its own errors,
+    what stood on it. Five SuccessFactors applications turned for ever and nothing told why."""
+    with contextlib.suppress(OSError, KeyError, TypeError):
+        folder = config.DATA_DIR / "debug"
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = [f"网址：{forms.bare(snap.url) if snap else ''}", "发出去的：", *sent[-60:], "网页自己的错误：", *broke[-20:], "页面上的弹窗：", *(snap.frames if snap else [])]
+        (folder / f"unsure-{ctx.row['id']}-{datetime.now():%m%d-%H%M%S}.txt").write_text("\n".join(lines), encoding="utf-8")
 
 
 def _mark_submitting(db_path: Path, row, qa: list, shots: list, url: str) -> None:
@@ -1103,8 +1113,27 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
         except sqlite3.Error as e:  # without the marker a crash after the click could lead to a second application
             raise Failed(f"没能记下“正在提交”的标记（{e}），为避免中断后重复投递，这次没有提交") from e
     ctx.submit_clicked = True  # set before the click: a click that raised may still have reached the site
-    since = datetime.now(timezone.utc)
-    click_button(page, sub)
+    since, net = datetime.now(timezone.utc), forms.traffic(page)
+    sent, broke = len(net.sent), len(net.broke)
+
+    def still_here(snap: forms.Snapshot | None) -> None:
+        """Raises Failed when the application certainly never left; otherwise it may have, and only the mailbox can tell."""
+        _keep_unsure(ctx, net.sent[sent:], net.broke[broke:], snap)
+        if not adapter.kept_back(snap, net.sent[sent:]):
+            return
+        page.route("**/*", lambda r: r.abort())  # the page may be about to send it: from here on nothing leaves, and an attempt counts as sent
+        page.wait_for_timeout(500)
+        if adapter.kept_back(snap, net.sent[sent:]):
+            seen = [*(f"网页自己报错：{e[:120]}" for e in net.broke[broke:][-1:]), *(f"页面上的弹窗：{w[:80]}" for w in snap.frames[:1])]
+            raise Failed("按了提交，但网页什么也没发出去，申请没有交上" + (f"（{'；'.join(seen)}）" if seen else ""))
+
+    try:
+        click_button(page, sub)
+    except PlaywrightError:  # it may have gone through all the same
+        with contextlib.suppress(PlaywrightError):
+            page.wait_for_timeout(3000)
+            still_here(forms.snapshot(page, None))
+        raise
     timing.mark("等确认页")
     deadline, code_done, waited_for_human, snap = time.time() + 30, False, False, None
     code_by_hand = False  # a person is typing the emailed code in the visible window
@@ -1193,6 +1222,7 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
     # to be ticked: red from before the click says nothing about the click
     overlays = f"（页面上的弹窗：{'、'.join(snap.frames)}）" if snap and snap.frames else ""
     overlays += f"（提交前就有的红字还在：{'；'.join(e[:120] for e in snap.errors[:2])}）" if snap and snap.errors else ""
+    still_here(snap)
     raise Unconfirmed("点了提交但 30 秒内没看到成功提示，可能已经提交，请查邮箱确认" + overlays)
 
 

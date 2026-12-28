@@ -1,6 +1,7 @@
 """The "submitting" marker: a run that dies between the submit click and recording the outcome must not let the next
 run apply to the same job again. All jobs here are fictional and nothing is opened in a browser."""
 import csv
+import re
 import time
 from collections import Counter
 from contextlib import nullcontext
@@ -133,6 +134,9 @@ class _Page:
     def screenshot(self, path, full_page, mask=()):
         pass
 
+    def route(self, url, handler):
+        pass
+
     def locator(self, selector):
         return SimpleNamespace(inner_text=lambda: "")
 
@@ -231,6 +235,9 @@ class _Adapter:
     def email_code_needed(self, page, snap):
         return False
 
+    def kept_back(self, snap, sent):
+        return False
+
 
 @pytest.mark.parametrize("error", [PlaywrightError("Target page, context or browser has been closed"),
                                    Throttled("所有 API key 都被限流，稍后再试")])
@@ -296,6 +303,56 @@ def test_red_text_from_before_the_click_is_no_refusal(home, monkeypatch, after, 
     with pytest.raises(error, match=says):
         runner._submit(_Page(), adapter, {"id": "s"}, ctx, QA, [], shots.append)
     assert shots == ["before-submit", "after-submit"] and ctx.submit_clicked  # the page as it stood is kept
+
+
+@pytest.mark.parametrize("sent, click_fails, error, says", [
+    ([], False, Failed, "什么也没发出去，申请没有交上（网页自己报错：TypeError: x is null"), ([], True, Failed, "申请没有交上"),
+    (["POST https://jobs.example/applyJob.dwr"], False, runner.Unconfirmed, "30 秒内没看到成功提示"),
+    (["POST https://jobs.example/applyJob.dwr"], True, PlaywrightError, "Timeout 10000ms")])  # apply_job makes "unconfirmed" of it
+def test_an_application_that_never_left_is_not_unconfirmed(home, monkeypatch, sent, click_fails, error, says):
+    """SuccessFactors: Apply only ever turned, nothing went out, and five employers were thought to have an application."""
+    path = home / "jobs.db"
+    adapter, clock, asked = _Adapter(), [1000.0], []
+    net = SimpleNamespace(sent=["POST https://jobs.example/before-the-click"], broke=["Error: old"])
+    adapter.kept_back = lambda snap, what: asked.append((snap, what)) or not what
+    monkeypatch.setattr(forms, "traffic", lambda page: net)
+    monkeypatch.setattr(forms, "snapshot", lambda page, root: _snap())
+
+    def click(page, btn):
+        net.sent += sent
+        net.broke.append("TypeError: x is null")
+        if click_fails:
+            raise PlaywrightError("Locator.click: Timeout 10000ms exceeded")
+    monkeypatch.setattr(runner, "click_button", click)
+    monkeypatch.setattr(runner.time, "time", lambda: clock.append(clock[-1] + 1) or clock[-1])
+    ctx = SimpleNamespace(db_path=path, row=_row(_db(path, "Acme Robotics"), "Acme Robotics"), headed=False, submit_clicked=False)
+    with pytest.raises(error, match=re.escape(says)):
+        runner._submit(_Page(), adapter, {"id": "s"}, ctx, QA, [], lambda tag: None)
+    assert asked[0][1] == asked[-1][1] == sent and asked[0][0] is not None  # only what came after the click counts
+    kept = "".join(p.read_text(encoding="utf-8") for p in (home / "debug").glob(f"unsure-{ctx.row['id']}-*.txt"))
+    assert "x is null" in kept and "old" not in kept and "before-the-click" not in kept and all(s in kept for s in sent)
+
+
+def test_one_that_leaves_at_the_last_moment_may_have_been_sent(home, monkeypatch):
+    path, page, adapter, clock = home / "jobs.db", _Page(), _Adapter(), [1000.0]
+    net = SimpleNamespace(sent=[], broke=[])
+    page.route = lambda url, handler: net.sent.append("POST https://jobs.example/applyJob.dwr")
+    adapter.kept_back = lambda snap, what: not what
+    monkeypatch.setattr(forms, "traffic", lambda page: net)
+    monkeypatch.setattr(forms, "snapshot", lambda page, root: _snap())
+    monkeypatch.setattr(runner, "click_button", lambda page, btn: None)
+    monkeypatch.setattr(runner.time, "time", lambda: clock.append(clock[-1] + 1) or clock[-1])
+    ctx = SimpleNamespace(db_path=path, row=_row(_db(path, "Acme Robotics"), "Acme Robotics"), headed=False, submit_clicked=False)
+    with pytest.raises(runner.Unconfirmed):
+        runner._submit(page, adapter, {"id": "s"}, ctx, QA, [], lambda tag: None)
+
+
+def test_the_key_to_the_login_is_not_written_down(home):
+    snap = _snap()
+    snap.url = "https://career5.successfactors.eu/portalcareer;jsessionid=KEY1?_s.crb=KEY2&who=alex@example.com#KEY3"
+    runner._keep_unsure(SimpleNamespace(row={"id": "7"}), [], [], snap)
+    kept = "".join(p.read_text(encoding="utf-8") for p in (home / "debug").glob("unsure-7-*.txt"))
+    assert "career5.successfactors.eu/portalcareer" in kept and "KEY" not in kept and "alex" not in kept
 
 
 @pytest.mark.parametrize("found, status, clicked", [([], "submitted", True), (["公司名写错了"], "blocked", False), (ValueError("no JSON"), "failed", False)])

@@ -9,8 +9,10 @@ The button at the end is called "Apply", as on the posting; it sends the applica
 """
 from __future__ import annotations
 
+import html
 import logging
 import re
+from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
@@ -21,6 +23,8 @@ from .adapters import Adapter, Failed, entry_problems, resume_targets, settle
 from .forms import Snapshot
 
 log = logging.getLogger("jobagent")
+
+_SITES = re.compile(r"(?i)successfactors|sapsf|ns2cloud|ondemand")  # its own servers, under whatever name
 
 FOLDED = '.rcmFormSectionTopBar[aria-expanded="false"]:visible'
 
@@ -63,13 +67,40 @@ _REFUSED_JS = """() => [...document.querySelectorAll('.RCMFormField .rcmValidati
     return {id: box.dataset.jaId || '', said, text: box.getAttribute('role') !== 'combobox' && !box.readOnly}; }).filter(Boolean)"""
 
 
+# The site's own program behind the form. "dead": none of the sections it works with is on the page. After an upload it asks its
+# server to read the resume and draws everything anew from the answer; when that reading fails it breaks off halfway: the old form stays on the page and can be filled, but
+# Apply only ever turns and sends nothing.
+_PROGRAM_JS = """() => { const parts = (window.juic && juic.Component && juic.Component._registry) || {};
+  for (const p of Object.values(parts)) for (const list of Object.values((p && p._events) || {})) for (const l of [].concat(list || [])) {
+    const form = l && l.handler;
+    if (!form || !Array.isArray(form._sections) || !form._deltaModel) continue;
+    let resume = null;
+    try { resume = form._model.getResume(); } catch (e) {}
+    return {dead: !form._sections.some((s) => s && s.id && document.querySelector(`[id^="${CSS.escape(s.id)}"]`)), resume: (resume && resume.attachmentURL) || ''}; }
+  return null; }"""
+
+
+_PRESENT = re.compile(r"(?i)^(current|present) ((job )?title|position|company|employer)\b")
+_SKILLS_JS = """() => [...document.querySelectorAll('button.candidateSkillToken')].map((b) =>
+  ((b.querySelector('[data-component-name="ObjectStatusTextContainer"]') || b).innerText || '').trim())"""
+
+
+def _dead(page: Page) -> bool:
+    try:
+        return bool((page.evaluate(_PROGRAM_JS) or {}).get("dead"))
+    except PlaywrightError:
+        return False
+
+
 def _still(page: Page) -> None:
     """Until the form has stopped being drawn: after an upload the site replaces every control, in more than one go."""
     last, same = None, 0
-    for _ in range(40):
+    for i in range(150):
+        if i >= 40 and not (last and last[3]):
+            return  # it may take the site long to read a resume, and then it draws the form anew
         try:
             now = page.evaluate("() => [document.querySelectorAll('.RCMFormField').length, document.querySelectorAll('.RCMFormField [id]').length,"
-                                " (document.querySelector('.RCMFormField [id]') || {}).id, !!document.querySelector('.sfloadingIcon')]")
+                                " (document.querySelector('.RCMFormField [id]') || {}).id, [...document.querySelectorAll('.sfloadingIcon')].some((e) => e.getBoundingClientRect().width > 1)]")
         except PlaywrightError:
             now = None
         same = same + 1 if now and now == last and not now[3] else 0
@@ -101,6 +132,19 @@ class SuccessFactorsForm(Adapter):
         if snap.wizard:
             return wizard.sent(snap)
         return self.submit_button(snap) is None and not any(f.get("codeField") for f in snap.fields) and _sent(snap.title, snap.text)
+
+    def kept_back(self, snap: Snapshot | None, sent: list[str]) -> bool:
+        """The one-page form goes out as a call to the server it came from (…applyJob.dwr). It is still here when that server was asked
+        about the privacy statement at most; other servers only count visitors. Anything else there: no telling."""
+        if snap is None or snap.wizard or self.submit_button(snap) is None:
+            return False
+        home = urlsplit(snap.url).netloc
+        for way, url in (s.split(" ", 1) for s in sent):
+            to = urlsplit(url)
+            sites = way == "POPUP" or to.netloc == home or to.path.endswith(".dwr") or _SITES.search(to.netloc)
+            if sites and not to.path.endswith("/rcmDpcsControllerProxy.getDpcs2Config.dwr"):
+                return False
+        return bool(home)
 
     def unfold(self, page: Page) -> bool:
         """Open every section. True if one was closed."""
@@ -158,18 +202,63 @@ class SuccessFactorsForm(Adapter):
             raise Failed(f"简历没传上去：{err}")
         _still(page)
         settle(page, 500)
+        if _dead(page):
+            self._open_again(page, ctx)
         self._own_rows(page, ctx)
         self._blank_rows(page, ctx)
+        self._own_skills(page, ctx)
         log.info("   先传了简历，网站按它填了一遍，再逐格改对")
         return True
 
+    def _own_skills(self, page: Page, ctx) -> list[str]:
+        """Of the skills the site read from the resume, only those the resume names. An employer made 130 of it, "Fuel
+        Cell" and "Strength Training" among them, and then takes no more than 100. A click on one takes it out. Those that
+        are still there come back."""
+        tokens, gone = page.locator("button.candidateSkillToken"), 0
+        wrong = {name for name in page.evaluate(_SKILLS_JS) if not answers.names_skill(ctx.row["resume"], name)}
+        while wrong and (at := next((i for i, name in enumerate(page.evaluate(_SKILLS_JS)) if name in wrong), None)) is not None:
+            n = tokens.count()
+            try:
+                tokens.nth(at).click(timeout=5000)
+            except PlaywrightError:
+                break  # in a folded section: check() looks again once all are open
+            for _ in range(20):
+                if tokens.count() < n:
+                    break
+                page.wait_for_timeout(100)
+            else:
+                break  # a click doesn't take it out here: 100 of them would take the whole five minutes
+            gone += 1
+        if gone:
+            log.info("   网站从简历里猜的技能，简历上没写的 %d 个去掉了，留 %d 个", gone, tokens.count())
+        return [name for name in page.evaluate(_SKILLS_JS) if name in wrong]
+
+    def _open_again(self, page: Page, ctx) -> None:
+        """The site couldn't read the resume and stopped halfway through drawing the form (_PROGRAM_JS). The file is in the
+        applicant's profile by then: loaded once more, the form is whole and has it. All five resumes go by the same name, so
+        what the site has is compared with ours."""
+        from .ats_successfactors import wait_for_form  # it builds on this module
+        log.info("   网站自己读简历出错，表格画到一半；重新打开这一页接着填")
+        page.reload(wait_until="domcontentloaded", timeout=45000)
+        settle(page)
+        wait_for_form(page)
+        self.unfold(page)
+        _still(page)
+        now = page.evaluate(_PROGRAM_JS) or {}
+        if now.get("dead", True):
+            raise Failed("网站自己读简历出错，重新打开以后申请表还是坏的，没有接着填")
+        got = page.request.get(urljoin(page.url, html.unescape(now["resume"])), timeout=20000) if now["resume"] else None
+        if got is None or not got.ok or got.body() != ctx.resume_pdf.read_bytes():
+            raise Failed("网站自己读简历出错，重新打开以后，留在上面的不是刚传的那份简历，没有接着填")
+
     def _blank_rows(self, page: Page, ctx) -> None:
         """The site's reading of the resume runs lines together: an employer's first school was "WASHINGTON UNIVERSITY IN ST. LOUIS
-        ...; SHENZHEN UNIVERSITY ...", which contains the right name and so was kept. The resume's own words go in instead."""
+        ...; SHENZHEN UNIVERSITY ...", which contains the right name and so was kept. The resume's own words go in instead.
+        Its "Current Title" was "Team Leader" and the "Current Company" a course project (Corning and Knights of Columbus too)."""
         want = resume_targets(ctx)
         for f in forms.snapshot(page, self.root).fields:
             kind = "edu" if f["label"].startswith("Education ") else "work" if f["label"].startswith("Work Experience ") else ""
-            if kind and want[kind] and f["kind"] in ("text", "textarea") and f.get("value"):
+            if (kind and want[kind] or _PRESENT.match(f["label"])) and f["kind"] in ("text", "textarea") and f.get("value"):
                 page.locator(f'[data-ja-id="{f["id"]}"]').first.fill("", timeout=5000)
 
     def _own_rows(self, page: Page, ctx) -> bool:
@@ -225,6 +314,11 @@ class SuccessFactorsForm(Adapter):
     def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
         if snap.wizard:
             return wizard.check(page, snap, ctx, self.root)
+        if _dead(page):
+            return ["网站的申请表画到一半坏了，现在按 Apply 什么也发不出去"]
+        # the site draws them by itself, maybe after the resume was put in
+        made_up = self._own_skills(page, ctx) if getattr(ctx, "resume_pdf", None) is not None else []
         refused = self._refused(page, snap, ctx)
         folded = [" ".join(t.split()) for t in page.locator(FOLDED).all_inner_texts()]
-        return super().check(page, snap, ctx) + refused + entry_problems(snap, ctx) + ([f"这几节还折叠着，里面的题没看到：{'、'.join(folded[:5])}"] if folded else [])
+        return super().check(page, snap, ctx) + refused + entry_problems(snap, ctx) + ([f"这几节还折叠着，里面的题没看到：{'、'.join(folded[:5])}"] if folded else []) + (
+            [f"网站从简历里猜的技能，简历上没写，也去不掉：{'、'.join(made_up[:5])}"] if made_up else [])

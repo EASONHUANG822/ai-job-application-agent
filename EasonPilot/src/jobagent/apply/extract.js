@@ -482,7 +482,7 @@
       }
       if (el.maxLength >= 60 && ['', 'text'].includes(type)) base.maxlength = el.maxLength;  // short ones are phone parts and codes
       const tags = tagBox ? Array.from(tagBox.querySelectorAll('.react-tagsinput-tag')).map(text) : undefined;
-      fields.push({ ...base, kind: ['email', 'tel', 'url', 'number', 'date', 'month'].includes(type) ? type : ['', 'text'].includes(type) && el.inputMode === 'decimal' ? 'number' : 'text', ...(tags ? { tags } : {}),
+      fields.push({ ...base, kind: ['email', 'tel', 'url', 'number', 'date', 'month'].includes(type) ? type : ['', 'text'].includes(type) && (el.inputMode === 'decimal' || /\(expected a number\)/i.test(el.title)) ? 'number' : 'text', ...(tags ? { tags } : {}),
         value: tags ? tags.join(', ') : type === 'password' ? (el.value ? '••••' : '') : el.value, ...(type === 'password' ? { secret: true } : {}) });  // a password never leaves the page
     }
   }
@@ -496,17 +496,23 @@
     const el = at(f);
     // An employer's own questions stand in a table row of their own; the list in the next row is only called "Please select one of
     // the options", and the salary box "Please provide a salary range". Colgate's list is only called
-    // "Indicate Yes or No.", under "To your knowledge, are you related to a Colgate employee?"
-    const BOX = 'input:not([type=hidden]), select, textarea, [role="combobox"]';
+    // "Indicate Yes or No.", under "To your knowledge, are you related to a Colgate employee?"; Daiichi Sankyo's, "Please select
+    // an option"
+    const BOX = 'input:not([type=hidden]), select, textarea, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="radio"], [role="checkbox"]';
     const holds = (s) => [s, ...s.querySelectorAll('*')].some((e) => e.matches(BOX) && visible(e));
-    const HINT = /^(please )?(select one of the options|provide a salary range|(indicate|select|choose|answer)( either)? yes or no)\W*$/i;
+    // the vaguer ones only on SuccessFactors' form, where they were seen: elsewhere "Select an option" is any list without a name,
+    // and what stands above it may be the question before
+    const HINT = el && el.closest('.RCMFormField, .rcmFormSection')
+      ? /^(please )?(select (one of the options|an option)|make (a )?selection( here)?|provide a salary range|((indicate|select|choose|answer)( either)? )?yes( or |\/)no)\W*$/i
+      : /^(please )?(select one of the options|provide a salary range|(indicate|select|choose|answer)( either)? yes or no)\W*$/i;
     if (el && HINT.test(f.label || '')) {
       const row = el.closest('tr');
       let up = row && row.previousElementSibling;
       if (!(up && visible(up) && text(up))) up = null;
       for (let n = el, depth = 0; !up && n && depth < 8 && !n.matches('form, body'); n = n.parentElement, depth++) {
         let s = n.previousElementSibling;
-        while (s && !holds(s) && !(visible(s) && text(s) && !HINT.test(stripMarks(text(s))))) s = s.previousElementSibling;
+        // Colgate's label has a help icon behind it: a character of an icon font, no word
+        while (s && !holds(s) && !(visible(s) && /\p{L}/u.test(text(s)) && !HINT.test(stripMarks(text(s))))) s = s.previousElementSibling;
         if (s && holds(s)) break;  // another question's box: what stands above it belongs to that one
         if (s && !text(s).includes('?')) break;  // further away only what asks something
         up = s;
@@ -627,7 +633,7 @@
     const t = text(e);
     // SuccessFactors' cover while it sends: taken for red text, an employer,
     // Cintas and an employer went down as "failed"
-    if (/^(loading|please wait|processing)\W*$/i.test(t)) continue;
+    if (/^((loading|please wait|processing|submitting|sending|saving|one moment)\W*)+$/i.test(t)) continue;
     if (t && t.length < 300 && !errors.includes(t)) errors.push(t);
   }
 

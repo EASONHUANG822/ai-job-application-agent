@@ -816,6 +816,9 @@ def test_entry_problems_match_by_content():
     empty = Snapshot([f("Education 1 — School", "University of Michigan"), f("Education 1 — Degree", "")],
                      [], [], False, "", "", "", [])
     assert any("空" in p for p in entry_problems(empty, ctx))
+    day = lambda label: {"label": label, "kind": "date_parts", "value": ""}  # noqa: E731 - L3Harris: a degree still being earned has no such day yet
+    assert written(day("Education 1 — Degree Received"), day("Education 1 — Degree Conferred")) == written()
+    assert any("Education 1 — Degree" in p for p in written({"label": "Education 1 — Degree", "kind": "combobox", "value": ""}))
 
 
 def test_confirmation_subjects():
@@ -1331,6 +1334,8 @@ def test_nested_prompt_takes_only_allowed_sources(analytics_profile, leaves, wan
     (["Other - Angola"], "United States", None), (["Other - Angola"], None, None),
     (["Other (Angola)", "Other (China)", "Other (United States)"], "United States", "Other (United States)"),
     (["Angola - Not Listed", "United States - Not Listed"], "China", None), (["Other U.S. School", "Other Foreign School"], "United States", "Other U.S. School"),
+    (["Other US School", "Other Us Univ", "Other Foreign School"], "China", "Other Foreign School"), (["Other Us Univ", "Other Foreign School"], None, None),  # An employer
+    (["Other Foreign School", "Other - China", "Other"], "China", "Other - China"), (["OTHERS"], "China", "OTHERS"),
 ])
 def test_an_unlisted_school_never_moves_to_another_country(offered, home, want):
     """An employer's list has no Lincoln University: "Other - Angola" was picked, being the first."""
@@ -2006,6 +2011,9 @@ def test_a_question_that_counts_student_visas_as_sponsorship():
     ("Will you now or in the future require IMEG to commence (\"sponsor\") an immigration case in order to employ you? For example, you may be currently on an F-1 visa or OPT "
      "and, upon the exhaustion of this status, will be seeking sponsorship for an H1-B, or other employment-based immigration case.", False),
     ("Do you now, or will you in the future, require sponsorship to work for Pulte (e.g. H-1B visa status, or F-1 needing conversion to H-1B or TN)?", False),
+    ("Will you now or in the future require sponsorship for employment visa status (e.g., H-1B, TN, etc.)? \"Sponsorship\" includes any situation where the company must file a "
+     "petition to obtain or maintain your work authorization, including shifting from a student visa (like F-1 OPT or CPT) to an employer-sponsored status (like H-1B)", False),  # Take-Two
+    ("Will you require sponsorship? Sponsorship includes a student visa (like F-1 OPT or CPT) and moving to an employer-sponsored status (like H-1B)", True),
     ("Will you now or in the future require sponsorship and/or support for employment visa status (for example, H-1B, L-1, TN visa status)? For purposes of this question, "
      "\"sponsorship and/or support for employment visa status\" means an H-1B visa petition, an O-1 visa petition, an E-3 visa petition, TN status and 'job flexibility benefits'. "
      "\"Will you in the future require sponsorship\" means that even if you currently have U.S. employment authorization (for example, through F-1 Optional Practical Training (OPT) or "
@@ -2023,6 +2031,57 @@ def test_f1_as_todays_status_of_somebody_who_needs_sponsorship_later(label, name
     wa = {"requires_sponsorship_now_or_future": False, "f1_counts_when_named": True, "cpt_counts_when_named": True}
     assert _names_own_status(label, wa) is named and _needs_sponsorship(label, wa) is named
     assert _needs_sponsorship(label, {**wa, "requires_sponsorship_now_or_future": True})
+
+
+@pytest.mark.parametrize("label, named", [
+    ("Do you require work authorization / sponsorship to work in the United States?", True),  # An employer: the applicant's own Yes
+    ("Will you now or at any time in the future require work authorization or visa sponsorship from AECC or AECI?", False),  # Arkansas Electric
+    ("Will you require work authorization or sponsorship from our company?", False), ("Will you require work authorization or sponsorship by the employer?", False),
+    ("Do you require work authorization or sponsorship from time to time?", True)])
+def test_a_permit_from_the_employer_is_none_from_the_school(label, named):
+    from jobagent.apply.answers import _names_own_status, _needs_sponsorship
+    wa = {"requires_sponsorship_now_or_future": False, "work_permit_counts_when_named": True}
+    assert _names_own_status(label, wa) is named and _needs_sponsorship(label, wa) is named
+    assert _needs_sponsorship(label, {**wa, "requires_sponsorship_now_or_future": True})  # one that offers it: Yes either way
+
+
+def test_a_question_whose_yes_means_a_permit_in_hand():
+    """Etched, an employer: the plain rule "authorized to work: yes" left no choice for somebody whose CPT comes later."""
+    import copy
+
+    from jobagent import config
+    from jobagent.apply.answers import _sensitive_conflict
+    prof = copy.deepcopy(config.profile())
+    prof["work_authorization"] |= {"authorized_to_work_in_us": True, "holds_work_permit": False}
+    etched = ["YES: If you currently hold a valid work permit (such as OPT, CPT, or an existing H-1B transfer).",
+              "NO: If you do not have any active, legal authorization to work in the country right now."]
+    f = {"label": "Are you legally authorized to work in the United States?", "kind": "radio", "options": etched}
+    assert _sensitive_conflict(f, etched[0], prof) and not _sensitive_conflict(f, etched[1], prof)
+    for options in (["Yes", "No"], ["Yes, I am a citizen", "Yes, I hold a valid work permit", "No"], []):
+        assert _sensitive_conflict({**f, "options": options}, "No", prof), options
+    status = {"label": "What is your current Right to Work status?", "kind": "combobox", "options": ["US Citizen", "F-1 with OPT", "H-1B Visa Holder", "No Current Work Authorization"]}
+    assert not _sensitive_conflict(status, "No Current Work Authorization", prof)
+    assert _sensitive_conflict({**f, "options": ["I am authorized to work", "No, I am not authorized to work"]}, "No, I am not authorized to work", prof)
+    prof["work_authorization"]["holds_work_permit"] = True
+    assert not _sensitive_conflict(f, etched[0], prof) and _sensitive_conflict(f, etched[1], prof)
+
+
+def test_no_permit_yet_is_no_answer_where_the_students_own_status_stands():
+    """The other side of Etched and an employer: a list that has his F-1 or CPT, and a bare "No" beside a "Yes" that says who may pick it."""
+    import copy
+
+    from jobagent import config
+    from jobagent.apply.answers import _sensitive_conflict
+    prof = copy.deepcopy(config.profile())
+    prof["work_authorization"] |= {"authorized_to_work_in_us": True, "holds_work_permit": False}
+    status = {"label": "What is your current Right to Work status?", "kind": "combobox"}
+    for mine in ("F-1 Student", "Student visa (CPT/OPT eligible)", "Authorized through my school (CPT/OPT)", "F1"):
+        for none in ("No Current Work Authorization", "No work authorization"):
+            assert _sensitive_conflict({**status, "options": ["US Citizen", mine, "H-1B Visa Holder", none]}, none, prof), (mine, none)
+    f = {"label": "Are you legally authorized to work in the United States?", "kind": "radio"}
+    for yes in ("Yes (US Citizen or Green Card Holder)", "Yes (citizen, green card, work visa, or student with CPT/OPT)",
+                "Yes, I have a work permit or can work under CPT/OPT through my school"):
+        assert _sensitive_conflict({**f, "options": [yes, "No"]}, "No", prof), yes
 
 
 def test_the_send_button_on_an_employers_own_greenhouse_page():

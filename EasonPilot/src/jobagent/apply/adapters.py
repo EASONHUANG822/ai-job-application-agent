@@ -422,8 +422,17 @@ class Adapter:
 
     def prepare(self, page: Page, ctx) -> bool:
         """Get the page ready before its fields are read (e.g. add missing entries). True if the page changed."""
+        self._people_wanted(page, ctx)
         changed = accept_privacy_notice(page) or self._upload_in_dialog(page, ctx) or self._resume_step(page, ctx)
         return (self.name == "generic" and self._employer_countries(page, ctx)) or changed
+
+    def _people_wanted(self, page: Page, ctx) -> None:
+        """Paylocity's own data says on the first page whether a reference is required further on: 23 of the 52 forms waiting. There "Reference 1" may be a bare "Name" (Naples Soap, Prolific): the applicant's own went in, and only the
+        last check refused it."""
+        if self.name != "generic" or urlsplit(page.url).netloc != "recruiting.paylocity.com" or (getattr(ctx, "profile", None) or {}).get("references"):
+            return
+        if page.evaluate("() => !!(window.pageData && window.pageData.customJobApplication || {}).referencesRequired"):
+            raise Blocked("这家必须填推荐人，资料里没有，请手动投")
 
     def _employer_countries(self, page: Page, ctx) -> bool:
         """Paylocity: each past employer's address starts as a U.S. one with a required county and state; for an employer
@@ -553,6 +562,10 @@ class Adapter:
 
     def is_success(self, snap: Snapshot) -> bool:
         return bool(_SUCCESS.search(snap.text) or re.search(r"(?i)/(confirmation|thanks|thank-you|success)\b", snap.url))
+
+    def kept_back(self, snap: Snapshot | None, sent: list[str]) -> bool:
+        """It is certain that the application is still here: nothing the page sent since the click can have been it."""
+        return False
 
     def another_page(self, page: Page) -> bool:
         """After the click that was taken for Submit: the form went on to one more page, so nothing has been sent yet."""
@@ -997,7 +1010,7 @@ def entry_problems(snap: Snapshot, ctx) -> list[str]:
                                        for v in on_page["work"] if v):
             problems.append(f"工作经历里没有 {job}（页面上是：{'、'.join(v or '空' for v in on_page['work'])}）")
     key = re.compile(r"(?i)^(work experience \d+|education \d+) — (job title|title|company|company name|from|"
-                     r"start date year|school or university|school|degree)\b")
+                     r"start date year|school or university|school|degree(?! (received|conferred|awarded|date)\b))\b")  # L3Harris: the day it was conferred
     empty = [f["label"] for f in snap.fields if key.match(f.get("label") or "") and not f.get("value")
              and not ((m := EDU_SCHOOL.match(f["label"])) and not f.get("required") and written.get(m[1]))]
     if empty:

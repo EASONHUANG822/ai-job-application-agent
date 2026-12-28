@@ -17,7 +17,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from .. import config
-from . import accounts
+from . import accounts, forms
 from .adapters import ADAPTERS, Blocked, Failed, settle
 from .ats_successfactors_form import SuccessFactorsForm
 from .forms import Snapshot
@@ -251,6 +251,12 @@ class SuccessFactors(SuccessFactorsForm):
             country.first.select_option(label=ctx.profile["contact"]["address"]["country"], timeout=5000)
             country.first.press("Tab")
             page.wait_for_timeout(500)
+            changed = True
+        elif not country.count() and page.locator("#fbclc_country").evaluate_all("es => es.some(e => !e.value)") and (
+                own := next((f for f in forms.snapshot(page, self.root).fields if f["kind"] == "combobox" and not f.get("value")
+                             and forms.norm(f.get("label") or "") in ("country region", "country")), None)):
+            if err := forms.fill_field(page, own, ctx.profile["contact"]["address"]["country"], lambda v: None):
+                log.info("   隐私声明要先选国家，没选上：%s", err)
             changed = True
         if getattr(ctx, "_sf_terms", None) != ctx.row["id"]:
             for terms in _accept_terms(page):

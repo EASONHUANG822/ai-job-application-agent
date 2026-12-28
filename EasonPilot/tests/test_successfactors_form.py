@@ -1,4 +1,7 @@
 """SuccessFactors' application form (ats_successfactors_form.py): a small copy of its two layouts, as seen at an employer with a fictional applicant. Nothing goes online."""
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +9,7 @@ from playwright.sync_api import sync_playwright
 
 from jobagent import resume
 from jobagent.apply import ats_successfactors as sf
+from jobagent.apply import ats_successfactors_form as sf_form
 from jobagent.apply import answers, audit, forms, resume_fill, runner
 from jobagent.apply.adapters import Blocked, Failed
 from jobagent.apply.ats_successfactors import SuccessFactors
@@ -230,6 +234,14 @@ def test_a_long_list_is_searched_and_shortened_school_names_are_known(form, want
     f = read(page, a)["College/University"]
     assert forms.fill_field(page, f, want, lambda v: None) is None
     assert page.locator("#c").input_value() == shown and f.get("picked") == picked
+
+
+def test_a_school_list_whose_last_word_is_others(form):
+    """An employer: "Other" brings up CHRISTIAN BROTHERS UNIVERSITY and OTHERS, and the job stopped there."""
+    page, ctx, a = form
+    page.set_content(PAGED.replace("o.includes(box.value)", "o.toLowerCase().includes(box.value.toLowerCase())").replace("'Other']", "'CHRISTIAN BROTHERS UNIVERSITY', 'OTHERS']"))
+    f = read(page, a)["College/University"]
+    assert forms.fill_field(page, f, "City College", lambda v: None) is None and f["picked"] == page.locator("#c").input_value() == "OTHERS"
 
 
 def test_an_entry_beyond_the_first_page_that_is_written_differently(form):
@@ -481,6 +493,18 @@ def test_a_country_box_out_of_sight_is_left_alone(form, monkeypatch):
     assert a.prepare(page, ctx) and page.evaluate("[fbclc_country.value, w.value, ok, sent]") == ["", "Secret-1234", 1, 0]
 
 
+def test_the_form_s_own_country_opens_the_privacy_statement(form, monkeypatch):
+    """TÜV SÜD: the statement needs a country, the account's own box is out of sight and "Country/Region" stands in the form."""
+    page, ctx, a = form
+    page.set_content(ACCOUNT.replace("<select id=fbclc_country>", "<select id=fbclc_country hidden>")
+                     .replace("</form>", """<div class=RCMFormField><label for=own>Country/Region</label><input id=own role=combobox class=rcmpaginatedselectinput readonly
+                       onclick="document.getElementById('lst').hidden = false"></div><ul id=lst role=listbox hidden><li role=option onclick="own.value = this.innerText; fbclc_country.value = 'US'; this.parentNode.hidden = true">United States</li></ul></form>""", 1))
+    monkeypatch.setattr(sf.accounts, "login", lambda ctx, site: ("alex@example.test", "Secret-1234"))
+    monkeypatch.setattr(sf.SuccessFactors, "site", lambda self, page, ctx: sf.accounts.Site(name="SF", key="successfactors:acme", domains=("example.test",)))
+    ctx.profile = {"contact": {"address": {"country": "United States"}}}
+    assert a.prepare(page, ctx) and page.evaluate("[own.value, ok, sent]") == ["United States", 1, 0]
+
+
 RULES = "<ul><li>Password must be at least 12 characters long.</li><li>Password must not be longer than 18 characters.</li></ul>"
 
 
@@ -550,3 +574,165 @@ def test_a_question_that_stands_above_its_list(form):
     asked = [f["label"] for f in forms.snapshot(page, a.root).fields]
     assert asked == ["To be eligible for a position with Colgate, you cannot be related to any current employee. To your knowledge, are you related to a Colgate employee?",
                      "Please indicate yes or no", "Are you 18?", "Select Yes or No"]
+
+
+DAIICHI = """<div id=rcmJobApplicationCtr><div class="col-md-4"><div class=RCMFormField><label for=a>Are you over 18?</label><input id=a></div></div><div class="clearfix" style="display:none"></div>
+<div class="col-xs-12"><div class="RCMFormField instructionField" role=note><label for=""></label><div>Will you now or in the future require company sponsorship for an employment Visa?</div></div></div><div class="clearfix" style="display:none"></div>
+<div class="col-md-4"><div class=RCMFormField><label for=b>*&nbsp;Please select an option</label><div><span><div><div class=sr-only role=status></div><select id=b><option>No Selection<option>Yes<option>No</select></div></span></div></div></div>
+<div class="col-xs-12"><div class="RCMFormField instructionField" role=note>1. Are you one of the following? U.S. Citizen</div></div><div class="col-md-4"><div class=RCMFormField><label for=c>* Make Selection Here</label><input id=c></div></div>
+<div class="col-xs-12"><div class="RCMFormField instructionField" role=note>Have you applied with us before? If yes, please provide the date.</div></div><div class="col-md-4"><div class=RCMFormField><label for=d>* Yes/No?</label><input id=d></div></div>
+<div class="col-xs-12"><div class="RCMFormField instructionField" role=note>Signature section</div></div><div class="col-md-4"><div class=RCMFormField><label for=e>* Yes/No?</label><input id=e></div></div></div>"""
+
+
+def test_a_question_in_the_note_above_its_box(form):
+    """Daiichi Sankyo, Westinghouse, pSemi."""
+    page, _, a = form
+    page.set_content(DAIICHI)
+    assert [f["label"] for f in forms.snapshot(page, a.root).fields] == [
+        "Are you over 18?", "Will you now or in the future require company sponsorship for an employment Visa?", "1. Are you one of the following? U.S. Citizen",
+        "Have you applied with us before? If yes, please provide the date.", "Yes/No?"]
+
+
+# The site's own program behind the long form. Its server can't read a resume: the new sections are made and never drawn, the old
+# form stays. The file is in the profile by then and the next load has it.
+PROGRAM = """<script>
+const FORM = {_sections: [], _deltaModel: {}, _model: {getResume: () => file ? {attachmentURL: '/attachmentdownload?attachmentId=1&amp;x=2'} : null}};
+window.juic = {Component: {_registry: {'7:': null, '8:': {_events: {}}, '9:': {_events: {_click: [{handler: {}}, {handler: FORM}]}}}}};
+const drawn = () => { FORM._sections = sessionStorage.file && location.search.includes('never') ? [{id: '901:'}] : [...document.querySelectorAll('.rcmFormSection')].map((e) => ({id: e.id.replace('section', '')})); };
+const plain = draw; draw = () => { plain(); drawn(); };
+up = () => { document.getElementById('pop').innerHTML = '<div role=dialog><input type=file name=fileData1></div>'; document.querySelector('#pop input').onchange = (e) => {
+  sessionStorage.loads = 0; sessionStorage.file = e.target.files[0].name; document.getElementById('pop').innerHTML = ''; file = sessionStorage.file;
+  plain(); FORM._sections = [{id: '900:'}]; }; };
+if (sessionStorage.file) { file = sessionStorage.file; rows = {work: [['x', 'y', '', '']], edu: [['STATE UNIVERSITY; CITY COLLEGE']]}; sessionStorage.loads = +sessionStorage.loads + 1; }
+draw();
+</script>"""
+
+
+@pytest.fixture
+def server(form):
+    class Site(BaseHTTPRequestHandler):
+        has = b"%PDF-1.4"
+
+        def do_GET(self):
+            path, _, query = self.path.partition("?")
+            body = {"/portalcareer": (LONG + PROGRAM).encode(), "/attachmentdownload": self.has if query == "attachmentId=1&x=2" else b"?"}.get(path)
+            self.send_response(200 if body else 404)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body or b"")
+
+        def log_message(self, *a):
+            pass
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    form[0].unroute("**/*")
+    yield Site, f"http://127.0.0.1:{http.server_port}/portalcareer"
+    http.shutdown()
+    http.server_close()
+
+
+def test_a_resume_the_site_cannot_read(form, server):
+    """The half-drawn form can be filled, but Apply only ever turns. Opened once more it is whole and has the file."""
+    page, ctx, a = form
+    page.goto(server[1])
+    assert not sf_form._dead(page)
+    assert a.prepare(page, ctx)
+    assert page.evaluate("[file, sessionStorage.loads, rows.work.length, rows.edu.length]") == ["Resume_Alex.pdf", "1", 2, 2] and not sf_form._dead(page)
+    assert not any("画到一半" in p for p in a.check(page, forms.snapshot(page, a.root), ctx))
+    page.evaluate("FORM._sections = []")
+    assert a.check(page, forms.snapshot(page, a.root), ctx) == ["网站的申请表画到一半坏了，现在按 Apply 什么也发不出去"]
+
+
+@pytest.mark.parametrize("has, address, says", [(b"%PDF-1.4 another resume, same name", "", "不是刚传的那份简历"), (b"%PDF-1.4", "?never", "还是坏的")])
+def test_a_resume_the_site_cannot_read_and_no_way_on(form, server, has, address, says):
+    page, ctx, a = form
+    server[0].has = has
+    page.goto(server[1] + address)
+    with pytest.raises(Failed, match=says):
+        a.prepare(page, ctx)
+
+
+def test_a_page_without_that_program_is_not_broken(form):
+    page, ctx, a = form
+    page.set_content(LONG)
+    assert not sf_form._dead(page) and not any("画到一半" in p for p in a.check(page, forms.snapshot(page, a.root), ctx))
+
+
+HOME = "https://career5.successfactors.eu"
+PRIVACY = f"POST {HOME}/xi/ajax/remoting/call/plaincall/rcmDpcsControllerProxy.getDpcs2Config.dwr"
+
+
+@pytest.mark.parametrize("sent, form_there, wizard, kept", [
+    ([], True, None, True), ([PRIVACY, "POST https://matomo.example/matomo.php"], True, None, True),
+    ([PRIVACY, f"POST {HOME}/xi/ajax/remoting/call/plaincall/rcmHybridJobApplicationControllerProxy.applyJob.dwr"], True, None, False),
+    ([f"POST {HOME}/portalcareer"], True, None, False), ([f"POST {HOME}/something/new"], True, None, False),  # no telling
+    (["POPUP about:blank"], True, None, False), (["POST https://career8.successfactors.com/x"], True, None, False),  # a second window, another of its servers
+    (["POST https://careers.acme.com/xi/ajax/remoting/call/plaincall/rcmHybridJobApplicationControllerProxy.applyJob.dwr"], True, None, False),
+    ([], False, None, False), ([], True, {"step": 1}, False)])
+def test_when_it_is_certain_that_nothing_was_sent(sent, form_there, wizard, kept):
+    snap = SimpleNamespace(url=f"{HOME}/portalcareer?x=1", wizard=wizard, buttons=[{"text": "Apply", "dom": "9:_submitBtn"}] if form_there else [])
+    assert sf.SuccessFactors().kept_back(snap, sent) is kept and not sf.SuccessFactors().kept_back(None, sent)
+
+
+def test_what_a_page_sends_and_what_breaks_on_it(form, server):
+    page = form[0]
+    page.goto(server[1])
+    net = forms.traffic(page)
+    page.evaluate("() => { fetch('/a?secret=1', {method: 'POST', body: 'x'}).catch(() => 0); fetch('/b').catch(() => 0); navigator.sendBeacon('/c#d'); setTimeout(() => { null.length }, 0); }")
+    page.wait_for_timeout(500)
+    home = server[1].removesuffix("/portalcareer")
+    assert sorted(net.sent) == [f"POST {home}/a", f"POST {home}/c"] and len(net.broke) == 1 and "null" in net.broke[0]
+
+
+def test_what_the_site_made_of_the_resume_and_nobody_said(form, monkeypatch):
+    """An employer's "Current Title" was a role in a club and the "Current Company" a course project. An employer's 130 skills
+ had "Strength Training" among them, an interest, and more than 100 are not taken."""
+    page, ctx, a = form
+    page.set_content("""<div id=rcmJobApplicationCtr><div class=RCMFormField><label for=a>Current Title:</label><input id=a value="Team Leader"></div><div class=RCMFormField><label for=b>Current Company or Employer</label>
+      <input id=b value="FLIGHT DATA"></div><div class=RCMFormField><label for=c>Current City</label><input id=c value=Austin></div><div id=k></div><script>
+      for (const s of ["Python Programming Language", "Strength Training", "Apache Hive", "R (Programming Language)", "Sales", "Sales", "Fuel Cell"]) { const b = document.createElement("button"); b.className = "x candidateSkillToken";
+        b.innerHTML = `<span>x</span><span data-component-name="ObjectStatusTextContainer">${s}</span><span>Informative entry</span>`; b.onclick = () => setTimeout(() => b.remove(), 150); k.append(b); }</script></div>""")
+    monkeypatch.setattr(answers, "resume_skills", lambda kind: ["Python", "SQL", "R", "Hive"])
+    a._blank_rows(page, ctx)
+    a._own_skills(page, ctx)
+    assert page.evaluate("[a.value, b.value, c.value]") == ["", "", "Austin"]
+    assert page.evaluate(sf_form._SKILLS_JS) == ["Python Programming Language", "Apache Hive", "R (Programming Language)"]
+
+
+@pytest.mark.parametrize("how, left_first, left_then", [("folded", ["Fuel Cell", "SQL", "Sales"], ["SQL"]), ("stuck", ["Fuel Cell", "SQL", "Sales"], ["Fuel Cell", "SQL", "Sales"])])
+def test_a_skill_that_cannot_be_taken_out_does_not_cost_the_job(form, monkeypatch, how, left_first, left_then):
+    """In a folded section the click ran into its time limit and the job failed; a click without effect was tried again for
+    every name, six minutes and more for 110 of them."""
+    page, ctx, a = form
+    page.set_content("""<div id=k></div><script>window.stuck = %s;
+      for (const s of ["Fuel Cell", "SQL", "Sales"]) { const b = document.createElement("button"); b.className = "candidateSkillToken";
+        b.innerHTML = `<span data-component-name="ObjectStatusTextContainer">${s}</span>`; b.onclick = () => window.stuck || b.remove(); k.append(b); }
+      if (!window.stuck) k.style.display = "none"; </script>""" % ("true" if how == "stuck" else "false"))
+    monkeypatch.setattr(answers, "resume_skills", lambda kind: ["Python", "SQL"])
+    began = time.monotonic()
+    a._own_skills(page, ctx)
+    assert page.evaluate(sf_form._SKILLS_JS) == left_first and time.monotonic() - began < 8
+    page.evaluate("() => { k.style.display = '' }")
+    said = a.check(page, forms.snapshot(page, a.root), ctx)
+    assert page.evaluate(sf_form._SKILLS_JS) == left_then
+    assert any("Fuel Cell" in p and "去不掉" in p for p in said) == (how == "stuck"), "it doesn't go out with skills nobody has"
+
+
+def test_skills_the_site_draws_after_the_resume_was_put_in(form, monkeypatch):
+    page, ctx, a = form
+    page.set_content("""<div id=k></div><script>
+      window.draw = () => { for (const s of ["Fuel Cell", "SQL"]) { const b = document.createElement("button"); b.className = "candidateSkillToken";
+        b.innerHTML = `<span data-component-name="ObjectStatusTextContainer">${s}</span>`; b.onclick = () => b.remove(); k.append(b); } }</script>""")
+    monkeypatch.setattr(answers, "resume_skills", lambda kind: ["Python", "SQL"])
+    a._own_skills(page, ctx)
+    page.evaluate("() => draw()")
+    assert not any("技能" in p for p in a.check(page, forms.snapshot(page, a.root), ctx))
+    assert page.evaluate(sf_form._SKILLS_JS) == ["SQL"]
+
+
+def test_a_box_that_expects_a_number(form):
+    """Aramark: "$16 per hour" stood in the box and "Salary expectations: is a required field" came back."""
+    page, ctx, a = form
+    page.set_content("""<div id=rcmJobApplicationCtr><label for=a>Salary expectations:</label><input id=a title="Salary expectations:
+      Salary expectations: is required (expected a number)"><label for=b>Nickname</label><input id=b title="Nickname: is required"></div>""")
+    assert [f["kind"] for f in forms.snapshot(page, a.root).fields] == ["number", "text"]

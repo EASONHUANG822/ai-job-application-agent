@@ -269,6 +269,20 @@ def test_a_filled_reference_is_kept(site):
     assert not Dayforce()._fold_references(page) and page.locator("#reference-0").count()
 
 
+@pytest.mark.parametrize("needed", [True, False])
+def test_paylocity_says_on_its_first_page_that_it_wants_a_reference(site, needed):
+    """Naples Soap, Prolific, Heatherwood: "Reference 1" three steps on is a bare "Name", which got the applicant's own."""
+    where = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1"
+    page = site({where: "<script>window.pageData = {customJobApplication: {referencesRequired: %s}}</script>%s" % (str(needed).lower(), FORM)})
+    page.goto(where)
+    assert not Adapter().prepare(page, job(profile={"references": [{"name": "Ann Lee"}]}))
+    if needed:
+        with pytest.raises(Blocked, match="推荐人.*请手动投"):
+            Adapter().prepare(page, job())
+    else:
+        assert not Adapter().prepare(page, job())
+
+
 def test_a_dialog_asking_for_the_resume_first_gets_it(site, tmp_path):
     pdf = tmp_path / "Resume.pdf"
     pdf.write_bytes(b"%PDF")

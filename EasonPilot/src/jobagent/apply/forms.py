@@ -450,16 +450,27 @@ _FRESH_OPTIONS_JS = """() => [...document.querySelectorAll('[data-ja-opt]')]
 STEADY = 300  # ms a list has to stay the same: Workday draws the hits a few at a time
 
 
+def bare(url: str) -> str:
+    """An address without what may be private in it: SuccessFactors puts the key to the login behind the "?" (_s.crb)."""
+    return re.split(r"[?#;]", url, maxsplit=1)[0]
+
+
 class _Traffic:
-    """What the page itself is asking its server (fetch, XHR, the next page): how many questions so far, and since when none is open."""
+    """What the page itself is asking its server (fetch, XHR, the next page): how many questions so far, and since when none is open.
+    `sent`: everything that carried something off this computer, address only. `broke`: the errors of the page's own program."""
 
     def __init__(self, page: Page) -> None:
         self.open, self.started, self.marked, self.last = {}, 0, 0, time.monotonic()
+        self.sent, self.broke = [], []
         page.on("request", self._sent)
+        page.on("popup", lambda p: self.sent.append(f"POPUP {bare(p.url)}"))  # what a second window sends doesn't show here
+        page.on("pageerror", lambda e: self.broke.append(re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "…", str(e).split("\n")[0])[:200]))
         page.on("requestfinished", self._over)
         page.on("requestfailed", self._over)
 
     def _sent(self, r) -> None:
+        if r.method != "GET" or bare(r.url).endswith(".dwr"):  # a call to SuccessFactors' server, whichever way it goes
+            self.sent.append(f"{r.method} {bare(r.url)}")
         if r.resource_type in ("xhr", "fetch", "document"):
             self.open[r] = time.monotonic()
             self.started += 1
@@ -694,9 +705,10 @@ def school_named(a: str, b: str) -> bool:
 # What a school list calls "my school isn't here": usually "Other"; Eversource asks for "Not Found"
 UNLISTED_SCHOOL = ["Other", "Not Found", "Not Listed", "School Not Listed", "Other - Not Listed"]
 _UNLISTED_RE = re.compile(r"^((the|my|school|university|college)( is)? )?others?\b(?! university college$)|\bnot (listed|found|(on|in) (the |this |our )?list)\b")
-_FILLER = set("other others my your the a an this our school schools university universities college colleges institution institutions institute is was not listed found on in list "
+_FILLER = set("other others my your the a an this our school schools university universities univ college colleges institution institutions institute is was not listed found on in list "
               "please specify provide enter type write state name its below above next field box manually or and of if here".split())
 _US = {"united states", "united states america", "united states of america", "usa", "us", "u s", "u s a", "america"}
+_ABROAD = {"foreign", "foreign country", "international", "non us", "non u s", "outside us", "outside u s", "outside united states"}
 
 
 def _besides_other(text: str) -> str | None:
@@ -717,7 +729,9 @@ def unlisted_option(f: dict, texts: list[str]) -> str | None:
 : the one for the school's own country, else one that names no place at all."""
     home = norm(f.get("school_country") or "")
     same = (_US if home in _US else {home}) - {""}
-    return next((t for t in texts if _besides_other(t) in same), None) or next((t for t in texts if is_unlisted_school(t)), None)
+    return next((t for t in texts if _besides_other(t) in same), None) or \
+        (home and home not in _US and next((t for t in texts if _besides_other(t) in _ABROAD), None)) or \
+        next((t for t in texts if is_unlisted_school(t)), None)  # An employer: "Other Foreign School" beside "Other US School"
 
 
 # Majors many discipline lists leave out, and the broader fields they sit in. Earlier picks of the closest field were accepted.
@@ -776,8 +790,7 @@ def _fill_combobox(page: Page, f: dict, value: str) -> str | None:
         for fallback in UNLISTED_SCHOOL:
             close_list(page)
             got = []
-            pick = lambda texts: got.append(next((t for t in [best_option(fallback, texts, fuzzy=False)]  # noqa: B023, E731
-                                                  if t and is_unlisted_school(t)), None)) or got[-1]
+            pick = lambda texts: got.append(unlisted_option(f, texts)) or got[-1]  # noqa: B023, E731 - "OTHERS" too (Hyundai, 2026-12-27)
             if _fill_combobox_once(page, f, fallback, True, pick) is None:
                 log.info("   「%s」的列表里没有「%s」，选了「%s」", (f.get("label") or "")[:50], value[:40], got[-1])
                 f["picked"] = got[-1]

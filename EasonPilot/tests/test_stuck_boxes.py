@@ -121,6 +121,11 @@ def test_nobody_is_made_up_as_a_reference():
     assert answers.of_a_reference(page) == {"a", "e", "b"}
     needed = answers.plan(page[1:4], None, profile(), None, None, page=page)
     assert needed.items == [] and needed.unknown == ["Name（要一位推荐人）"]
+    # Western Midstream: "Phone #" comes after "Years Known" and got the applicant's own number
+    person = ["Association", "Occupation", "Years Known", "Address", "City / State / Zip", "Phone #", "E-Mail"]
+    page = [box(str(i), label) for i, label in enumerate(["Mobile Phone #", "Permanent Address", "Reference Name 1", *person, "Reference Name 2", *person,
+                                                          "Electronic Signature (Enter Full Name):", "Today's Date", "Phone #"])]
+    assert answers.of_a_reference(page) == {"2", "4", "6", "7", "8", "9", "10", "12", "14", "15", "16", "17"}
 
 
 def test_the_second_field_of_study_alone_is_the_second_school_s():

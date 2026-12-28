@@ -171,7 +171,8 @@ _OFFER = re.compile(r"(?i)visa sponsorship offered: yes|sponsorship\b[^.\n]{0,40
                     r"\b(we|will|can|do|happy to|able to|company) (also )?(offer|provide|sponsor|support)s?\b[^.\n]{0,40}(sponsorship|\bvisas?\b|h-?1b)")
 _NO_OFFER = re.compile(r"(?i)\b(no|not|n't|cannot|unable|unavailable|without|never|nor|neither|may|ineligible|limited|if|unless|only)\b|n[’']t\b")
 # An employer: "Do you require work authorization / sponsorship to work in …?"; not "sponsorship for work authorization"
-_NAMES_PERMIT = re.compile(r"(?i)\b(need|requir)\w*\b[^?.]{0,60}\bwork (authori[sz]ation|permit)\s*(/|or|and/or)\s*(an? )?(\w+ )?sponsor")
+# nor "… work authorization or visa sponsorship from AECC or AECI": the school gives the CPT, the employer nothing
+_NAMES_PERMIT = re.compile(r"(?i)\b(need|requir)\w*\b[^?.]{0,60}\bwork (authori[sz]ation|permit)\s*(/|or|and/or)\s*(an? )?(\w+ )?sponsor(?!\w* (from|by) ((?-i:[A-Z])|us\b|our\b|the (company|employer)|this (company|employer)))")
 # An employer: "Can you legally work in the United States without sponsorship?": asked the other way round
 _CAN_WORK = re.compile(r"(?i)\b(can|could|able to|ability to|right to|eligible to|allowed to|permitted to)\b(?! not)[^?.]{0,40}\bwork\b(?:[^?.]|\bu\.\s?s\.(\s?a\.)?){0,80}?\bwithout\b")
 # "Candidates must be able to work here without sponsorship. Will you require sponsorship?": the question is the second one
@@ -378,7 +379,9 @@ _STATUS_THEN_NEED = re.compile(r"(?i)\b(f[- ]?1|opt|cpt)\b[^?]{0,140}\b(but will
                                # An employer: "even if you currently have U.S. employment authorization (for example, through F-1 … (OPT) or … (CPT)), you will require sponsorship in the future"
                                r"\beven if you currently (have|hold)\b(?:(?!sponsor)[^?]){0,120}\b(f[- ]?1|opt|cpt)\b(?:(?!sponsor|\bor (?:you|if)\b)[^?]){0,60}\byou will (require|need) ((employment |work )?visa |employer |company |employment )?sponsorship in the future\b|"
                                # Pulte: "(e.g. H-1B visa status, or F-1 needing conversion to H-1B or TN)"
-                               r"\bf[- ]?1\b( visa| status)* (needing|requiring|that (needs?|requires?)) (a )?(conversion|change|transfer) to (an? )?(h-?1b|tn)\b")
+                               r"\bf[- ]?1\b( visa| status)* (needing|requiring|that (needs?|requires?)) (a )?(conversion|change|transfer) to (an? )?(h-?1b|tn)\b|"
+                               # Take-Two: "including shifting from a student visa (like F-1 OPT or CPT) to an employer-sponsored status (like H-1B)"
+                               r"\b(shift|mov|chang|transition|switch|convert)ing from an? (student (visa|status)|f[- ]?1)\b[^?.]{0,60}?\bto an? (employer|company)[- ]sponsored\b")
 
 
 def _names_own_status(label: str, wa: dict) -> bool:
@@ -875,6 +878,16 @@ def resume_skills(kind: str | None) -> list[str]:
             if item and item not in out:
                 out.append(item)
     return out
+
+
+_SKILL_MAKER = re.compile(r"(?i)\(.*?\)|\b(apache|cloudera|microsoft|ms|programming|language)\b")
+
+
+def names_skill(kind: str | None, skill: str) -> bool:
+    """Whether that resume lists the skill, whatever more a site calls it: "Python Programming Language", "Apache Hive". Elsewhere
+    in it doesn't count: "strength training" is an interest, "fuel cell" somebody else's business."""
+    bare = lambda s: norm(_SKILL_MAKER.sub(" ", s))  # noqa: E731
+    return bool(bare(skill)) and bare(skill) in {bare(s) for s in resume_skills(kind)}
 
 
 def _resume_source(kind: str | None) -> Path:
@@ -1425,6 +1438,11 @@ _WHICH_SCHOOL = re.compile(r"(?i)^(?!.*(?:high school|career fair|\bevents?\b|in
                            r"|^(please )?(pick|select|choose) (your |the |an? )?(school|college|university)\W*$")  # An employer: "Pick school:", after its first letter
 # "… further information as requested by our immigration counsel to help assess … your request for sponsorship?"
 _WILLING_TO_TELL = re.compile(r"(?i)^\W*(would|are|will) you (be )?willing to (provide|share|give|supply|submit)\b[^?]{0,40}\b(information|details|documents?|documentation)\b")
+_NO_PERMIT_YET = re.compile(r"(?i)^\W*no (current |valid |active |existing )*(u\.?s\.? )?(work|employment) (authori[sz]ation|permit|visa)\W*$")
+# a status the applicant can pick: "F-1 Student", "Student visa (CPT/OPT eligible)". "F-1 with OPT" is none: no OPT is held
+_MY_STATUS = re.compile(r"(?i)\bcpt\b|\bstudent\b|\bf-?1\b(?!.*\bopt\b)")
+# a "No" that says what it means: "NO: If you do not have any active, legal authorization …", "No, I will need sponsorship"
+_NO_BECAUSE = re.compile(r"(?i)^\W*no\b.*\b(authori[sz]ation|permit|visa|sponsor\w*|cpt|student)\b")
 _CLAIMS_VETERAN = re.compile(r"(?i)\bidentify as (a|one or more)\b.*veteran|\bi am a (protected )?veteran\b")
 
 
@@ -1478,6 +1496,13 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
                for pat, want in _sensitive_rules(p) if pat.search(label) and not (pat is _CITIZEN_OR_PR and _CITIZEN_OR_RIGHT.search(label))]
     if _RIGHT_TO_WORK.search(label) and not matched:  # beside a question about citizenship or sponsorship, that one decides
         matched = [(_AUTHORIZED, _yn(wa["authorized_to_work_in_us"]))]
+    if [pat for pat, _ in matched] == [_AUTHORIZED] and not wa.get("holds_work_permit") and f.get("kind") in CHOICE_KINDS:
+        yes = [o for o in f.get("options") or [] if norm(o).split(" ")[0] == "yes"]
+        if not yes and _NO_PERMIT_YET.match(str(value)) and not any(_MY_STATUS.search(o) for o in f.get("options") or []):
+            return None  # An employer: a list of statuses, "US Citizen" to "TN Visa Holder", without a plain F-1; its last one is true
+        # a bare "No" beside "Yes (US Citizen or Green Card Holder)" stays the applicant's to decide (Coco Robotics)
+        if yes and all(_claims_permit(label, o) for o in yes) and _NO_BECAUSE.match(str(value)):  # Etched: "YES: If you currently hold a valid work permit (such as OPT, CPT …)"
+            matched = [(_AUTHORIZED, "no")]
     expect = {want for _, want in matched}
     if [pat for pat, _ in matched] == [_AUTHORIZED] and _PERMANENT.search(label):
         expect = {_yn(p["work_authorization"].get("permanent_or_indefinite", False))}  # permanent / indefinite status
@@ -1677,6 +1702,7 @@ _REFERENCE = re.compile(r"^(reference type|type of reference|(personal|work|prof
                         r"relationship( to (you|applicant|the applicant))?)$")
 _OF_A_PERSON = re.compile(r"^(full )?name$|^(phone|telephone|e ?mail)( (number|address))?$")
 _THEIR_JOB = re.compile(r"^(company|employer|organi[sz]ation|occupation|(job )?title|position)( (name|job|title))?$")
+_THEIR_PLACE = re.compile(r"^((street |mailing )?address( \d)?|city( state)?( zip)?( code)?|state|zip( code)?)$")
 
 
 def of_a_reference(fields: list[dict]) -> set[str]:
@@ -1693,11 +1719,15 @@ def of_a_reference(fields: list[dict]) -> set[str]:
         # An employer asks last, after six boxes: name, company, phone, e-mail, occupation. The first person got the applicant's name
         while near >= max(0, n - 8) and all(_OF_A_PERSON.match(x) or _THEIR_JOB.match(x) for x in labels[near + 1:n]):
             near -= 1
-        if (start := next((i for i in (*range(n, max(-1, near), -1), n + 1, n + 2) if i < len(labels) and re.match(r"^((full|reference) )?name$", labels[i])), None)) is not None:
+        if (start := next((i for i in (*range(n, max(-1, near), -1), n + 1, n + 2) if i < len(labels) and re.match(r"^((full|reference) )?name( \d)?$", labels[i])), None)) is not None:
             if own and (len(about) < 2 or any(f.get("kind") == "file" for f in fields[start:n])):
                 continue
-            out |= {f["id"] for i, (f, x) in enumerate(zip(fields, labels)) if start <= i < max(start + 5, n)
-                    and (_OF_A_PERSON.match(x) or x == "reference name" or i < n and _THEIR_JOB.match(x))}
+            end, named = max(start + 5, n), re.search(r"reference|\d", labels[start])
+            # "Reference Name 1", "Association", "Occupation", "Years Known", "Address", "City / State / Zip", then "Phone #"
+            while named and end < len(labels) and (_OF_A_PERSON.match(labels[end]) or _THEIR_PLACE.match(labels[end])):
+                end += 1
+            out |= {f["id"] for i, (f, x) in enumerate(zip(fields, labels)) if start <= i < end
+                    and (_OF_A_PERSON.match(x) or x == labels[start] or i < n and _THEIR_JOB.match(x) or named and _THEIR_PLACE.match(x))}
     return out
 
 
