@@ -52,6 +52,7 @@ HOW = {
     "workable": ("first", "不用注册；点提交时网站自己做真人检查，多半不用点。先投一家看能不能过"),
     "successfactors": ("check", "程序会注册、会填，PACCAR、AMETEK、NYPA 投成过；每家的表不一样，质检看过才写进 allowed_sites"),
     "avature": ("go", "程序会注册、会填，2026-12-28 起投成过 10 份左右"),
+    "cornerstone": ("go", "不用注册，程序会填，2026-12-28 投成过 3 份（Henkel、MACOM、Barge）"),
     "taleo": ("check", "程序会进会填；还没有一家投成过"),
     "ukg": ("person", "每家公司注册的最后一页点一次“我是真人”（register.py --headed 编号），以后程序自己登录、自己填"),
     "jazzhr": ("person", "程序填好后弹窗，点一下“我不是机器人”"),

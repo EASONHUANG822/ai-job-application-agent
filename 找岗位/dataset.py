@@ -29,7 +29,7 @@ import sponsor
 from jobagent import jd
 
 DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
-SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "bamboohr", "greenhouse", "ashby")  # 程序真投成过的
+SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "bamboohr", "greenhouse", "ashby")  # 程序真投成过的
 LISTED = ("workday", "greenhouse", "ashby")  # 招聘页名单.json 里收的系统
 STALE = 4  # 数据集几天没重新看过的，可能已经关了
 TAKEN = (board.NEW, board.QUEUED, board.APPLYING, board.DONE, board.UNSURE, board.BY_HAND)
