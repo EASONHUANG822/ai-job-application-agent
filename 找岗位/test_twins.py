@@ -42,6 +42,10 @@ def same(x, y):
     ({"url": ORACLE + "210803936", "jd": "short"}, {"url": "https://jobs.beta.com/job/Data-Intern-Austin/210803936/", "company": "Beta"}),  # 编号和标题一样，有一条没正文
     ({"url": "https://careers.acme.com/gb/en/apply?jobSeqNo=ACMEGBJR101596EXTERNALENGB&step=1", "title": "Quant", "jd": ""}, {"url": WD + "JR101596", "title": "Strategy Intern"}),
     ({"url": CSOD.format("acme") + "requisition/90768/application?c=acme", "title": "Business Analytics Intern, Hair", "jd": ""}, {"url": CSOD.format("acme") + "home/requisition/90768?c=acme&source=x", "title": "Business Analytics Intern", "jd": ""}),
+    ({"url": "https://acme.clearcompany.com/careers/jobs/8b425b51-f476-aba3-c98b-5010c0a61973/apply?source=x", "title": "Software Engineer Intern"},
+     {"url": "https://apply.clearcompany.com/acme?jobId=8B425B51-f476-aba3-c98b-5010c0a61973", "title": "Web Development Intern", "company": "Acme Development", "jd": OTHER}),
+    ({"url": "https://careers.acme.com/jobs/619654-operations-analyst-intern", "title": "Operations Analyst Intern", "company": "Acme.com"},
+     {"url": "https://careers.acme.com/jobs/619654-operations-analyst-intern?ats=teamtailor", "title": "Robot Operations Analyst Intern", "company": "Acme Robotics", "jd": OTHER}),  # 有的带记号，有的没带
     ({"title": "Data Intern (Summer 2027)", "location": "纽约", "jd": "自己投的，没有正文"}, {"title": "Data Intern", "location": "New York, NY"}),  # 他自己投过的常常没正文
 ])
 def test_the_same_job_is_recognised_however_it_is_listed(x, y):

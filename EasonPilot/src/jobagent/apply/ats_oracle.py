@@ -24,7 +24,8 @@ from playwright.sync_api import Page
 from .. import config
 from ..resume import description, structured
 from . import resume_fill
-from .adapters import _APPLIED, _CLOSED, Adapter, Blocked, Failed, Skip, already_applied_reason, dismiss_cookies, keep_posting
+from .adapters import (_APPLIED, _CLOSED, Adapter, Blocked, Failed, Skip, already_applied_reason, click_through, dismiss_cookies,
+                       keep_posting)
 from .forms import Snapshot, best_option, click_option, fill_field, is_empty, load_dropdown_options, norm, snapshot, visible_option_texts
 from .mail import Mailbox, _arrived, _close_name, _peek
 
@@ -544,7 +545,7 @@ class Oracle(Adapter):
             ctx.qa.append({"label": text, "kind": "checkbox_single", "value": "勾选", "basis": "rule", "error": None, "nth": 0})
             log.info("   勾选了申请条款：%s", text[:80])
         ctx.oracle_asked = datetime.now(timezone.utc)
-        page.get_by_role("button", name=re.compile(r"^next$", re.I)).last.click(timeout=10000)
+        click_through(page, page.get_by_role("button", name=re.compile(r"^next$", re.I)).last)
 
     def _give_code(self, page: Page, ctx, refused: list) -> None:
         """An address this employer has seen before: type the code it has just sent there."""
@@ -576,7 +577,7 @@ class Oracle(Adapter):
             page.wait_for_timeout(600)
             go = page.get_by_role("button", name=re.compile(r"^(verify|confirm|submit|continue|next)$", re.I))
             if page.locator(PIN).count() and go.count():
-                go.last.click(timeout=8000)
+                click_through(page, go.last, 8000)
             for _ in range(80):
                 page.wait_for_timeout(250)
                 if refused:

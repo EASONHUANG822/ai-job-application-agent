@@ -32,6 +32,17 @@ def test_a_cookie_notice_over_the_button_is_closed_and_the_button_pressed(page, 
     assert page.evaluate("[window.hit, window.sent]") == [hit, 1]
 
 
+def test_a_button_an_adapter_finds_itself_too(page):
+    """Mayo Clinic, on Oracle: "I AGREE" / "I DECLINE" over Next."""
+    page.set_content(FORM + BAR % ("We and our partners use technologies such as cookies to deliver relevant advertising.", "<button type=button>I AGREE</button><button type=button>I DECLINE</button>"))
+    page.evaluate("document.getElementById('go').removeAttribute('data-ja-id')")
+    adapters.click_through(page, page.get_by_role("button", name="Apply"), 700)
+    assert page.evaluate("[window.hit, window.sent]") == ["I DECLINE", 1]
+    page.set_content(FORM + BAR % ("Are you sure?", "<button type=button>OK</button>"))
+    with pytest.raises(PlaywrightError, match="intercepts pointer events"):
+        adapters.click_through(page, page.get_by_role("button", name="Apply"), 700)
+
+
 @pytest.mark.parametrize("words, buttons", [
     ("Are you sure you want to leave? Your changes are lost.", "<button type=button>OK</button>"),
     (COOKIES, "<label>Email<input></label><button type=button>Accept</button>"),

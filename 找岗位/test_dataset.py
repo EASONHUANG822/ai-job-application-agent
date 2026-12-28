@@ -1,8 +1,10 @@
 """dataset.py：公开数据集里挑岗位。都是编的数据，不联网。"""
 import board
 import dataset as d
+import find_jobs
 import more_boards
 import pytest
+from jobagent import rules
 from test_board import b  # noqa: F401
 from test_line import home  # noqa: F401
 from test_more_boards import wants  # noqa: F401
@@ -24,6 +26,13 @@ def test_only_fresh_american_internships(change, kept):
     assert bool(d.posting("workday", row(**change), "2026-12-23")) is kept
 
 
+def test_a_teamtailor_job_on_the_employers_own_address_is_marked():
+    """careers.robot.com/jobs/619654-… 光看网址认不出是 Teamtailor，投递的时候就不知道怎么填：加上记号。"""
+    urls = ("https://careers.beta.example/jobs/619654-data-intern", "https://careers.beta.example/jobs/619654-data-intern?x=1", "https://beta.teamtailor.com/jobs/619654-data-intern")
+    got = [d.posting("teamtailor", row(url=u), "2026-12-23")["url"] for u in urls]
+    assert got == [urls[0] + "?ats=teamtailor", urls[1] + "&ats=teamtailor", urls[2]] and {rules.detect_ats(u) for u in got} == {"teamtailor"}
+
+
 def test_no_employer_gets_more_than_its_share_and_2027_goes_first():
     new = [{"company": "Acme, Inc.", "title": t, "url": f"https://x.example/{t}"} for t in ("A Intern", "B Intern", "C Intern 2027")]
     had = [{"company": "Acme", "url": "https://x.example/0", "status": s, "ats": "workday"} for s in (board.DONE, board.DROPPED)]
@@ -43,6 +52,19 @@ def test_the_text_comes_from_the_dataset_not_from_the_site(wants, monkeypatch): 
     new, pages, _ = more_boards.sift([d.posting("workday", row(), "2026-12-23"), d.posting("avature", row(url="https://careers.beta.example/JobDetail/7", company="Beta", title="Data Science Intern"), "2026-12-23")], wants, plan, reader=d.with_text)
     assert [j["jd"] for j in new] == ["Master students welcome"] * 2
     assert ("workday", "acme.wd5.myworkdayjobs.com/Careers") in pages
+
+
+def test_half_a_text_is_not_used(wants, monkeypatch, tmp_path):  # noqa: F811
+    """Cornerstone 在数据集里只有半截正文，“只收本科生”不在里面：正文留空，也不放进当天的缓存，find_jobs 才会去官网读全文。"""
+    found = [d.posting(s, row(url=u, company=c), "2026-12-23") for s, u, c in (("cornerstone", "https://beta.csod.com/ux/ats/careersite/4/home/requisition/7?c=beta", "Beta"), ("workday", row()["url"], "Acme"))]
+    new, _, _ = more_boards.sift(found, wants, {"Workday进得去的机房": ["wd5"]}, reader=d.with_text)
+    new = d.without_half(new)
+    assert {j["company"]: j["jd"] for j in new} == {"Beta": "", "Acme": "Master students welcome"}
+    monkeypatch.setattr(find_jobs, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(find_jobs, "WEB_JOBS", tmp_path / "none.json")
+    monkeypatch.setattr(more_boards.boards, "save_found", lambda jobs: None)
+    more_boards.add(new)
+    assert [p.stem for p in (tmp_path / "cache").iterdir()] == [rules.job_id(row()["url"])]
 
 
 def test_a_job_without_its_text_gets_it_from_the_dataset(b):  # noqa: F811

@@ -222,7 +222,7 @@ def check_agreements(job: dict, sheet: dict) -> list[str]:
     said = [s for s in sheet.get("binds") or [] if not (answers._agreed(s, job["company"]) or answers.in_agreed_terms(s) or _declined(s, sheet))]
     if not said or answers.agreed_with(job["company"]):
         return []
-    return [f"声明里有约束力的条款，要你同意才能签：“{said[0]}”" + (f"（还有 {len(said) - 1} 句）" if len(said) > 1 else "")]
+    return [f"声明里有约束力的条款，要你同意才能签：“{said[0][:300]}”" + (f"（还有 {len(said) - 1} 句）" if len(said) > 1 else "")]
 
 
 def check(job: dict, row, sheet: dict, llm=None) -> tuple[list[str], list[str]]:

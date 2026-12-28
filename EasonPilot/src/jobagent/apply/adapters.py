@@ -119,6 +119,19 @@ def press_through(page: Page, btn: dict) -> None:
         click_button(page, btn)
 
 
+def click_through(page: Page, loc, timeout: int = 10000) -> None:
+    """press_through for a button an adapter finds itself: Mayo Clinic's "I DECLINE" window lay over Oracle's Next."""
+    try:
+        loc.click(timeout=timeout)
+    except PlaywrightError as e:
+        if not landed_elsewhere(e):
+            raise
+        mark = loc.evaluate("(e) => e.dataset.jaId || (e.dataset.jaId = 'ja-covered')", timeout=3000)
+        if not close_cover(page, {"id": mark, "text": (loc.inner_text(timeout=3000) or "").strip()}):
+            raise
+        loc.click(timeout=timeout)
+
+
 # What lies over a button, when that is a notice about cookies fixed to the window and no form of its own: not the application's own
 # window, whose × throws it away. One that asks for more than cookies (terms, arbitration, marketing by e-mail) may be refused or closed, never agreed to
 _COVER_JS = """(id) => {
@@ -132,7 +145,7 @@ _COVER_JS = """(id) => {
   if (!fixed(box) || box.contains(e) || !/\\bcookies?\\b/i.test(box.innerText) || box.querySelector('textarea, select, input:not([type="checkbox"]):not([type="button"]):not([type="hidden"])')) return '';
   const words = (b) => (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
   const named = (rx) => [...box.querySelectorAll('button, a, [role="button"], input[type="button"]')].find((b) => b.offsetWidth && rx.test(words(b)));
-  const b = named(/^(reject|decline|deny|refuse)( all)?( cookies)?$|^(use |only )?(strictly )?(necessary|essential)( cookies)?( only)?$/i)
+  const b = named(/^(i )?(reject|decline|deny|refuse|do not accept)( all)?( cookies)?$|^(use |only )?(strictly )?(necessary|essential)( cookies)?( only)?$/i)
     || !/\\b(terms (of|and)|agreements?|arbitrat\\w*|waiv\\w*|class action|newsletters?|job alerts?|sms|(marketing|promotional|text) (e-?mails?|messages?|texts?|communications?|and (sms|text)))\\b/i.test(box.innerText)
       && named(/^(accept|allow)( all)?( cookies)?$|^(i )?(accept|agree)$|^(ok|okay|got it)$/i)
     || named(/^(close|dismiss|×|✕|x)$/i);
@@ -1493,7 +1506,7 @@ class Dayforce(Adapter):
         from .answers import binding_sentences
         text, asks = policy.first.inner_text(), " ".join(policy.first.locator("label").last.inner_text().split())
         if binds := binding_sentences(text):
-            raise Blocked(f"隐私声明里有约束力的条款，要你同意才能签：“{binds[0]}”")
+            raise Blocked(f"隐私声明里有约束力的条款，要你同意才能签：“{binds[0][:300]}”")
         if _FOR_ADS.search(asks):
             raise Blocked("页面弹出同意框，里面还要同意订阅职位推荐 / 营销邮件，agent 不替你同意，请手动投")
         policy.first.locator(_POLICY + '-agree-checkbox"]').check(timeout=5000)

@@ -26,11 +26,12 @@ import find_jobs
 import manager
 import more_boards
 import sponsor
-from jobagent import jd
+from jobagent import jd, rules
 
 DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
-SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "bamboohr", "greenhouse", "ashby")  # 程序真投成过的
+SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "bamboohr", "greenhouse", "ashby")  # 程序真投成过的
 LISTED = ("workday", "greenhouse", "ashby")  # 招聘页名单.json 里收的系统
+PARTIAL = ("cornerstone",)  # 数据集里的正文只有半截，“只收本科生”“要美国公民”常常不在里面
 STALE = 4  # 数据集几天没重新看过的，可能已经关了
 TAKEN = (board.NEW, board.QUEUED, board.APPLYING, board.DONE, board.UNSURE, board.BY_HAND)
 _US_LINK = re.compile(r"(?i)united-states|\bUSA?\b")
@@ -54,6 +55,8 @@ def posting(system: str, row: dict, oldest: str) -> dict | None:
     title, place, url = " ".join((row["title"] or "").split()), row["location"] or "", row["url"] or ""
     if not url or not sponsor.INTERN.search(title) or str(row["fetched_at"] or "9") < oldest or _INSIDE.search(url) or not american(place, row["country_iso"] or "", title, url):
         return None
+    if system == "teamtailor" and rules.detect_ats(url) != system:  # 挂在公司自己的网址上（careers.robot.com/jobs/619654-…），光看网址认不出是哪种系统
+        url += ("&" if "?" in url else "?") + "ats=teamtailor"
     return {"ats": system, "company": _ENTRY.sub("", (row["company"] or "").strip()), "title": title, "url": url, "location": place, "posted": str(row["posted_at"] or ""), "us": True,
             "from": f"公开职位数据集 stapply（{date.today()}）", "text": row["description"] or ""}
 
@@ -114,6 +117,11 @@ def with_text(j: dict, get=None) -> dict:
     return {**{k: v for k, v in j.items() if k != "text"}, "jd": more_boards.plain(j["text"])}
 
 
+def without_half(new: list[dict]) -> list[dict]:
+    """正文只有半截的系统，正文留空：放进总表的时候 find_jobs 会自己去官网读全文，已经关了的也在那里去掉。"""
+    return [{**j, "jd": ""} if rules.detect_ats(j["url"]) in PARTIAL else j for j in new]
+
+
 def fill_in(b, found, dry: bool = False) -> list[str]:
     """总表里还没有正文的（Workday 官网不让程序读，公开转载上也没有），数据集里有同一个岗位的就补上，tag.py 才能核对硬性条件。返回补了哪些。"""
     want = {_same(r["url"]): r for r in b.rows(board.NEW) if not (r["jd"] or "").strip()}
@@ -150,8 +158,8 @@ def main() -> None:
         found = (j for s in SYSTEMS for r in rows(folder / f"{s}.parquet") if (j := posting(s, r, oldest)))
         every, pages, why = more_boards.sift(found, wants, plan, reader=with_text)
         every = [{**j, "company": _NAMES.get(urlsplit(j["url"]).hostname or "") or j["company"]} for j in every]  # 总表里以前就写错的，sift 会照着写回来
-        new = cap(every, wants.rows, wants.most)
-        texts = fill_in(b, (r for s in SYSTEMS for r in rows(folder / f"{s}.parquet") if str(r["fetched_at"] or "9") >= oldest), a.dry)
+        new = without_half(cap(every, wants.rows, wants.most))
+        texts = fill_in(b, (r for s in SYSTEMS if s not in PARTIAL for r in rows(folder / f"{s}.parquet") if str(r["fetched_at"] or "9") >= oldest), a.dry)
         print("，".join(f"{k} {n}" for k, n in why.most_common()) + f"；每家最多 {wants.most} 个，留下 {len(new)} 个；补上正文 {len(texts)} 个")
         for j in new if a.dry else ():
             print(f"  {j['company']} — {j['title']}（{str(j['location'])[:40]}）{j['url']}")

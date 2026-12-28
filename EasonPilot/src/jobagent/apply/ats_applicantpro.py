@@ -16,9 +16,9 @@ from playwright.sync_api import Page
 from ..resume import structured
 from . import accounts
 from .adapters import Blocked, Failed, caption, settle
-from .answers import agreed_with, binding_sentences
+from .answers import _keep_terms, agreed_with, binding_sentences, in_agreed_terms
 from .ats_tidy import TidyAdapter
-from .forms import Snapshot
+from .forms import Snapshot, norm
 
 log = logging.getLogger("jobagent")
 
@@ -26,6 +26,16 @@ JOB = re.compile(r"(?i)^(https://[a-z0-9-]+\.(?:applicantpro|isolvedhire)\.com)/
 SIGNED_IN = 'a[href="/account/logout.php"]'
 POPUP = "#verify_contact_info_popup"
 NO_TEXTS, CELL = "2", "2"  # their lists' values for "don't text me" and "cell phone"
+A_REFERENCE = '[data-question-title^="Reference"]:not([type="radio"]):not([type="checkbox"])'
+
+
+def is_own(value: str, profile: dict) -> bool:
+    """The applicant's own name, phone or e-mail address."""
+    name, contact, said = profile["name"], profile["contact"], set(norm(value).split())
+    digits = lambda v: re.sub(r"\D", "", str(v or ""))[-10:]  # noqa: E731
+    firsts = [set(norm(str(name[k])).split()) for k in ("first", "preferred") if name.get(k)]
+    return any(first | set(norm(name["last"]).split()) <= said for first in firsts) or str(contact["email"]).casefold() in value.casefold() or \
+        len(digits(contact["phone"])) == 10 and digits(contact["phone"]) in re.sub(r"\D", "", value)
 
 
 def site(url: str) -> accounts.Site:
@@ -49,6 +59,16 @@ class ApplicantPro(TidyAdapter):
       if (!box) return false;
       for (const e of box.querySelectorAll('input.required, select.required, textarea.required')) {
         if (e.type !== 'hidden' && e.type !== 'radio' && e.type !== 'checkbox') did = set(e, 'aria-required', 'true') || did;
+      }
+      // "Reference #1", then a bare "Name:" and "Phone Number:": hers, not the applicant's (Group One Trading, 2026-12-28: the applicant
+      // stood there as their own reference, three times over)
+      for (const e of box.querySelectorAll('[data-question-title^="Reference"]:not([type="radio"]):not([type="checkbox"])')) {
+        const id = 'ja-ref-' + (e.id || e.name);
+        let l = document.getElementById(id);
+        if (!l) { l = document.createElement('span'); l.id = id; l.hidden = true; e.before(l); }
+        const name = 'Reference ' + ((e.id.match(/_(\d+)$/) || [])[1] || '') + ' — ' + e.dataset.questionTitle.replace(/^Reference\s*/, '');
+        if (l.textContent !== name) { l.textContent = name; did = true; }
+        did = set(e, 'aria-labelledby', id) || did;
       }
       // the empty form under the list of employers or schools: "Education 2", as everywhere else (Python says which one it is).
       // Not wanted, it is put away: a word in it and the site asks about unsaved information
@@ -88,6 +108,8 @@ class ApplicantPro(TidyAdapter):
     def relevant(self, f: dict) -> bool:
         if f["kind"] == "file" and self._sent:
             return False
+        if re.match(r"(?i)reference\b", f.get("label") or "") and not f.get("required"):
+            return False  # nobody is made up as one; where the site insists, _statement has stopped
         return f.get("label") != "Text Resume" and super().relevant(f)  # the same resume again, as words
 
     def submit_button(self, snap: Snapshot) -> dict | None:
@@ -125,11 +147,13 @@ class ApplicantPro(TidyAdapter):
         if self._read or not page.locator("#steps a.step").count():
             return
         self._read = True
-        if (people := self._view(page, "references")) and people.select_one("input.required"):
+        if (people := self._view(page, "references")) and people.select_one("input.required, select.required, textarea.required"):
             raise Blocked("这家必须填推荐人的姓名、电话和邮箱，资料里没有，请手动投")
         if (said := self._view(page, "disclosure")) is None:
             return
-        if (binds := binding_sentences(said.get_text("\n"))) and not agreed_with(ctx.row["company"]):
+        text = said.get_text("\n")
+        if (binds := [b for b in binding_sentences(text) if not in_agreed_terms(b)]) and not agreed_with(ctx.row["company"]):
+            _keep_terms({"label": f"Applicant Statement ({ctx.row['company']})", "terms": text})
             raise Blocked(f"申请声明里有约束条款，要你本人决定：{binds[0][:200]}")
         if said.select_one("canvas.pad"):
             raise Blocked("最后要用鼠标手写签名，请手动投")
@@ -154,7 +178,30 @@ class ApplicantPro(TidyAdapter):
         if self._contact(page):
             return True
         self._statement(page, ctx)
-        return super().handle_auth(page, snap, ctx) or self._pass_over(page, snap, ctx)
+        return super().handle_auth(page, snap, ctx) or self._own_reference(page, ctx) or self._pass_over(page, snap, ctx)
+
+    def _own_reference(self, page: Page, ctx) -> bool:
+        """The site keeps every step as it was left: the applicant, written in as three references by an earlier run, was still there
+        on the next one, and nobody looked, as the boxes may stay empty. True if some were emptied:
+        all of such a reference, and nothing of somebody else's. Each box is saved as it loses the focus, not by "Next"."""
+        boxes = [(e, (e.get_attribute("id") or "").rpartition("_")[2]) for e in page.locator(f"#landingStrip {A_REFERENCE}:not(select)").all() if e.is_visible()]
+        own = {n for e, n in boxes if is_own(e.input_value(), ctx.profile)}
+        held = [e for e, n in boxes if n in own and e.input_value()]
+        for e in held:
+            e.fill("", timeout=5000)
+            e.blur()
+        if held:
+            log.info("   推荐人那一栏还留着申请人自己（以前的草稿），清空了 %d 格", len(held))
+            page.wait_for_timeout(500)
+        return bool(held)
+
+    def check_before_submit(self, page: Page, ctx) -> list[str]:
+        """The step as the site has it now, whatever this run did there."""
+        said = []
+        if (kept := self._view(page, "references")) is not None:
+            own = [e for e in kept.select(A_REFERENCE) if is_own(str(e.get("value") or e.get_text() or ""), ctx.profile)]
+            said = [f"推荐人那一栏填的是申请人自己（{len(own)} 格）"] if own else [] if kept.get_text(strip=True) else ["推荐人那一步没有读到，不知道里面写着谁"]
+        return said + super().check_before_submit(page, ctx)
 
     def _pass_over(self, page: Page, snap: Snapshot, ctx) -> bool:
         """A step that asks nothing (the instructions, the resume once it is listed, a list that may stay empty)."""

@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from jobagent import resume
-from jobagent.apply import ats_cornerstone, forms, resume_fill, runner
+from jobagent.apply import answers, ats_cornerstone, forms, resume_fill, runner
 from jobagent.apply.adapters import Failed, Stalled, adapter_for
 from jobagent.apply.ats_cornerstone import Cornerstone
 
@@ -158,6 +158,22 @@ def test_the_employers_own_questions(show):
     assert not a.tidy(page), "the second look changes nothing"
 
 
+def test_a_disclaimer_is_read_with_its_yes_and_no(show):
+    """"Disclaimer", a text about a background report, then a bare Yes / No. Unread, it was answered No; and a
+    text that binds (arbitration) must be seen as well."""
+    page, a = show(rows="[]")
+    one = """<div class=p-view-applicationworkflowdisclaimeraction><h2>%s</h2><div class=p-htmlviewer role=document><p>%s</p></div>
+      <fieldset id=q%d role=radiogroup data-tag=DisclaimerRadioButtonList><label for=y%d><input type=radio id=y%d name=q%d value=yes>Yes</label>
+      <label for=n%d><input type=radio id=n%d name=q%d value=no checked>No</label></fieldset></div>"""
+    texts = [("Disclaimer", "I understand that Acme may obtain a background report with my consent."), ("Terms", "I agree that every dispute goes to binding arbitration.")]
+    page.evaluate("(h) => document.body.insertAdjacentHTML('beforeend', h)", "".join(one % (h, said, *[i] * 7) for i, (h, said) in enumerate(texts)))
+    assert a.tidy(page) and not a.tidy(page)
+    f = {k: v for k, v in read(page, a).items() if v["kind"] == "radio"}
+    assert [(k.split(" (")[0], v["note"], v["options"]) for k, v in f.items()] == [(h, said, ["Yes", "No"]) for h, said in texts]
+    report, court = f.values()
+    assert not answers.binds(report, "Yes", "Acme") and answers.binds(court, "Yes", "Acme") and not answers.binds(court, "No", "Acme")
+
+
 @pytest.mark.parametrize("title, cols, rows, first", [
     ("Professional References", ["Name*", "Company*", "Phone*"], [["", "", ""]], "Reference 1 — Name"),
     ("Certifications/Licenses", ["Certificate*", "Institution"], [["Cloud Practitioner", "Amazon"]], "Certifications/Licenses 1 — Certificate"),
@@ -304,11 +320,40 @@ def test_a_school_is_never_one_with_a_similar_name(show, last, want):
 
 
 @pytest.mark.parametrize("value, options, want", [
-    ("University of Michigan", ["Michigan State University", "Univ. of Michigan - Ann Arbor", "Univ. of Michigan, MI", "Other"], "Univ. of Michigan, MI"),
+    ("University of Michigan", ["Michigan State University", "Univ. of Michigan - Flint", "Univ. of Michigan, MI", "Other"], "Univ. of Michigan, MI"),
+    ("University of Michigan", ["University of Michigan-Dearborn", "Univ. of Michigan - Ann Arbor", "Other"], "Univ. of Michigan - Ann Arbor"),  # where the resume has it
     ("University of Michigan", ["Michigan University", "Western Univ of Michigan", "My school is not listed"], "My school is not listed"),
     ("University of Michigan", ["Michigan State University"], None)])
 def test_a_place_more_is_the_same_school(value, options, want):
     assert forms._school_option({"options": options}, value) == want
+
+
+@pytest.mark.parametrize("value, options, want", [
+    ("Lincoln University", ["Abraham Lincoln University", "University of Lincoln", "Other"], "Other"),
+    ("Lincoln University", ["Abraham Lincoln University", "Lincoln University in Elm City"], "Lincoln University in Elm City"),
+    ("Lincoln University in Elm City", ["Abraham Lincoln University", "Lincoln Univ"], "Lincoln Univ"),
+    ("Lincoln University in Elm City", ["LUEC - Lincoln University in Elm City", "Other"], "LUEC - Lincoln University in Elm City"),
+    ("Harbor University", ["Harbor University of Technology", "South Harbor University"], None)])
+def test_a_short_name_is_not_looked_for_inside_a_longer_one(monkeypatch, value, options, want):
+    """The short name of the applicant's school picked another university whose name ends the same."""
+    monkeypatch.setattr(forms.config, "profile", lambda: {"education": [{"school": "Lincoln University in Elm City", "aliases": ["Lincoln University"]}, {"school": "Harbor University"}]})
+    assert forms._school_option({"options": options}, value) == want
+
+
+@pytest.mark.parametrize("value, option, taken", [
+    ("Lincoln University in Elm City", "Lincoln University", True), ("Lincoln University in Elm City", "Lincoln University (MO)", True),
+    ("Lincoln University in Elm City", "Lincoln Univ., Missouri", True), ("Lincoln University in Elm City", "Elm City - Lincoln University", True),
+    ("Lincoln University in Elm City", "0123 Lincoln University", True), ("Lincoln University in Elm City", "Lincoln University (PA)", False),
+    ("Lincoln University in Elm City", "Lincoln University of Missouri", False), ("Lincoln University in Elm City", "Lincoln University - Oakland, CA", False),
+    ("Lincoln University in Elm City", "Lincoln University of Virginia", False), ("Lincoln University in Elm City", "Lincoln University, New Zealand", False),
+    ("Harbor University", "Harbor University (HBU)", True), ("Harbor University", "Harbor University, Harbor, P.R. China", True),
+    ("Harbor University", "China - Harbor University", True), ("Harbor University", "Harbor University (CA)", False),
+    ("Harbor University", "Harbor University of Technology", False), ("Harbor University", "Harbor University Health Science Center", False)])
+def test_a_place_after_the_name_has_to_be_the_schools_own(monkeypatch, value, option, taken):
+    """A short name with any other state behind it is another university ("Lincoln University of Virginia"); the resume says where this one is."""
+    monkeypatch.setattr(forms.config, "profile", lambda: {"education": [{"school": "Lincoln University in Elm City", "aliases": ["Lincoln University"]}, {"school": "Harbor University"}], "resumes": {"SDE": {}}})
+    monkeypatch.setattr(resume, "structured", lambda kind: {"education": [{"school": "Lincoln University in Elm City", "location": "Elm City, MO"}, {"school": "Harbor University", "location": "Harbor, China"}]})
+    assert forms._school_option({"options": ["Abraham Lincoln University", option, "South Harbor University", "Other"]}, value) == (option if taken else "Other")
 
 
 def test_only_the_applicants_own_schools_go_by_name(show):

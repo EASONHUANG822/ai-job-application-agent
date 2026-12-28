@@ -452,6 +452,9 @@ _SCHOOL_LIST = re.compile(r"(?i)school|university|college")
 _TYPED_ONLY = re.compile(r"(?i)\btype to add skills\b|(^|— )\W*skills?\W*$|\bschool or university\W*$")
 
 
+_PROMPT = re.compile(r"(?i)^\W*((please )?(select|choose|pick)( one| an? \w+)?)?\W*$")
+
+
 def _settled(page: Page, most: int, seen: list[str] = ()) -> list[str]:
     """The open list's options as soon as some of them aren't in `seen` and they stop changing; after `most` ms, whatever
     is there. Fixed waits here took 40 s of a 98 s application."""
@@ -460,7 +463,8 @@ def _settled(page: Page, most: int, seen: list[str] = ()) -> list[str]:
         texts = [t for t in visible_option_texts(page) if not _NO_OPTIONS.match(t)]
         still = still + 1 if texts == last else 0
         last = texts
-        if waited >= most or (still >= 2 and any(t not in seen for t in texts)):
+        # "Select One" alone is the head of a list still to come: Cumming's races were read as that one word
+        if waited >= most or (still >= 2 and any(t not in seen and not _PROMPT.match(t) for t in texts)):
             return texts
         page.wait_for_timeout(50)
         waited += 50
@@ -791,9 +795,57 @@ def _other_state_name(f: dict, value: str) -> str | None:
     return _STATES.get(value.strip().upper()) or next((code for code, name in _STATES.items() if norm(name) == norm(value)), None)
 
 
+_STREET_WORDS = {"boulevard": "blvd", "street": "st", "avenue": "ave", "av": "ave", "road": "rd", "drive": "dr", "lane": "ln", "court": "ct", "place": "pl", "parkway": "pkwy",
+                 "highway": "hwy", "circle": "cir", "terrace": "ter", "north": "n", "south": "s", "east": "e", "west": "w", "saint": "st"}
+
+
+_FLAT = re.compile(r"(?i),?\s*(?:#|\b(?:apt|apartment|unit|ste|suite)\b\.?)\s*#?\s*((?=[\w-]*\d)[\w-]+|[a-z])\b")
+_IN_THE_US = re.compile(r"(?i)[\s,]*\b(united states( of america)?|u\.?s\.?a?\.?)\s*$")
+
+
+def _address(s: str) -> tuple[list[str], list[str], str, str]:
+    """The words of its street (none when no comma ends it), all of its words down to the state, its zip code, its flat."""
+    flat, s = _FLAT.search(s), _IN_THE_US.sub("", _FLAT.sub("", s))
+    for code, name in sorted(_STATES.items(), key=lambda x: -len(x[1])):
+        s = re.sub(rf"(?i)\b{name}\b", code, s)
+    number, _, rest = s.strip().partition(" ")
+    zips = re.findall(r"\b(\d{5})(?:-\d{4})?\b", rest)
+    s = f"{number} " + re.sub(r"\b\d{5}(-\d{4})?\b", " ", rest)
+    words = lambda x: [_STREET_WORDS.get(w, w) for w in norm(x).split()]  # noqa: E731
+    return words(s.partition(",")[0]) if "," in s else [], words(s), zips[-1] if zips else "", flat[1].lower() if flat else ""
+
+
+def same_address(want: str, options: list[str]) -> str | None:
+    """The suggestion for this very street and number, or none: to the letters "310 S" was nearer to 310 N than its own entry with a
+    nine-digit zip code. The same street and number stand in other towns too, and
+    behind one door the other flats: the zip code has to be the same, or, where one of the two has none, town and state; and a flat his own."""
+    line, mine, code, flat = _address(want)
+    home = config.profile()["contact"].get("address") or {}
+    if not code and mine == (own := _address(", ".join(str(home.get(k) or "") for k in ("street", "city", "state", "zip"))))[0]:
+        line, mine, code, _ = own  # the street alone: the rest of it is on file
+    state = lambda w: w[-1] if w and w[-1].upper() in _STATES else ""  # noqa: E731
+    fits = []
+    for i, o in enumerate(options):
+        its_line, its, its_code, its_flat = _address(o)
+        n = len(street := line or its_line or its)
+        if not mine[:n] == its[:n] == street or its_flat not in ("", flat):
+            continue
+        if code == its_code if code and its_code else state(its) in ("", state(mine) or state(its)) and set(its[n:]) <= {*mine[n:], state(its)}:
+            fits.append((not its_flat, not its_code, i))
+    return options[min(fits)[2]] if fits else None
+
+
 def _fill_combobox(page: Page, f: dict, value: str) -> str | None:
     """Pick an option in a custom dropdown / type-ahead. A school must match by name, else "Other" (if offered);
     a major the list doesn't have takes the broader field it belongs to."""
+    if f.get("editable") and re.match(r"\d+[a-zA-Z]? +[^\W\d]", value) and re.search(r"(?i)\baddress\b", f.get("label") or ""):
+        got = []
+        pick = lambda texts: got.append(same_address(value, texts)) or got[-1]  # noqa: E731
+        if (err := _fill_combobox_once(page, f, value, False, pick)) is None:
+            f["picked"] = got[-1]
+        else:  # typed to search for it: "310 N Maple" would stay there, and the second try took it for the whole address
+            _loc(page, f["id"]).fill("", timeout=5000)
+        return err
     if (picks := _own_picks(f, value)):
         listed, heard = f.get("options") or [], _HEARD_LABEL.search(f.get("label") or "")
         # The whole list is known: no blind tries. A box one can type in may show only part of a long list, but a dozen
@@ -904,7 +956,7 @@ def _fill_first(page: Page, f: dict, picks: list[tuple[str, Callable]], fill: Ca
 
 
 _SHORT_WORDS = {"u": "university", "univ": "university", "c": "college", "coll": "college", "inst": "institute"}
-_PLACES = {w for code, name in _STATES.items() for w in (code.lower(), *norm(name).split())} | set("usa us s united states america china prc guangdong campus main".split())
+_PLACES = {w for code, name in _STATES.items() for w in (code.lower(), *norm(name).split())} | set("usa us s united states america china prc guangdong canada ontario campus main".split())
 
 
 def _own_schools() -> set[str]:
@@ -915,14 +967,58 @@ def _school_option(f: dict, value: str) -> str | None:
     """The applicant's own school in a plain list: by its name, with at most a place more ("Lincoln Univ - St Louis, MO"), else
     the list's own "my school isn't here". Letters alone made "Shepherd University" of Nanjing University."""
     options = f.get("options") or []
-    words = lambda v: ["st" if w == "saint" else _SHORT_WORDS.get(w, w) for w in norm(v).split() if w not in ("in", "of", "at", "the")]  # noqa: E731
-    own = words(value)
-    opt = best_option(value, options, fuzzy=False) or same_school(value, options) or \
-        next((o for o in options if (has := words(o))[:len(own)] == own and set(has[len(own):]) <= _PLACES), None)
+    opt = own_school(value, options)
     if opt is None and (opt := unlisted_option(f, options)):
         log.info("   「%s」的列表里没有「%s」，选了「%s」", (f.get("label") or "")[:50], value[:40], opt)
         f["picked"] = opt
     return opt
+
+
+_SMALL = ("in", "of", "at", "the")
+_ANY_COUNTRY = set("usa us u s united states america china prc p r canada main campus".split())
+
+
+def _where_it_is(names: list[str]) -> set[str] | None:
+    """The words for a school's own place, from the resume ("St. Louis, MO"); None when that doesn't say."""
+    from ..resume import structured
+    if not config.profile().get("resumes"):
+        return None
+    same = {norm(n) for n in names}
+    place = next((e.get("location") for e in (structured(None) or {}).get("education") or [] if norm(e.get("school") or "") in same), None) or ""
+    state = _STATES.get(place.rpartition(",")[2].strip().upper(), "")
+    words = {"st" if w == "saint" else w for w in norm(f"{place} {state}").split()}
+    land = set("usa us u s united states america".split()) if state else {"prc", "p", "r", "guangdong"} if "china" in words else _ANY_COUNTRY
+    return words | land | {"main", "campus"} if words else None
+
+
+def own_school(value: str, options: list[str]) -> str | None:
+    """The option that is this school, by any name the profile has for it, with nothing more than its place or a number: "Lincoln University"
+    picked "George Lincoln University" and "Lincoln University of Virginia", and "Nanjing University of Technology" is another one too."""
+    full = lambda v: ["st" if w == "saint" else _SHORT_WORDS.get(w, w) for w in norm(v).split()]  # noqa: E731
+    words = lambda v: [w for w in full(v) if w not in _SMALL]  # noqa: E731
+    names = [value]
+    for e in config.profile().get("education") or []:
+        every = [str(n) for n in (e.get("school"), *(e.get("aliases") or [])) if n]
+        if any(words(n) == words(value) for n in every):
+            names += every
+    here = _where_it_is(names)
+
+    def is_it(option: str, own: list[str], places: set[str]) -> bool:
+        said = full(re.sub(r"\(([A-Z]{2,6})\)", lambda m: m[0] if m[1] in _STATES else " ", option))  # "Nanjing University (SZU)"
+        for i in range(len(said)):
+            j, k = i, 0
+            while j < len(said) and k < len(own) and (said[j] == own[k] or k and said[j] in _SMALL):
+                j, k = j + 1, k + (said[j] == own[k])
+            if k == len(own):
+                return said[j:j + 1] != ["of"] and all(w in places or w in _SMALL or w.isdigit() for w in said[:i] + said[j:])
+        return False
+
+    for name in names:
+        own, places = words(name), here or (_PLACES if len(full(name)) > 2 else _ANY_COUNTRY)
+        if own and (opt := next((o for o in options if is_it(o, own, places)), None) or same_school(name, options)
+                    or (best_option(name, options, fuzzy=False) if len(own) > 2 else None)):
+            return opt
+    return None
 
 
 def same_school(want: str, options: list[str]) -> str | None:
@@ -945,7 +1041,7 @@ def _open_paged(page: Page, loc) -> list[str]:
             break  # it came after all: over its own box, so that a second click is no use
         loc.click(timeout=8000)
         texts = _settled(page, 800)
-        if not texts and loc.get_attribute("aria-expanded", timeout=5000) != "false":
+        if all(_PROMPT.match(t) for t in texts) and loc.get_attribute("aria-expanded", timeout=5000) != "false":
             texts = _settled(page, 5000)
         if texts:
             break
@@ -957,7 +1053,7 @@ def _open_paged(page: Page, loc) -> list[str]:
 def _fill_paged(page: Page, f: dict, value: str, school: bool, pick: Callable | None = None) -> str | None:
     """SuccessFactors' dropdown: the list comes from the server after the click, 100 options at a time, and typing searches it.
     Typing before it has come left an employer's State box without a list for good, so wait for it first."""
-    by_name = lambda texts: same_school(value, texts) or best_option(value, texts, fuzzy=False)  # noqa: E731
+    by_name = lambda texts: own_school(value, texts)  # noqa: E731
     choose = pick or (by_name if school else lambda texts: best_option(value, texts))
     loc = _loc(page, f["id"])
     loc.scroll_into_view_if_needed(timeout=5000)

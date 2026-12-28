@@ -37,11 +37,14 @@ class Teamtailor(TidyAdapter):
         set(b, 'aria-haspopup', 'listbox');
         set(menu, 'role', 'listbox');
         items.forEach((i) => set(i, 'role', 'option'));
+        // questions that decide who may apply stand first, and nothing below opens before they are answered: its choices are read from
+        // the page instead, or "December 2027" was the answer to a list that says "Fall 2027" (MacLean-Fogg, 2026-12-28)
+        b.dataset.jaOptions = JSON.stringify(items.map(words).filter(Boolean));
         did = true;
       }
       // once something is picked, its button still says "Select an option" too, for screen readers
       for (const b of form.querySelectorAll('button[aria-controls^="dropdown-"]')) {
-        const picked = b.querySelector('[data-forms--inputs--choice-target="selectedOption"]'), hint = b.querySelector(':scope > .sr-only');
+        const picked = b.querySelector('[data-forms--inputs--choice-target^="selectedOption"]'), hint = b.querySelector(':scope > .sr-only');
         if (!picked || !hint) continue;
         const want = (picked.textContent || '').trim() ? 'none' : '';
         if (hint.style.display !== want) { hint.style.display = want; did = true; }

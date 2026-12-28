@@ -1,12 +1,13 @@
 """Paycor, Pinpoint, Teamtailor, ClearCompany and ApplicantPro / isolved Hire, as small local pages with their own markup. No network."""
+import re
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import sync_playwright
 
-from jobagent import rules
-from jobagent.apply import forms
-from jobagent.apply import ats_applicantpro, ats_clearcompany
+from jobagent import config, rules
+from jobagent.apply import answers, ats_applicantpro, ats_clearcompany, forms
 from jobagent.apply.adapters import Blocked, Stalled, adapter_for
 from jobagent.apply.ats_applicantpro import ApplicantPro
 from jobagent.apply.ats_clearcompany import ClearCompany, sign_in_link
@@ -343,6 +344,77 @@ def test_teamtailor_names_and_dropdown(page):
     assert not named(snap, "Resume")["required"]
 
 
+def test_teamtailor_list_is_read_before_it_opens(page):
+    """MacLean-Fogg: the form is grey until the questions that decide who may apply are answered, so no list opens before that. What
+    it offers has to be known when the answers are worked out ("Fall 2027", not "December 2027")."""
+    t = Teamtailor()
+    snap = at(page, t, "https://acme.teamtailor.com/jobs/1/applications/new",
+              TEAMTAILOR.replace('<div id="q_label">', '<div aria-disabled="true"><div id="q_label">').replace('<div data-controller="forms--inputs--upload">', '</div><div data-controller="forms--inputs--upload">', 1))
+    f = named(snap, "How did you hear")
+    assert f["options"] == ["LinkedIn", "Other"] and f["option_count"] == 2
+    page.evaluate("document.querySelector('[aria-disabled]').removeAttribute('aria-disabled')")  # what an answer above does
+    assert forms.fill_field(page, f, "Other", None) is None
+
+
+def test_teamtailor_list_with_several_picks_shows_them(page):
+    """MacLean-Fogg's "Select all that apply": what was picked stood under another name and was not seen, so the second try took it back."""
+    t = Teamtailor()
+    body = TEAMTAILOR.replace("selectedOption", "selectedOptions").replace("menuitemradio", "menuitemcheckbox").replace("Select an option", "Select one or more options") \
+        .replace("q_selected.textContent='LinkedIn'", "q_selected.textContent = q_selected.textContent ? '' : 'LinkedIn'")
+    snap = at(page, t, "https://acme.teamtailor.com/jobs/1/applications/new", body)
+    f = named(snap, "How did you hear")
+    assert forms.is_empty(f) and forms.fill_field(page, f, "LinkedIn", None) is None
+    t.tidy(page)
+    assert named(forms.snapshot(page, t.root), "How did you hear")["value"] == "LinkedIn"
+
+
+STREETS = ["310 S Maple Blvd, St Louis MO 63105, United States", "310 N Maple Blvd, St Louis MO 63101-4804, United States"]
+
+
+@pytest.mark.parametrize("options, found", [
+    (STREETS, 1), (STREETS[:1], None), (["310 North Maple Boulevard, Saint Louis, MO, USA", *STREETS[:1]], 0), (["3100 N Maple Blvd, St Louis MO 63101"], None),
+    (["310 N Maple Blvd, Chicago IL 60601"], None), (["310 N Maple Blvd, St. Louis, MO, USA", "310 N Maple Blvd, St Louis MO 63101, United States"], 1),
+    (["310 N Maple Blvd W, St Louis MO 63101"], 0),
+    (["310 North Maple Boulevard, Springfield, IL, USA", "310 North Maple Boulevard, St. Louis, MO, USA"], 1),  # the same street in two towns, no zip codes
+    (["310 North Maple Boulevard, Springfield, IL, USA"], None),
+    (["310 N Maple Blvd Apt 1N, St Louis MO 63101", "310 N Maple Blvd Apt 2S, St Louis MO 63101"], 1), (["310 N Maple Blvd Apt 1N, St Louis MO 63101"], None),  # somebody else's flat
+    (["310 N Maple Blvd #3, St Louis, MO 63101", "310 N Maple Blvd, St Louis, MO 63101"], 1),
+])
+def test_an_address_is_the_very_street_or_none(options, found):
+    """To the letters, 310 S was nearer to 310 N than its own entry with a nine-digit zip code."""
+    want = "310 N Maple Blvd, Apt 2S, St. Louis, Missouri 63101, United States"
+    assert forms.same_address(want, options) == (None if found is None else options[found])
+
+
+@pytest.mark.parametrize("want, options, found", [
+    ("310 N Maple Blvd Apt 2S, St. Louis, MO 63101", STREETS, 1), ("310 N Maple Blvd Apt 2S St. Louis MO 63101", STREETS, 1),
+    ("5 Elm St, Kansas City, MO 64111", ["5 Elm St, Kansas City, KS, USA", "5 Elm St, Kansas City, MO, USA"], 1), ("5 Elm St, Ste. Genevieve, MO 63670", ["5 Elm Street, Ste. Genevieve, MO, USA"], 0),
+    ("5 Elm St", ["5 Elm St, Springfield IL 62701"], None),  # which town?
+    ("123 Main St", ["123 Main St, Springfield IL 62701", "123 Main St, Ann Arbor MI 48104"], 1)])  # his own street: the town is on file
+def test_an_address_written_another_way(want, options, found):
+    assert forms.same_address(want, options) == (None if found is None else options[found])
+
+
+def suggests(page, streets):
+    items = "".join(f'<button type="button" role="option" onclick="box.value=this.innerText; hits.hidden=true">{o}</button>' for o in streets)
+    return at(page, Teamtailor(), "https://acme.teamtailor.com/jobs/1/applications/new", f"""<form id="job-application-form"><label for="box">Address<sup aria-hidden="true">*</sup></label>
+      <input id="box" role="combobox" aria-autocomplete="list" aria-controls="hits" aria-haspopup="listbox" oninput="hits.hidden=!this.value">
+      <div id="hits" role="listbox" hidden>{items}</div></form>""")
+
+
+def test_an_address_box_stays_empty_when_no_suggestion_fits(page):
+    """"310 N Maple", typed to search for it, stayed there; the second try took that for the whole address, and so did the record."""
+    f = named(suggests(page, STREETS[:1]), "Address")
+    assert "找不到" in forms.fill_field(page, f, "310 N Maple Blvd, Apt 2S, St. Louis, Missouri 63101, United States", None)
+    assert page.locator("#box").input_value() == ""
+
+
+def test_an_address_box_takes_the_right_suggestion(page):
+    f = named(suggests(page, STREETS), "Address")
+    assert forms.fill_field(page, f, "310 N Maple Blvd, Apt 2S, St. Louis, Missouri 63101, United States", None) is None
+    assert page.locator("#box").input_value() == STREETS[1] == f["picked"]
+
+
 def test_teamtailor_stops_when_the_form_is_elsewhere(page):
     t = Teamtailor()
     page.goto("https://acme.teamtailor.com/jobs/1-analyst")
@@ -379,6 +451,21 @@ def test_clearcompany_names_rows_references_and_initials(page):
     assert "waive any and all claims" in first and "proof of identity" in second
 
 
+@pytest.mark.parametrize("url, start", [
+    ("https://acme.clearcompany.com/careers/jobs/0b1c7a52-1111-4222-8333-944455556666/apply?source=x", "https://acme.clearcompany.com/careers/jobs/0b1c7a52-1111-4222-8333-944455556666"),
+    ("https://apply.clearcompany.com/acme?jobId=0b1c7a52-1111-4222-8333-944455556666", "https://apply.clearcompany.com/acme?jobId=0b1c7a52-1111-4222-8333-944455556666")])
+def test_clearcompany_starts_at_the_posting(page, url, start):
+    """The form alone stays open after the posting is gone."""
+    c = ClearCompany()
+    assert c.start_url({"url": url}) == start
+    page.set_content('<p>We are having trouble loading the job description. Please try again later.</p>')
+    with pytest.raises(Blocked, match="多半已经关了"):
+        c.drawn(page)
+    page.set_content('<p>Data Intern</p><a href="https://acme.clearcompany.com/careers/jobs/0b1c7a52-1111-4222-8333-944455556666/apply?source=CJB-0">APPLY</a>')
+    c.drawn(page)
+    assert c.form_url(page, {"url": url}).endswith("/apply?source=CJB-0")
+
+
 def test_clearcompany_has_a_row_per_job_of_the_resume(page, monkeypatch):
     monkeypatch.setattr("jobagent.resume.structured", lambda key: {"experience": [{"company": "Acme", "end": "2026-08"}, {"company": "Globex", "end": "Present"}]})
     row = """<div class="section-repeatable"><div class="form-field"><label class="field-title" for="c{0}">Company Name</label><input type="text" id="c{0}" value="{2}"></div>
@@ -395,6 +482,21 @@ def test_clearcompany_has_a_row_per_job_of_the_resume(page, monkeypatch):
     assert [f["value"] for f in snap.fields if c.relevant(f)] == ["ACME", "Globex"]  # the project the site took for a job is gone
     assert [b.is_checked() for b in page.locator(".present-date-option").all()] == [False, True]
     assert not c._rows(page, ctx)
+
+
+def test_a_box_without_a_name_takes_in_no_others(page):
+    """"Present" beside each job has no name, and made one more question of every box of the page, headed
+    by the first notice on it: "Your video is being processed"."""
+    c = ClearCompany()
+    boxes = lambda name, title, *names: f'<div class="form-field"><span class="control-label field-title">{title} <span>*</span></span><div class="option-holder required">' + "".join(  # noqa: E731
+        f'<div class="checkbox"><label><input type="checkbox" name="{name}"><span>{n}</span></label></div>' for n in names) + "</div></div>"
+    job = '<div class="section-repeatable"><label class="field-title" for="c{0}">Company Name</label><input type="text" id="c{0}"><label><input type="checkbox" class="present-date-option"><span>Present</span></label></div>'
+    snap = at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", '<div class="form-page-holder"><div class="alert">Your video is being processed.</div><form class="section-form">'
+              + boxes("a-0", "Desired shift (check all that apply):", "Day Shift", "Night Shift") + boxes("b-0", "Other positions of interest:", "Welder", "Assembly")
+              + job.format(1) + job.format(2) + boxes("c-0", "Please confirm you read the above.", "I Agree") + "</form></div>")
+    asked = {f["label"]: f["options"] for f in snap.fields if "checkbox" in f["kind"] and c.relevant(f)}
+    assert asked == {"Desired shift (check all that apply):": ["Day Shift", "Night Shift"], "Other positions of interest:": ["Welder", "Assembly"],
+                     "Please confirm you read the above. — I Agree": []}
 
 
 def test_clearcompany_says_why_it_goes_no_further(page):
@@ -496,6 +598,7 @@ def test_applicantpro_passes_over_what_asks_nothing(page):
 
 @pytest.mark.parametrize("text, stops", [
     ("<label>Reference 1 Name<input class=required></label>", "推荐人"),
+    ("<label>Reference 1 Type<select class=required><option>Personal</option></select></label>", "推荐人"),
     ("<p>I hereby release from liability the employer and all other persons for furnishing such information.</p>", "约束条款"),
     ('<p>All of this is true.</p><canvas class="pad"></canvas>', "手写签名"),
     ("<p>All of this is true.</p><input type=checkbox>", None)])
@@ -513,6 +616,108 @@ def test_applicantpro_reads_the_statement_before_filling(page, text, stops):
             a._statement(page, ctx)
     finally:
         page.unroute("**/apply/view.php*")
+
+
+def test_applicantpro_a_statement_agreed_to_as_a_whole_is_no_stop(page, monkeypatch, tmp_path):
+    """The text that stopped a job is kept to be read out; agreed to from beginning to end, it stops no more, and one sentence more does."""
+    said = "I hereby agree to drug testing as required by Acme policy and release Acme from all liability arising from such testing."
+    entry = {"match": "applicant statement", "answer": "Yes", "terms": r"^\W*" + r"[\W\d]+".join(re.findall(r"\w+", said)) + r"\W*$"}
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    ctx, body = SimpleNamespace(row={"company": "Zenith"}), [f"<p>{said}</p>"]
+    page.goto(HERE)
+    page.set_content('<div id="steps"><a class="step" data-file="disclosure"></a></div><div id="landingStrip"></div>')
+    page.route("**/apply/view.php*", lambda r: r.fulfill(content_type="text/html", body=body[0]))
+    try:
+        with pytest.raises(Blocked, match="约束条款"):
+            ApplicantPro()._statement(page, ctx)
+        assert said in next((tmp_path / "debug").glob("terms-*.txt")).read_text()
+        monkeypatch.setattr(answers, "_entries", lambda: [entry])
+        ApplicantPro()._statement(page, ctx)
+        body[0] += "<p>I hereby waive any and all claims against Acme.</p>"
+        with pytest.raises(Blocked, match="waive any and all claims"):
+            ApplicantPro()._statement(page, ctx)
+    finally:
+        page.unroute("**/apply/view.php*")
+
+
+def test_applicantpro_nobody_is_made_up_as_a_reference(page):
+    """"Reference #1", then a bare "Name:" and "Phone Number:" got the applicant's own, three times."""
+    box = lambda n, what, need="": f'<label for="{what}_{n}">{what.title()}:</label><input id="{what}_{n}" name="{what}" data-question-title="Reference {what.title()}" class="{need}">'  # noqa: E731
+    a = ApplicantPro()
+    snap = at(page, a, HERE, wizard("<h1>References (Optional)</h1><form>" + "".join(f"<h2>Reference #{n}</h2>" + box(n, "name") + box(n, "phone") for n in (1, 2)) + "</form>", "references"))
+    assert [f["label"] for f in snap.fields] == ["Reference 1 — Name", "Reference 1 — Phone", "Reference 2 — Name", "Reference 2 — Phone"]
+    assert not [f for f in snap.fields if a.relevant(f)]
+    snap = at(page, a, HERE, wizard("<form>" + box(1, "name", "required") + "</form>", "references"))
+    assert [f["label"] for f in snap.fields if a.relevant(f)] == ["Reference 1 — Name"]  # insisted on: the program says it can't
+
+
+OWN = {"name_1": "Alex Rivera", "company_1": "Acme Cloud", "phone_1": "(555) 010-0199", "name_2": "Dana Whitfield", "phone_2": "(555) 010-0123",
+       "name_3": "Al Rivera", "phone_3": "555.010.0199", "email_3": "Alex.Rivera@example.com"}
+
+
+@pytest.fixture
+def references(page):
+    """The references step as the site keeps it: each box is saved when it loses the focus, and "Next" saves nothing."""
+    kept, box = {}, lambda k, v: f'<input id="{k}" name="{k[:-2]}" type="text" data-question-title="Reference {k[:-2].title()}" value="{v}" onblur="fetch(\'/set?k={k}&v=\' + encodeURIComponent(this.value))">'
+
+    def saved(route):
+        asked = parse_qs(urlsplit(route.request.url).query, keep_blank_values=True)
+        if not kept.get("refuses"):
+            kept[asked["k"][0]] = asked["v"][0]
+        route.fulfill(body="")
+
+    def step():
+        return "<h1>References (Optional)</h1><form>" + "".join(box(k, v) for k, v in kept.items() if k != "refuses") + "</form>"
+
+    page.route("**/set?*", saved)
+    page.route("**/apply/view.php*", lambda r: r.fulfill(content_type="text/html", body=step() if "f=references" in r.request.url else ""))
+    yield kept, step
+    page.unroute("**/apply/view.php*")
+    page.unroute("**/set?*")
+
+
+def on_references(body, go=""):
+    return WIZARD.replace('<a class="step"', '<a class="step current" data-file="references">References</a><a class="step"').format(a="", b="", body=body, go=go, next="Proceed to Next Step")
+
+
+def test_applicantpro_a_draft_that_names_the_applicant_is_emptied(page, references):
+    """An earlier run had written the applicant in as all three references. The site kept that, and as
+    the boxes may stay empty nobody looked at them again."""
+    (kept, step), ctx = references, SimpleNamespace(row={"company": "Acme"}, profile=config.profile(), seen=[{"label": "First Name"}], qa=[], binds=[])
+    kept.update(OWN)
+    a = ApplicantPro()
+    snap = at(page, a, HERE, on_references(step(), "document.querySelector('[data-file=references]').className='step';document.querySelector('[data-file=submit]').className='step current'"))
+    assert "申请人自己（5 格）" in a.check_before_submit(page, ctx)[0]
+    assert a.handle_auth(page, snap, ctx) and a._step(page) == "references"  # read again with the boxes empty
+    assert kept == {**dict.fromkeys(OWN, ""), "name_2": OWN["name_2"], "phone_2": OWN["phone_2"]}  # nothing of somebody else's
+    assert a.check_before_submit(page, ctx) == []
+    assert a.handle_auth(page, forms.snapshot(page, a.root), ctx) and a._step(page) == "submit"
+
+
+def test_applicantpro_is_not_sent_while_the_site_still_names_the_applicant(page, references):
+    (kept, step), ctx = references, SimpleNamespace(row={"company": "Acme"}, profile=config.profile(), seen=[{"label": "First Name"}], qa=[], binds=[])
+    kept.update({**OWN, "refuses": True})
+    a = ApplicantPro()
+    at(page, a, HERE, on_references(step()))
+    assert a._own_reference(page, ctx) and not a._own_reference(page, ctx)
+    assert "推荐人那一栏填的是申请人自己" in a.check_before_submit(page, ctx)[0]
+    page.route("**/apply/view.php*", lambda r: r.fulfill(status=500, body=""))
+    assert "没有读到" in a.check_before_submit(page, ctx)[0]
+
+
+def test_applicantpro_who_is_the_applicant():
+    me = config.profile()
+    assert all(ats_applicantpro.is_own(v, me) for v in ("Alex Rivera", "Rivera, Alex", "AL RIVERA", "Alex M. Rivera", "+1 555 010 0199", "5550100199", "alex.rivera@example.com"))
+    assert not any(ats_applicantpro.is_own(v, me) for v in ("", " ", "Maria Rivera", "Alex Stone", "Alexandra Riverason", "(555) 010-0123", "0199", "dana@example.com", "3"))
+
+
+def test_applicantpro_a_choice_about_a_reference_keeps_its_own_words(page):
+    """The question's name went over "Yes" and "No" as well."""
+    a = ApplicantPro()
+    snap = at(page, a, HERE, on_references("""<form><fieldset><legend>May we contact them?</legend>
+      <label for="c_1">Yes</label><input type="radio" id="c_1" name="contact" value="1" data-question-title="Reference Contact">
+      <label for="c_2">No</label><input type="radio" id="c_2" name="contact" value="0" data-question-title="Reference Contact"></fieldset></form>"""))
+    assert [f["options"] for f in snap.fields if f["kind"] == "radio"] == [["Yes", "No"]]
 
 
 def test_the_two_names_keep_separate_accounts():

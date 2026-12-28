@@ -29,6 +29,7 @@ _ID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 NEW = "#personal-info-form"                 # the first step: who are you
 PAGE = ".form-page-holder form.section-form"  # a page of the application itself
 LOADING = "Loading..."
+GONE = "having trouble loading the job description"
 REFUSED = re.compile(r"(?i)unfortunately[^.]{0,80}\b(unable|not able|cannot|do(es)? not (meet|qualify))\b[^.]*\.")  # Farm Bureau: "… unable to provide employment sponsorship"
 SIGNED_FORM = "iframe.third-party-iframe[src*=formsengine]"  # MWH Constructors: the last page is signed and sent inside a frame
 REFERENCE = re.compile(r"(?i)^((first|second|third|fourth|professional|personal) )*reference( #?\d)?(:|('s)?( full)? name\b)")
@@ -142,6 +143,19 @@ class ClearCompany(TidyAdapter):
 
     def next_button(self, snap: Snapshot) -> dict | None:
         return None if LOADING in snap.text else super().next_button(snap)
+
+    def start_url(self, row) -> str:
+        """The posting. Many links lead straight to the form, which stays open after the posting is gone."""
+        return re.sub(rf"(?i)(clearcompany\.com/careers/jobs/{_ID})/apply\b.*$", r"\1", row["url"])
+
+    def drawn(self, page: Page) -> None:
+        try:
+            page.locator(f'a[href*=".clearcompany.com/careers/jobs/"][href*="/apply"], :text("{GONE}")').first.wait_for(state="attached", timeout=15000)
+        except PlaywrightError:
+            pass
+        super().drawn(page)
+        if page.locator(f':text("{GONE}")').count():
+            raise Blocked("ClearCompany 打不开这个岗位的说明（trouble loading the job description），多半已经关了")
 
     def form_url(self, page: Page, row) -> str:
         """Its Apply link: the application can be at another employer's address (a parent company's)."""

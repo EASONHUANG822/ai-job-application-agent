@@ -173,7 +173,8 @@
     const scope = input.closest('fieldset, [role="radiogroup"], [role="group"]') || input.form || root;
     let members;
     if (name) members = Array.from(scope.querySelectorAll(`input[type="${type}"][name="${CSS.escape(name)}"]`));
-    if (!members || members.length === 0) members = Array.from(scope.querySelectorAll(`input[type="${type}"]`));
+    // (one without a name doesn't take in the ones that have: "Present" beside each job made one question of every box of the page, Henderson Products)
+    if (!members || members.length === 0) members = Array.from(scope.querySelectorAll(`input[type="${type}"]`)).filter((m) => !m.name);
     return { scope, members, key: (name || '') + '|' + (scope.dataset.jaId || tagId(scope, 'g')) };
   };
   const commonAncestor = (els) => {
@@ -472,7 +473,8 @@
       const single = el.matches('.select2-selection--single, .select2-selection--multiple') && el.closest('.select2-container');
       const real = single && single.parentElement.querySelector('select.select2-hidden-accessible');
       const searches = !!real && Array.from(real.options).filter((o) => o.value && !o.selected).length === 0;
-      fields.push({ ...base, kind: 'combobox', editable: tag === 'input' && !el.readOnly, options: [], value, ...(searches ? { searches } : {}) });
+      const known = el.dataset.jaOptions ? JSON.parse(el.dataset.jaOptions) : [];  // an adapter has read its list from the page (ats_teamtailor)
+      fields.push({ ...base, kind: 'combobox', editable: tag === 'input' && !el.readOnly, options: known, ...(known.length ? { option_count: known.length } : {}), value, ...(searches ? { searches } : {}) });
     } else if (tag === 'textarea') {
       fields.push({ ...base, kind: 'textarea', value: el.value, maxlength: el.maxLength > 0 ? el.maxLength : null });
     } else if (tag === 'input') {

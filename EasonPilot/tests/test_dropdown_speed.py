@@ -32,3 +32,14 @@ def test_every_option_is_found_fast(page, kind, n, delay, label, found, most):
     t = time.time()
     forms.load_dropdown_options(page, [f])
     assert len(f["options"]) == found and f["options"][0] == "Option 0" and time.time() - t < most
+
+
+@pytest.mark.parametrize("more, found", [(["White", "Asian", "I do not wish to answer"], 4), ([], 1)])
+def test_a_list_that_shows_its_head_first_is_waited_for(page, more, found):
+    """Workday drew "Select One" and the races nearly a second later: the question was read with no answer to pick."""
+    page.set_content("""<button id=box data-ja-id=1 role=combobox aria-expanded=false>Select One</button><div id=list role=listbox hidden><div role=option>Select One</div></div>
+      <script>box.onclick = () => { list.hidden = false; box.setAttribute('aria-expanded', 'true');
+        setTimeout(() => { for (const t of MORE) list.insertAdjacentHTML('beforeend', `<div role=option>${t}</div>`); }, 900); };</script>""".replace("MORE", str(more)))
+    f = {"id": "1", "kind": "combobox", "label": "Race", "options": [], "value": ""}
+    forms.load_dropdown_options(page, [f])
+    assert len(f["options"]) == found

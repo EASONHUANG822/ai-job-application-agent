@@ -2163,6 +2163,16 @@ def test_a_question_that_counts_student_visas_as_sponsorship():
      "\"sponsorship and/or support for employment visa status\" means an H-1B visa petition, an O-1 visa petition, an E-3 visa petition, TN status and 'job flexibility benefits'. "
      "\"Will you in the future require sponsorship\" means that even if you currently have U.S. employment authorization (for example, through F-1 Optional Practical Training (OPT) or "
      "Curricular Practical Training (CPT)), you will require sponsorship in the future to continue working when your current work authorization expires.", False),  # An employer
+    ("Will you now or in the future require employer sponsorship for employment authorization (for example, H-1B, O-1, TN), including after the expiration of any "
+     "student work authorization such as OPT or CPT?", False),  # Lamb Weston
+    ("Will you require sponsorship once your OPT or CPT expires?", False),
+    ("Will you need employer sponsorship upon the expiration of your F-1 OPT or STEM OPT?", False),
+    ("Will you require sponsorship after completion of your Optional Practical Training (OPT)?", False),
+    ("Upon completion of your degree, will you require OPT, CPT, or H-1B sponsorship?", True),  # what ends is something else, and OPT is what is asked for
+    ("After completion of your studies will you need sponsorship, including OPT or CPT, to work in the United States?", True),
+    ("Will you require sponsorship following the end of your internship to continue on CPT or OPT?", True),
+    ("Will you require sponsorship when you begin work, for example CPT or OPT, or when your current status expires?", True),
+    ("Will you require sponsorship (H-1B, CPT, OPT), also after the expiration of your current status?", True),
     ("Will you need sponsorship, even if you currently have work authorization through F-1 OPT? Sponsorship includes CPT and OPT.", True),
     ("Do you require sponsorship? Answer yes even if you currently have F-1 CPT, since CPT counts as sponsorship and you will require sponsorship in the future", True),
     ("Do you require sponsorship, even if you currently hold a F-1 visa, or if you will need sponsorship in the future", True),

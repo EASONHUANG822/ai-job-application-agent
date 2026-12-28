@@ -381,6 +381,8 @@ def job_profile(profile: dict, row) -> dict:
 _AS_PERMIT = re.compile(r"(?i)\b(authori[sz]ed|eligible|permitted|legally able) to work\b[^?]{0,120}?\bwithout\b")
 
 
+_STATUS_WORDS = (r"(?:(?:my|your|the|any|an?|and|or|current|existing|present|initial|student|work|employment|visas?|status|authori[sz]ations?|permits?|training|practical|curricular|optional|"
+                 r"stem|extensions?|periods?|such as|like|including|e\.g\.|i\.e\.|for example|through|under|on|f[- ]?1|opt|cpt)[\s,:/()]*)")
 # F-1 or CPT named only as where somebody stands today who "will require company sponsorship in the future", "upon the exhaustion of this
 # status, will be seeking sponsorship for an H1-B": that asks about later, not about F-1. No, unless the posting offers it
 _STATUS_THEN_NEED = re.compile(r"(?i)\b(f[- ]?1|opt|cpt)\b[^?]{0,140}\b(but will (require|need)|in the future will (require|need)|will be seeking)\b[^?]{0,60}\bsponsor|"
@@ -389,7 +391,11 @@ _STATUS_THEN_NEED = re.compile(r"(?i)\b(f[- ]?1|opt|cpt)\b[^?]{0,140}\b(but will
                                # Pulte: "(e.g. H-1B visa status, or F-1 needing conversion to H-1B or TN)"
                                r"\bf[- ]?1\b( visa| status)* (needing|requiring|that (needs?|requires?)) (a )?(conversion|change|transfer) to (an? )?(h-?1b|tn)\b|"
                                # Take-Two: "including shifting from a student visa (like F-1 OPT or CPT) to an employer-sponsored status (like H-1B)"
-                               r"\b(shift|mov|chang|transition|switch|convert)ing from an? (student (visa|status)|f[- ]?1)\b[^?.]{0,60}?\bto an? (employer|company)[- ]sponsored\b")
+                               r"\b(shift|mov|chang|transition|switch|convert)ing from an? (student (visa|status)|f[- ]?1)\b[^?.]{0,60}?\bto an? (employer|company)[- ]sponsored\b|"
+                               # Lamb Weston: "including after the expiration of any student work authorization such as OPT or CPT"
+                               # Nothing but the status itself in between: "after completion of your degree, will you require OPT, CPT …" asks for those
+                               rf"\b(after|upon|once|following) (the )?(expiration|expiry|end|exhaustion|completion) of {_STATUS_WORDS}{{0,9}}?(f[- ]?1|opt|cpt)\b(\)|(,| or| and|/) ?{_STATUS_WORDS}{{0,4}}?(f[- ]?1|opt|cpt)\b)*|"
+                               rf"\b(after|once|when) {_STATUS_WORDS}{{0,9}}?(f[- ]?1|opt|cpt)\b[\s,/)]*{_STATUS_WORDS}{{0,6}}?(expires?|ends|runs? out)\b")
 
 
 def _names_own_status(label: str, wa: dict) -> bool:
@@ -826,7 +832,8 @@ _COMPETES = re.compile(r"(?i)\bnon-?\s?(compet|solicit)\w*")
 def binding_sentences(text: str) -> list[str]:
     """The sentences of a page by which the applicant gives up a right, takes on a secret or accepts arbitration. Initech Industrial
     and an employer print them above a box that is headed only "First & Last Name", and the name was
-    typed under "I hereby waive any and all rights and claims". A question ("Are you subject to a non-compete agreement?") isn't one."""
+    typed under "I hereby waive any and all rights and claims". A question ("Are you subject to a non-compete agreement?") isn't one.
+    Whole, however long: cut at 300 characters, one that goes on to arbitration after them read like the one agreed to."""
     out = []
     text = re.sub(r"(?<![.!?;\n])[ \t]*\n+(?=[a-z])", " ", text or "")  # a sentence broken over two lines, or a list after "I agree:"
     for s in re.split(r"(?<=[.!?;:])\s+(?![a-z(\"“])|(?<=[a-z]\.)(?=[A-Z])|\n+", text):
@@ -834,8 +841,8 @@ def binding_sentences(text: str) -> list[str]:
         asks = re.search(r"\?\W*(\(?required\)?)?\W*$", s) or re.match(r"(?i)\W*(are|do|does|did|have|has|is|will|would|if yes)\b", s)
         if _TIES_ELSEWHERE.match(s) and not _GIVES_UP.search(_COMPETES.sub("", s)):
             continue
-        if not asks and not (_NOT_BOUND.match(s)) and _GIVES_UP.search(s) and _COMMITS.search(s) and _IN_OWN_NAME.search(s) and not settled(s) and s[:300] not in out:
-            out.append(s[:300])
+        if not asks and not (_NOT_BOUND.match(s)) and _GIVES_UP.search(s) and _COMMITS.search(s) and _IN_OWN_NAME.search(s) and not settled(s) and s not in out:
+            out.append(s)
     return out
 
 

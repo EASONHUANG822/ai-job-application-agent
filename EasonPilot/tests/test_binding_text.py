@@ -42,6 +42,20 @@ def test_a_yes_counts_for_the_employer_it_was_given_to(monkeypatch, tmp_path):
     assert [answers.agreed_with(c) for c in ("Acme, Inc.", "WEG", "Globex", "Initech Industrial", "")] == [True, True, False, False, False]
 
 
+
+def test_a_long_sentence_is_agreed_to_as_far_as_it_was_read(monkeypatch):
+    """A third of the binding sentences in the texts on file are longer than 300 characters, where they were cut: the one agreed to stopped
+    again when the cut fell inside a word, and one that goes on differently after it passed when the cut fell between two."""
+    for more in range(6):
+        said = ("I hereby release Acme, my former employers and all other persons from any and all claims, demands and liabilities arising out of such inquiries, " + "x" * more
+                + " and I authorize Acme to ask about my work record, education and other matters related to my suitability for employment and to talk to the references I have "
+                  "listed about all of the letters, reports and other papers that they have on file about me")
+        monkeypatch.setattr(answers, "_entries", lambda said=said: [{"match": "statement", "answer": "Yes", "terms": r"^\W*" + r"[\W\d]+".join(answers.re.findall(r"\w+", said)) + r"\W*$"}])
+        left = lambda text: [b for b in answers.binding_sentences(text) if not answers.in_agreed_terms(b)]  # noqa: E731
+        assert answers.binding_sentences(said + ".") and not left(said + ".")
+        assert left(said + ", and I agree that every dispute shall be decided by binding arbitration.")
+
+
 def test_a_text_agreed_to_in_full_is_ticked_and_signed_without_asking(monkeypatch, tmp_path):
     """Cooper Steel: the applicant had agreed to the whole text, and the planner, reading "non-competition" in it, left both boxes to them again."""
     text = "I hereby certify that my employment will not violate any non-competition covenant I have with a prior employer. I release my references from any and all liability."

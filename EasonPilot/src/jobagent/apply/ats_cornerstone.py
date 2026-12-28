@@ -87,6 +87,13 @@ class Cornerstone(TidyAdapter):
       // boxes without a name were all one question: every place to work, and "I agree" with them (Barge)
       for (const e of root.querySelectorAll('input[type="checkbox"]:not([name])'))
         if (!e.closest('fieldset, [role="group"], [role="radiogroup"]')) did = set(e.closest('label') || e.parentElement, 'role', 'group') || did;
+      // "Disclaimer", a text, and under it a bare Yes / No: the text is the question (Interfor's background report, 2026-12-28)
+      for (const g of root.querySelectorAll('.p-view-applicationworkflowdisclaimeraction')) {
+        const said = g.querySelector('.p-htmlviewer');
+        if (!said) continue;
+        said.id = said.id || 'ja-said-' + root.querySelectorAll('[id^="ja-said-"]').length;
+        for (const e of g.querySelectorAll('[role="radiogroup"], [role="radiogroup"] label, input[type="radio"]')) did = set(e, 'data-ja-terms', said.id) || did;
+      }
       const COLUMNS = [[/^(company|employer)( name)?$/i, 'Company'], [/^(job |position )?title$|^position( title)?$|^role$/i, 'Job Title'],
         [/^(institution|school|university|college)( name)?$|^university ?\/ ?college$/i, 'School or University'],
         [/^(academic )?major$|^(area|field) of study$/i, 'Field of Study'], [/^(job )?(responsibilities|duties)\b.{0,30}$|^(role )?description$/i, 'Description']];
