@@ -130,6 +130,21 @@ body.paused .journey,body.paused .trail path,body.paused .crew-ui *{animation-pl
 footer{background:#f6f7f9}
 .signoff{display:grid;justify-items:center;gap:12px;text-align:center;padding:55px 0 52px;font-size:15px;color:#444c58}
 .signoff img{display:block}
+.contact{padding:0 0 52px;text-align:center}
+.contact h2{font-size:clamp(30px,2.8vw,42px);font-weight:650;letter-spacing:-.045em;line-height:1.2}
+.contact h2:lang(zh-CN){text-indent:.48em}
+.contact p{margin:15px auto 9px;color:#535c68;font-size:17px;line-height:1.7;letter-spacing:-.01em;text-wrap:balance}
+.contact-links{display:flex;justify-content:center;align-items:center;gap:4px clamp(18px,3.1vw,40px);flex-wrap:wrap}
+.contact-links a{min-height:44px;display:inline-flex;align-items:center;justify-content:center;gap:5px;font-size:16px;font-weight:530;letter-spacing:-.015em;color:var(--link)}
+.contact-links a:hover span,.contact-links a:focus-visible span{text-decoration:underline;text-underline-offset:4px}
+.contact-links a svg,.contact-links a svg:has(use){width:1em;height:1em}
+.contact-links a svg:has(use){width:.88em;height:.88em;stroke-width:2.2}
+@media(max-width:700px){
+ .contact{padding-bottom:35px}
+ .contact p{font-size:15px;margin:12px auto 8px}
+ .contact-links{column-gap:clamp(12px,5vw,28px)}
+ .contact-links a{font-size:clamp(13px,3.75vw,16px);gap:4px}
+}
 .base{border-top:1px solid #d7dce2;min-height:90px;gap:28px;font-size:13px;color:#555d66}
 .base .brand{font-size:18px;margin-right:auto;color:var(--ink);letter-spacing:-.8px}
 .base .brand img{width:26px;height:auto}
