@@ -99,7 +99,9 @@ BRAKED = 3  # 因为刹车停下时的退出码
 HELD_BACK = "否决过没有打开"  # 核对否决过的，在总入口拦下；不算“没填完”
 SITE_DOWN = "网站在维护"  # ats_oracle 写的；manager.after_maintenance 过几个小时放回去
 UNFINISHED = 6  # 连着这么多份都没填完，就停
-ONLY_PERSON = re.compile("人机验证|本人|我是真人|手动投|激活|网站拒绝|在线测评")  # 停下的原因里有这些的，改程序也没用
+ONLY_PERSON = re.compile("人机验证|本人|我是真人|手动投|激活|网站拒绝|在线测评|"  # 停下的原因里有这些的，改程序也没用
+                         # 没有推荐人，必须填的投不了，不再问；声明里顺带一句“reference requests”的不算
+                         r"要一位推荐人|(?i:\b(list|provide|give|enter)\b[^.;：；]{0,40}\breferences\b|\breference #\d)")
 NO_CREDIT = re.compile(r"API 限流|hit your \S+ limit|Claude 现在用不了")
 IS_WORKDAY = "myworkdayjobs.com"  # 弹了整页检查：头一次停 30 分钟，恢复后一小时内又弹停两小时
 REFUSED = re.compile("网站拒绝|选图片")  # 网站不让程序进：这个招聘系统先停（总管计划.yaml 的“遇到安全检查停几分钟”），不一家家去试

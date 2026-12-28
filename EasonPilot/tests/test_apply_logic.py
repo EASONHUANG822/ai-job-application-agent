@@ -258,6 +258,54 @@ def test_the_same_words_under_another_question_are_asked_again(tmp_path, monkeyp
     assert len(said) == 2  # the same page drawn again costs nothing
 
 
+def test_a_box_that_shows_later_is_not_the_one_first_counted(tmp_path, monkeypatch):
+    """A job's "End date" shows once "Is current position?" is No. Until then the first one of that name was the school's, and
+    its answer was kept for "the first End date": the internship ended in 2027-12."""
+    from jobagent import config
+    from jobagent.apply import answers
+    monkeypatch.setattr(answers, "_SHARED_PATH", tmp_path / "answer_cache.json")
+    monkeypatch.setattr(answers, "_shared", None)
+    asked = []
+
+    class FakeLLM:
+        def json_chat(self, system, user, max_tokens):
+            asked.append(user)
+            return {"answers": {"job": {"value": "2026-07", "basis": "resume"}, "school": {"value": "2027-12", "basis": "fact"}}}
+
+    profile, cache = config.profile(), {}
+    resume, row = config.ROOT / profile["resumes"]["SDE"]["pdf"], {"company": "X", "title": "Intern", "resume": "SDE"}
+    box = lambda i, nth: {"id": i, "kind": "text", "label": "Last day", "required": True, "value": "", "nth": nth}  # noqa: E731
+    fill = lambda ask, page: [it.value for it in answers.plan(ask, FakeLLM(), profile, row, resume, cache, page=page).items]  # noqa: E731
+    before, after = [box("school", 0), box("other", 1)], [box("job", 0), box("school", 1), box("other", 2)]
+    assert fill(before[:1], before) == ["2027-12"] and fill(after[:1], after) == ["2026-07"] and len(asked) == 2
+    assert fill(after[:1], after) == ["2026-07"] and fill(before[:1], before) == ["2027-12"] and len(asked) == 2
+
+
+@pytest.mark.parametrize("label", ["End date month", "School term"])
+def test_a_list_that_shows_later_is_not_the_one_first_counted_either(tmp_path, monkeypatch, label):
+    """The same with lists. Their answers are kept for other jobs too, by the same count, and the wrong one came back from there."""
+    from jobagent import config
+    from jobagent.apply import answers
+    monkeypatch.setattr(answers, "_SHARED_PATH", tmp_path / "answer_cache.json")
+    monkeypatch.setattr(answers, "_shared", None)
+    asked = []
+
+    class FakeLLM:
+        def json_chat(self, system, user, max_tokens):
+            asked.append(user)
+            return {"answers": {"job": {"value": "July", "basis": "resume"}, "school": {"value": "December", "basis": "fact"}}}
+
+    profile = config.profile()
+    resume, row = config.ROOT / profile["resumes"]["SDE"]["pdf"], {"company": "X", "title": "Intern", "resume": "SDE"}
+    box = lambda i, nth: {"id": i, "kind": "select", "label": label, "options": ["July", "December"], "required": True, "value": "", "nth": nth}  # noqa: E731
+    fill = lambda ask, page, cache: [it.value for it in answers.plan(ask, FakeLLM(), profile, row, resume, cache, page=page).items]  # noqa: E731
+    before, after, cache = [box("school", 0)], [box("job", 0), box("school", 1)], {}
+    assert fill(before, before, cache) == ["December"] and fill(after[:1], after, cache) == ["July"] and len(asked) == 2
+    assert fill(after[:1], after, cache) == ["July"] and len(asked) == 2  # the same page drawn again costs nothing
+    if label.startswith("End date"):  # whose date it is, only its own page tells: at the next employer the only one is a job's
+        assert fill([box("job", 0)], [box("job", 0)], {}) == ["July"]
+
+
 def test_rate_limiter_backs_off_and_recovers():
     from jobagent.llm import _RateLimiter
     lim = _RateLimiter(0.5)
@@ -343,12 +391,33 @@ def test_required_gpa_box_without_a_gpa_gets_the_profile_placeholder(tmp_path, m
 @pytest.mark.parametrize("label, asks", [
     ("Have you ever filed an application with us before?", True), ("Have you previously submitted an application to Acme?", True),
     ("Have you completed an application here in the past?", True), ("Have you applied with us before?", True),
+    ("Have you applied on any previous occasions for employment in any capacity with Micron?", True),  # Micron: went to the planner, which left it open
     ("Have you ever filed a complaint?", False), ("Have you ever completed a mobile application project?", False),
     ("Date the application was submitted", False)])
 def test_filing_an_application_is_applying(label, asks):
     # The form stopped at this one, a No for the history to give
     from jobagent.apply.answers import _APPLIED_BEFORE, norm
     assert bool(_APPLIED_BEFORE.search(norm(label))) is asks
+
+
+@pytest.mark.parametrize("label, asks", [
+    ("Have you applied machine learning in a project before? If yes, please describe.", False), ("Have you applied data analysis tools in the past? If so, which ones?", False),
+    ("Have you ever applied statistical methods at work?", False), ("Have you ever applied for an H-1B visa?", False),
+    ("Have you previously applied for U.S. permanent residence? If yes, please explain.", False), ("Have you ever applied for employment authorization (EAD)?", False),
+    ("Have you ever applied for a security clearance? If yes, give the date.", False), ("Have you ever filed an application for unemployment benefits?", False),
+    ("Please select all that apply: I have previously worked with SQL", False), ("Have you ever applied under a different name?", False),
+    ("Have you ever applied for an international student visa?", False), ("Have you ever applied for work at Visa?", True),
+    ("Have you previously applied with us? If yes, under what name and which position?", True), ("Have you ever applied for employment with, or been employed by, Acme?", True),
+    ("Have you ever applied for work at Acme?", True), ("Have you applied to Visa in the past?", True), ("Have you applied for a position at Visa before?", True),
+    ("Have you previously applied/interviewed with Acme?", True), ("Have you ever applied for a role that needs a security clearance with us?", True),
+    ("Have you applied to this role or another role at Acme within the last 12-18 months?", True), ("Have you previously applied, or been referred, to Acme?", True)])
+def test_only_an_application_to_the_employer_is_answered_from_the_record(label, asks, tmp_path, monkeypatch):
+    # with "If yes, …" behind them, the first two got the record's No; visas and clearances are the applicant's to say
+    from jobagent import config
+    from jobagent.apply import answers
+    monkeypatch.setattr(config, "APPLICATIONS_CSV", tmp_path / "applications.csv")
+    got = answers._deterministic({"id": "q", "kind": "radio", "label": label, "options": ["Yes", "No"], "value": "", "nth": 0}, config.profile(), {"company": "New Corp", "title": "Intern", "resume": "SDE"})
+    assert (got and got.value) == ("No" if asks else None)
 
 
 def test_one_employer_one_key():
@@ -390,6 +459,55 @@ def test_applied_before_comes_from_the_history(tmp_path, monkeypatch):
     prefilled = {"id": "q", "kind": "select", "label": "Have you applied to us within the past 6 months?", "options": [],
                  "value": "No", "nth": 0}   # a pre-filled Workday dropdown: no options read
     assert answers._deterministic(prefilled, profile, {"company": "Example Foundries", "title": "x"}).value == "Yes"
+
+
+def test_a_no_needs_no_name_and_a_yes_says_what_was_sent(tmp_path, monkeypatch):
+    # First American: "Have you previously applied …? If yes, under what name and which position?" was left open although
+    # nothing had gone there. An employer: "Yes", and "If yes, please explain" stayed empty.
+    from jobagent import config, history
+    from jobagent.apply import answers
+    monkeypatch.setattr(config, "APPLICATIONS_CSV", tmp_path / "applications.csv")
+    monkeypatch.setattr(config, "settings", lambda: {"applying": {"hold_companies": ["Held Corp"]}})
+    history.append(config.APPLICATIONS_CSV, [
+        {"申请时间": "2026-12-26 14:05", "公司名称": "Example Motors", "岗位名称": "Data Intern", "状态": "已提交"},
+        {"申请时间": "2026-12-03 09:00", "公司名称": "Example Motors Inc.", "岗位名称": "IT Intern", "状态": "已提交"},
+        {"申请时间": "2026-12-27 10:00", "公司名称": "Example Motors", "岗位名称": "Not sent", "状态": "失败"},
+        {"申请时间": "2025-01-05 10:00", "公司名称": "Old Motors", "岗位名称": "IT Intern", "状态": "已提交"}])
+    assert answers.applied_note("Example Motors") == "December 3, 2026: IT Intern; December 26, 2026: Data Intern"
+    assert [t for _, t in history.sent_to(config.APPLICATIONS_CSV, "Example Motors")] == ["IT Intern", "Data Intern"]
+    assert len(history.submitted_to(config.APPLICATIONS_CSV, "Example Motors")) == 2
+    assert answers.applied_fact("Example Motors").endswith("Example Motors: December 3, 2026: IT Intern; December 26, 2026: Data Intern")
+    assert answers.applied_fact("New Corp").endswith(": none") and answers.applied_fact("Held Corp").endswith("outside this program")
+
+    profile, asked = config.profile(), "Have you previously applied with {}? If yes, under what name and which position?"
+    def pick(label, company, options=("Yes", "No")):
+        got = answers._deterministic({"id": "q", "kind": "select", "label": label, "options": list(options), "value": "", "nth": 0},
+                                     profile, {"company": company, "title": "Intern", "resume": "SDE"})
+        return got and got.value
+    assert pick(asked.format("New Corp"), "New Corp") == "No"
+    assert pick(asked.format("Example Motors"), "Example Motors") is None                      # a Yes has to say more: not decided here
+    assert pick(asked.format("New Corp"), "New Corp", ("Yes, as an intern", "Yes, full time", "No")) is None
+    assert pick(asked.format("New Corp"), "New Corp", ()) is None
+    assert pick("When have you applied to us before?", "New Corp") is None and pick("Which jobs have you applied for in the past?", "New Corp") is None
+
+    ask = {"id": "a", "kind": "radio", "label": "Have you previously applied for a position at SIA?", "options": ["Yes", "No"], "value": "", "nth": 0}
+    box = {"id": "b", "kind": "textarea", "label": "If yes, please explain:", "options": [], "value": "", "nth": 0}
+    said = lambda fields, company: {k: it.value for k, it in answers._applied_details(fields, {"company": company}).items()}  # noqa: E731
+    assert said([ask, box], "Example Motors") == {"b": "Applied before: December 3, 2026: IT Intern; December 26, 2026: Data Intern"}
+    assert said([ask, box], "New Corp") == {} and said([ask, box], "Held Corp") == {}
+    assert said([ask, dict(box, label="If yes, who referred you?")], "Example Motors") == {}
+    assert said([dict(ask, label="Have you ever been convicted of a crime?"), box], "Example Motors") == {}   # another question's details
+    assert said([ask, dict(ask, id="c", label="Are you over 18?"), box], "Example Motors") == {}               # not right under it
+    for other in ("Have you ever applied for an H-1B visa?", "Have you applied machine learning in a project before?"):
+        assert said([dict(ask, label=other), box], "Example Motors") == {}
+    for label in ("If yes, list location and supervisor", "If yes, please provide your candidate ID", "If yes, what was the outcome?", "If yes, date (MM/DD/YYYY)", "If so, how many times?"):
+        assert said([ask, dict(box, label=label)], "Example Motors") == {}, label                               # nothing the record says
+    for label in ("If yes, when and what position?", "If yes, please give the date(s) and details:", "If so, for which job?", "If yes:"):
+        assert said([ask, dict(box, label=label)], "Example Motors"), label
+    assert said([ask, dict(box, maxlength=60)], "Example Motors") == {"b": "Applied before: December 26, 2026: Data Intern"}   # the latest that fit
+    assert said([ask, dict(box, maxlength=30)], "Example Motors") == {}
+    lately = dict(ask, label="Have you applied for a position here within the past 6 months?")
+    assert said([ask, box], "Old Motors") and said([lately, box], "Old Motors") == {}                          # the second is answered No
 
 
 def test_unknown_in_a_box_list_is_a_question_and_an_unlisted_school_takes_other(tmp_path, monkeypatch):
@@ -2127,6 +2245,9 @@ def test_workday_says_thank_you_in_a_window_over_the_list_of_jobs():
     assert not sent(thanks, errors=["Phone is required"])
     interest = "Congratulations! Thank you for your interest. Our team looks forward to reviewing your qualifications."  # An employer
     assert sent(interest) and not sent(interest, [{**foot, "text": "Submit"}]) and not sent("Thank you for your interest in Life Time.") and sent("Congratulations! SEARCH JOBS 406 JOBS FOUND")
+    more = [{"id": "p", "auto": None, "text": "next"}]  # the list of jobs behind that window has a next page of its own: Ace Hardware
+    assert sent("143 JOBS FOUND Congratulations! Thank you for your interest in Acme! We encourage you to create an account now.", more)
+    assert not sent("143 JOBS FOUND Congratulations! Thank you for your interest in Acme!", [*more, {**foot, "text": "Next"}])
     assert sent("Congratulations! Congratulations, you have successfully applied for this job posting. 8 JOBS FOUND")  # An employer
     assert sent("Congratulations!\nYou have successfully applied for this\n position.\xa0Thank\n you.\nPassword Requirements:")  # An employer
     assert sent("Success\nYou have successfully applied for this position")

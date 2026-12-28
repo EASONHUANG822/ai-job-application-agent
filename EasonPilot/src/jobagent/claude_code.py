@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import shared
+from . import config, shared
 
 TIMEOUT = 240       # seconds for one answer
 AT_ONCE = threading.Semaphore(6)  # processes one program runs at the same time
@@ -137,9 +137,22 @@ def _answer(cmd: list[str], message: str, timeout: float, cwd: str, env: dict) -
         return {}, err.read().strip() or f"没有回答（退出码 {p.returncode}）"
 
 
+def _note(system: str, model: str, effort: str, got: dict, seconds: float) -> None:
+    """One line per question in data/llm_usage.jsonl: which kind (the first words of its instructions) and how many tokens. The
+    plan's limit is what ends a day's submissions, and nothing said what used it up.
+    Nothing of the question or the answer is kept, and a line that can't be written stops nothing."""
+    with contextlib.suppress(Exception):
+        used = got.get("usage") or {}
+        line = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "for": " ".join(system.split()[:9])[:60], "model": model, "effort": effort, "ok": bool(got) and not got.get("is_error"),
+                **{k: int(used.get(name) or 0) for k, name in (("new", "input_tokens"), ("written", "cache_creation_input_tokens"), ("cached", "cache_read_input_tokens"), ("out", "output_tokens"))},
+                "usd": round(float(got.get("total_cost_usd") or 0), 5), "s": round(seconds, 1)}
+        with (config.DATA_DIR / "llm_usage.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+
+
 def ask(system: str, user, model: str, effort: str = "medium", timeout: float = TIMEOUT) -> str:
     """Claude's answer as text."""
-    message = json.dumps({"type": "user", "message": {"role": "user", "content": content(user)}}) + "\n"
+    began, message = time.monotonic(), json.dumps({"type": "user", "message": {"role": "user", "content": content(user)}}) + "\n"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDECODE", "LLM_", "GMAIL_"))}  # the login, never some API key that bills elsewhere
     with AT_ONCE, _place(), tempfile.TemporaryDirectory(prefix="jobagent-") as empty:  # an empty folder: no CLAUDE.md to pick up
         prompt = Path(empty) / "system.txt"
@@ -148,6 +161,7 @@ def ask(system: str, user, model: str, effort: str = "medium", timeout: float = 
         cmd = [program(), "-p", "--model", model, "--effort", effort, "--tools", "", "--system-prompt-file", str(prompt), "--setting-sources", "", "--strict-mcp-config",
                "--disable-slash-commands", "--no-session-persistence", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"]
         got, why = _answer(cmd, message, timeout, empty, {**env, **QUIET})
+    _note(system, model, effort, got, time.monotonic() - began)
     text = str(got.get("result") or "")
     if got and not got.get("is_error") and text.strip():
         return text

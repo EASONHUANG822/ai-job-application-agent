@@ -138,8 +138,7 @@ Applicant facts:
 Fixed answers the applicant chose for common questions:
 {extra}
 
-Resume (the applicant's real history):
-{resume}
+Resume (the applicant's real history): given with the form.
 
 Report as problems:
 - a wrong name, email, phone number or phone country code (must match the applicant's country), address, LinkedIn or GitHub;
@@ -198,8 +197,10 @@ def judge(llm, profile: dict, row, items: list[dict], text: str, qa: list[dict],
     extra = "\n".join(f"- question matching /{m}/ → {a}" for m, a in answers.extra_answers()) or "(none)"
     middle = "" if profile["name"].get("middle") else \
         " The applicant has no middle name: a Middle Name field must be blank (fix \"\" to clear it)."
-    system = JUDGE.format(facts=answers.facts_text(profile), extra=extra, resume=_resume_summary(row), middle=middle)
-    parts = [f"Job: {row['company']} — {row['title']}" if row is not None else ""]
+    # the same text for every job: Claude keeps it for an hour, and one of five resumes or a job's own pay in it had it read in full again
+    system = JUDGE.format(facts=answers.facts_text(profile), extra=extra, middle=middle)
+    parts = [f"Job: {row['company']} — {row['title']}" if row is not None else "", answers.pay_here(profile),
+             "Resume (the applicant's real history):\n" + _resume_summary(row)]
     if items:
         parts.append("Form fields on this page ([number] label (kind) = displayed value):\n"
                      + "\n".join(_field_line(i, f) for i, f in enumerate(items)))

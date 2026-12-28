@@ -1853,10 +1853,15 @@ def wait_until_moved(page: Page, sig: str, errors: list[str], seconds: float = 3
 def all_there(page: Page, f: dict) -> bool:
     """The field with each of its choices or date boxes. A site can keep the question and draw its choices anew: an employer's
     Yes / No after the country was picked, and the old ones were waited for 15 s. Or turn a box into a hidden one:
-    an employer's "Contact Number", once "Preferred Method" is Email."""
+    an employer's "Contact Number", once "Preferred Method" is Email. Or put the whole question away: an employer's race and
+    military service, once "Do you choose to disclose?" is No. A section that a button or a tab folds up is still
+    asked, and goes with the form: that one is not gone."""
     ids = [f["id"], *(f.get("option_ids") or []), *(f.get("part_ids") or [])]
     try:
-        return page.evaluate("ids => ids.every((id) => { const e = document.querySelector(`[data-ja-id=\"${id}\"]`); return e && e.type !== 'hidden'; })", ids)
+        return page.evaluate("""ids => ids.every((id) => { const e = document.querySelector(`[data-ja-id="${id}"]`);
+            const away = e && e.parentElement && e.parentElement.closest('[hidden]'), by = away && away.id && `[aria-controls~="${CSS.escape(away.id)}"]`;
+            const folded = away && (away.matches('[role="tabpanel"], [hidden="until-found"]') || by && document.querySelector(`button${by}, a${by}, summary${by}, [role="button"]${by}, [role="tab"]${by}`));
+            return e && e.type !== 'hidden' && (!away || !!folded); })""", ids)
     except PlaywrightError:
         return False
 

@@ -22,6 +22,10 @@ log = logging.getLogger("jobagent")
 
 _VERIFY_FIRST = re.compile(r"(?i)account has been (successfully )?created\.?\s.{0,80}\bverify your e-?mail( address)?\b", re.S)
 _MAY_BE_DRAFT = re.compile(r"(?i)\bcontinue your application\b")
+# what a page says itself, without its menus: "Already registered? Log in" can stand above every one
+_OWN_WORDS_JS = """() => { let t = document.body.innerText;
+  for (const e of document.querySelectorAll('header, nav, footer, a, button')) if ((e.innerText || '').trim()) t = t.replace(e.innerText, ' ');
+  return t.replace(/[^.!?\\n]*\\?/g, ' '); }"""
 # the applicant's page lists their applications; the status of one that was never sent leads back into it
 _DRAFT_JS = """(job) => { const a = [...document.querySelectorAll('a[href]')].find((a) => /not complete|incomplete|in progress|draft/i.test(a.innerText)
   && ['jobId', 'folderId'].some((k) => new URL(a.href).searchParams.get(k) === job)); return a ? a.href : ''; }"""
@@ -45,6 +49,7 @@ class Avature(AvatureForm):
     tenant = ""       # "siemens" of siemens.avature.net
     portal = ""       # "externaljobs" of siemens.avature.net/en_US/externaljobs/JobDetail/1
     drafted = False   # went on with an application that was begun earlier
+    begun_again = False  # from the resume on once more, after the site said there is an account
 
     def already_applied(self, snap: Snapshot) -> str | None:
         return None if _MAY_BE_DRAFT.search(snap.text[:3000]) else super().already_applied(snap)  # _go_on_with_draft finds out
@@ -75,7 +80,7 @@ class Avature(AvatureForm):
             return self._from_its_first_page(page, draft)
         if re.search(r"/Error$", path):  # A posting that is still shown, but none of the ways to apply opens
             raise Failed("招聘网站报错（Page not found），这个岗位的申请页打不开，多半已经关了")
-        if re.search(r"(?i)/ApplicationMethods\b", path) and self._sign_in_first(page, ctx, here):
+        if (re.search(r"(?i)/ApplicationMethods\b", path) or page.locator("form#manualRegisterMethodsForm").count()) and self._sign_in_first(page, ctx, here):  # An employer: /Job-Application
             return True
         if not accounts.on_auth_page(page):
             return self._back_to_the_job(page, ctx, here) or super().handle_auth(page, snap, ctx)
@@ -168,20 +173,28 @@ class Avature(AvatureForm):
                 raise Blocked(accounts.bad_password(here, said, password))
             page.locator('input[type="password"]:visible').evaluate_all("es => es.forEach(e => { e.value = ''; })")  # prepare() enters the other one
             return False
+        if re.search(r"/Error$", urlsplit(page.url).path) and accounts._EXISTS.search(page.evaluate(_OWN_WORDS_JS)):  # An employer says it on a page of its own
+            return self._has_account(page, ctx, here)
         if not (accounts.on_auth_page(page) and self._in_application(page)):
             if not page.locator('a[href*="/Login"]:visible').count():  # An employer makes it only with the whole application
                 accounts.remember(*self.new_account, "程序注册")
                 log.info("   在 %s 注册了账号", here.name)
                 self.new_account = None
             return None
-        said = accounts._errors(page, here)
-        if accounts._EXISTS.search(said):
-            accounts.remember(*self.new_account, "网站说已经注册过")
-            self.new_account = None
-            log.info("   %s 上已经有账号，改为登录", here.name)
-            Adapter.open(self, page, ctx.row, ctx, snapshot)  # its sign-in link names the job; _sign_in_first follows it
-            return True
-        return None
+        return self._has_account(page, ctx, here) if accounts._EXISTS.search(accounts._errors(page, here)) else None
+
+    def _has_account(self, page: Page, ctx, here: accounts.Site) -> bool:
+        accounts.remember(*self.new_account, "网站说已经注册过")
+        self.new_account = None
+        if self.begun_again or accounts.signin_failed(ctx, here):  # no way in: else round and round to the last step
+            raise Blocked(f"{here.name} 上已经有这个邮箱的账号，但程序登录不进去：请本人在网站上用“忘记密码”改成 credentials.txt 里的密码")
+        log.info("   %s 上已经有账号，改为登录", here.name)
+        self.begun_again, self.emptied = True, frozenset()  # the site reads the resume anew: "Current Employer" too
+        ctx.resume_step = False  # nothing was kept: from the resume on once more
+        for kept in (ctx.qa, getattr(ctx, "seen", []), getattr(ctx, "visited", [])):
+            kept.clear()
+        Adapter.open(self, page, ctx.row, ctx, snapshot)  # its sign-in link names the job; _sign_in_first follows it
+        return True
 
     def _back_to_the_job(self, page: Page, ctx, here: accounts.Site) -> bool:
         """Signed in, but at the applicant's own page instead of the application."""

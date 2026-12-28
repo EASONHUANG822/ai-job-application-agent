@@ -1,6 +1,7 @@
 """大总管和总核对：不联网，不碰真实数据。"""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import apply_jobs
 import board
@@ -186,6 +187,15 @@ def test_a_batch_stops_midway_when_things_go_wrong(b, monkeypatch, outcomes, sen
     b.conn.execute("UPDATE jobs SET trial = '12-23 试填完成，没有提交'")  # 以前填通过的，这次没投成才算出错
     apply_jobs.run("submit", 99)
     assert len(calls) == sent and [b.get(i)["status"] for i in ids[sent:]] == [board.QUEUED] * (len(ids) - sent)
+
+
+def test_a_form_that_needs_references_goes_to_the_applicant():
+    """没有推荐人，必须填的标“需手动投”，不再问。First Financial 和 Self-Help 还是退回了“新找到”，同公司别的岗位跟着等。"""
+    left = lambda reason: not apply_jobs.unfinished(SimpleNamespace(status="blocked", reason="有必填题答不了：" + reason))  # noqa: E731
+    assert left("Please list three professional references with their contact information. Do not include relatives.")
+    assert left("4. Reference #1 (Supervisor): Please provide the name, job title, phone number") and left("Name（要一位推荐人）")
+    assert not left("Candidate Acknowledgement … offers are conditional on satisfactory responses to reference requests, background screening")
+    assert not left("Please provide your start date; I authorize you to call my references") and not left("What is your preferred reference number?")
 
 
 def test_six_unfinished_in_a_row_stop_the_batch(b, monkeypatch):  # noqa: F811

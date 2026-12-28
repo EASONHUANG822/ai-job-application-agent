@@ -28,7 +28,7 @@ log = logging.getLogger("jobagent")
 @dataclass
 class Limit:
     at_once: int = 3    # visits at the same time, all programs together
-    gap: float = 5      # seconds from the last start or end of a visit to the next start
+    gap: float = 5      # seconds from the last start of a visit to the next start; from its end too when there is one at a time
     rest: float = 3600  # seconds nobody visits after a security check
     first: float = 0    # the same for a check that comes alone (0: rest); see rest_after_check
 
@@ -79,6 +79,9 @@ def _notes(name: str):
             f.write(json.dumps(notes, ensure_ascii=False))
 
 
+CALM = 86400  # so long after a check we go slower
+
+
 class Visit(Held):
     """A place on the system, until release() or the end of the process."""
 
@@ -89,7 +92,10 @@ class Visit(Held):
     def release(self) -> None:
         if self._files:
             with _notes(self.name) as n:
-                n["last"] = time.time()
+                # Two at a time: each one's end held up the other, and the 60 s between two employers on Workday had become 95
+                # . In the day after a check the pause after the end is back.
+                if _limit(self.name).at_once < 2 or time.time() < n.get("check_until", 0) + CALM:
+                    n["last"] = time.time()
         super().release()
 
 

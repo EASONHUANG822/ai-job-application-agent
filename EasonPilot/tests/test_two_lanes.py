@@ -262,6 +262,36 @@ def test_a_system_is_shared_by_all_programs(home, monkeypatch):
     assert site_pace.enter(wd("d")) and not site_pace.resting(wd("d"))
 
 
+def test_two_side_by_side_are_spaced_by_their_starts(monkeypatch, tmp_path):
+    """60 s between two employers, counted from every start and every end, kept each of the two lanes waiting 95 s."""
+    monkeypatch.setattr(site_pace, "_folder", lambda: tmp_path)
+    monkeypatch.setattr(site_pace, "LIMITS", {"myworkdayjobs.com": site_pace.Limit(2, 60, 7200, 1800), "": site_pace.Limit(1, 60, 3600)})
+    now, wd = [2_000_000.0], "https://{}.wd1.myworkdayjobs.com/x".format
+    monkeypatch.setattr(site_pace.time, "time", lambda: now[0])
+    first = site_pace.enter(wd("a"))
+    now[0] += 59
+    assert first and site_pace.enter(wd("b")) is None
+    now[0] += 1
+    second = site_pace.enter(wd("b"))
+    now[0] += 90
+    assert second and site_pace.enter(wd("c")) is None    # two are there already
+    first.release()
+    third = site_pace.enter(wd("c"))                      # the second one's start is long enough ago
+    assert third and not second.release() and site_pace.enter(wd("d")) is None
+    third.release(), site_pace.rest_after_check(wd("c"), "check")
+    now[0] += 1800
+    after = site_pace.enter(wd("d"))
+    now[0] += 90
+    after.release()
+    assert site_pace.enter(wd("e")) is None               # the day after a check: a pause after the end too
+    now[0] += 60 + site_pace.CALM
+    assert site_pace.enter(wd("e"))
+    alone = site_pace.enter("https://a.oraclecloud.com/x")
+    now[0] += 90
+    alone.release()
+    assert site_pace.enter("https://b.oraclecloud.com/x") is None  # one at a time: the end counts, as before
+
+
 def test_claude_is_asked_by_twelve_at_most_in_all_programs(home):
     from jobagent import claude_code
     with Other(home, f"held = [shared.hold(f'claude-{{i}}') for i in range({claude_code.TOGETHER - 1})]"):

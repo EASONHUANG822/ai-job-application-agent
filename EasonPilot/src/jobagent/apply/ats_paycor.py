@@ -4,14 +4,28 @@ posting to the next: a federal contractor's self-identification, Yes / No questi
 The pages were first described in atsfill's docs/adapters/paycor.md (github.com/shbernal/atsfill, MIT)."""
 from __future__ import annotations
 
+import logging
+import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
-from .adapters import Blocked
+from .adapters import Blocked, Stalled
 from .ats_tidy import TidyAdapter
+from .forms import Snapshot
 
+log = logging.getLogger(__name__)
 CAREER = "https://recruitingbypaycor.com/career/"
+LOAD_SECONDS, UPLOAD_SECONDS = 45, 70  # it gives an upload up after 60 itself
+# its script has run, or the page is complete and it never will (ten looks after that)
+_DRAWN_JS = """() => { const own = window.gnewton_fieldsMap || {};
+  if (!document.getElementById('gnewtonForm') || typeof gnewton_init !== 'function' || own.initialized) return true;
+  return document.readyState === 'complete' && (window.__jaLooks = (window.__jaLooks || 0) + 1) > 10; }"""
+_UPLOADING_JS = "() => { const e = document.getElementById('resumeDropping'); return !!e && e.offsetParent !== null; }"
+# taken in, the box is emptied and the file has a name on the server; given up, the box keeps the file and nothing is said
+_NOT_TAKEN_JS = """() => { const up = document.getElementById('uploadResumeInput'), sent = document.querySelector('input[name="ajaxResumeHashFilename"]');
+  return !!(up && up.files.length && sent && !sent.value); }"""
 
 
 def ids(url: str) -> tuple[str, str] | None:
@@ -144,6 +158,50 @@ class Paycor(TidyAdapter):
 
     def form_url(self, page: Page, row) -> str:
         return self.start_url(row).replace("JobIntroduction.action", "SubmitResume.action")
+
+    def tidy(self, page: Page) -> bool:
+        """Once everything on the page has come, its script puts the states into their list and empties every text box: what had
+        been typed before that was gone, and "Missouri" was in no list."""
+        end = time.time() + LOAD_SECONDS
+        try:
+            while not page.evaluate(_DRAWN_JS):
+                if time.time() > end:
+                    raise Stalled(f"网页 {LOAD_SECONDS} 秒还没加载完，没有填")
+                page.wait_for_timeout(300)
+        except PlaywrightError:  # on its way to another page
+            return False
+        return super().tidy(page)
+
+    def resume_read(self, page: Page, first: int = 0) -> None:
+        """The file goes up by itself, for up to a minute. CRIT TeletonUSA's Submit was pressed under "Uploading...": the page kept the
+        application back for want of a resume."""
+        super().resume_read(page, first)
+        for again in (True, False):
+            end, busy = time.time() + UPLOAD_SECONDS, False
+            while page.evaluate(_UPLOADING_JS):
+                if not busy:
+                    log.info("   网站还在收简历，等它收完")
+                busy = True
+                if time.time() > end:
+                    raise Stalled(f"网站 {UPLOAD_SECONDS} 秒还没收完简历，没有接着填")
+                page.wait_for_timeout(500)
+            if not page.evaluate(_NOT_TAKEN_JS):
+                return
+            if again:
+                log.info("   网站没收下简历，再传一次")
+                page.evaluate("document.getElementById('uploadResumeInput').dispatchEvent(new Event('change', {bubbles: true}))")
+                page.wait_for_timeout(500)
+        raise Stalled("网站两次都没收下简历，没有接着填")
+
+    def kept_back(self, snap: Snapshot | None, sent: list[str]) -> bool:
+        """The form goes out as one POST to ApplyJob.action. It is still here when the page has only sent the resume up and asked whether
+        this e-mail has applied before. Anything else of the site's: no telling. The form names its server itself, so ApplyJob.action and
+        Paycor's other addresses count wherever they are; the rest only count visitors."""
+        if snap is None or self.submit_button(snap) is None:
+            return False
+        asked = [urlsplit(s.split(" ", 1)[1]) for s in sent if not s.startswith("POPUP")]
+        own = lambda u: "paycor" in u.netloc or u.netloc == urlsplit(snap.url).netloc or u.path.endswith(".action") or "/career/" in u.path  # noqa: E731
+        return len(asked) == len(sent) and all(u.path.endswith(("/duplicate-check", "/resume-fields")) or not own(u) for u in asked)
 
     def prepare(self, page: Page, ctx) -> bool:
         """HC Forklift asks for three references, every box of theirs required."""

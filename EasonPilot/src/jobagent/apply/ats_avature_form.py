@@ -41,12 +41,15 @@ _MORE_PAGES = re.compile(r"(?i)^(AdditionalQuestions|Questionnaire|ApplicationFo
 _SAME_SKILL = {"structured query language": "sql", "pandas library": "pandas", "hadoop distributed file system": "hdfs", "amazon web services": "aws",
                "microsoft excel": "excel", "microsoft powerpoint": "powerpoint", "bourne again shell": "bash", "numerical python": "numpy"}
 ENOUGH_SKILLS = 5
+_JOB_NOW = re.compile(r"(?i)^\W*(current|present) (employer|company|organi[sz]ation|position|job|((job|position) )?title|role)\W*$")
 _MIDDLE = re.compile(r"\bdo you have an? (legal )?middle name\b", re.I)  # also given to the browser, which knows no (?i)
 
 # the skills box the site filled from the resume: a hidden list with every tag as a chosen option. Koch and an employer have one
 # on the page that nobody is shown, box and all: that one is left alone
-_SKILLS_JS = """(keep) => { const box = [...document.querySelectorAll('select.select2-hidden-accessible[multiple]')].find((s) => {
-    const name = document.getElementById(`${s.id}-label`) || (s.labels || [])[0]; return s.parentElement.getClientRects().length && name && /\\bskills?\\b/i.test(name.innerText || ''); });
+_SKILLS_JS = """(keep) => { const all = [...document.querySelectorAll('select.select2-hidden-accessible[multiple]')].filter((s) => s.parentElement.getClientRects().length);
+  const words = (e) => (e && e.innerText || '').trim(), own = (s) => words(document.getElementById(`${s.id}-label`) || (s.labels || [])[0]), over = (s) => words((s.closest('fieldset') || s).querySelector('legend'));
+  // Murphy-Hoffman: only the section says "Skills". "Languages & Skills" may be about the other list
+  const box = all.find((s) => /\\bskills?\\b/i.test(own(s))) || all.find((s) => !own(s) && /\\bskills?\\b/i.test(over(s)) && !/\\blanguages?\\b/i.test(over(s)));
   if (!box) return null;
   if (keep) { const seen = new Set();  // Lenovo's reading had "Backtesting" twice
     for (const o of box.options) if (o.selected) { o.selected = keep.includes(o.text) && !seen.has(o.text); seen.add(o.text); }
@@ -65,6 +68,7 @@ class AvatureForm(Adapter):
     step = None        # [2, 3]: the second of three steps; None where the site shows no bar
     after = ""         # "AdditionalQuestions2", "Success": where the site goes once this form is through
     page_no = ""       # the page that was filled last, by the form's own count
+    emptied = frozenset()  # boxes for the present job, cleared once
     new_account = None # (site, address) beside a new password: the account exists once the site shows us as signed in, or took the application
 
     def has_form(self, snap: Snapshot) -> bool:
@@ -78,7 +82,24 @@ class AvatureForm(Adapter):
         changed = super().prepare(page, ctx)
         changed = self._no_middle_name(page, ctx) or changed
         changed = self._new_account(page, ctx) or changed
+        changed = self._no_job_now(page, ctx) or changed
         return self._own_skills(page, ctx) or changed
+
+    def _no_job_now(self, page: Page, ctx) -> bool:
+        """The site puts the newest job of the resume into "Current Employer" and "Current Position", also one that has ended
+. Only its own reading is taken out, once: not what is answered there."""
+        jobs = (structured(dict(ctx.row).get("resume")) or {}).get("experience") or []
+        still = lambda end: end.strip().lower() in ("", "present", "current") or end[:7] >= f"{answers.today():%Y-%m}"  # noqa: E731
+        if not jobs or any(still(str(j.get("end") or "")) for j in jobs):
+            return False
+        ended = {forms.norm(str(j.get(k) or "")) for j in jobs for k in ("company", "title")} - {""}
+        boxes = [f for f in forms.snapshot(page, self.root).fields if f["kind"] == "text" and _JOB_NOW.match(f["label"])
+                 and forms.norm(str(f.get("value") or "")) in ended and f["label"] not in self.emptied]
+        for f in boxes:
+            page.locator(f'[data-ja-id="{f["id"]}"]').first.fill("", timeout=5000)
+            self.emptied |= {f["label"]}
+            log.info("   「%s」网站填的是已经结束的实习，清空了", f["label"][:50])
+        return bool(boxes)
 
     def _no_middle_name(self, page: Page, ctx) -> bool:
         """An employer's "Do you have a legal middle name?" starts at Yes, and the name it then asks for is required: a page with

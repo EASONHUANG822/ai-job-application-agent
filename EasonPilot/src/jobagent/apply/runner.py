@@ -410,12 +410,13 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         if retry:  # Workday redraws sections after a pick, so look the field up again instead of reusing a stale id
             forms.close_list(page)
             page.wait_for_timeout(600)
-            fresh = {(g["kind"], g["label"], g.get("nth", 0)): g for g in forms.snapshot(page, adapter.root).fields}
+            now = forms.snapshot(page, adapter.root).fields
+            fresh, same = {(g["kind"], g["label"], g.get("nth", 0)): g for g in now}, {(g["id"], g["label"]): g for g in now}
         for it, qa_index in retry:  # dropdowns occasionally fail to open on the first try
             adapter.clear_way(page, ctx)
             forms.close_list(page)
             page.wait_for_timeout(600)
-            f = fresh.get((it.field["kind"], it.field["label"], it.field.get("nth", 0)), it.field)
+            f = same.get((it.field["id"], it.field["label"])) or fresh.get((it.field["kind"], it.field["label"], it.field.get("nth", 0)), it.field)
             f.update({k: it.field[k] for k in ("heard", "employer_site") if it.field.get(k)})
             if f is not it.field and f["kind"] != "file" and isinstance(f.get("value"), str) and isinstance(it.value, str) \
                     and f["value"] and forms.best_option(it.value, [f["value"]], fuzzy=False):
@@ -495,10 +496,13 @@ def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict
     """What was entered is still on the page, and no other choice stands in its place. A suggested address picked in line 1 resets the boxes filled before it, some
     of them a moment later. What stays empty is recorded so."""
     asks = lambda f: (f.get("kind"), f.get("label"), f.get("nth", 0))  # noqa: E731
-    asked = {asks(it.field): (it, n) for it, n in typed.values()}  # drawn anew, the box of a question has another id
     for attempt in range(3):
-        lost = []
-        for f in forms.snapshot(page, adapter.root).fields:
+        lost, now = [], forms.snapshot(page, adapter.root).fields
+        here = {f["id"] for f in now}
+        # drawn anew, the box of a question has another id. While its own is there, the one of that name and place is another's: a job's "End date"
+        # that shows above the school's once "Is current position?" is No got the school's
+        asked = {asks(it.field): (it, n) for i, (it, n) in typed.items() if i not in here}
+        for f in now:
             it, n = typed.get(f["id"]) or asked.get(asks(f)) or (None, 0)
             if it is None or it.value in ("", None, [], False) or f["label"] != it.field["label"]:
                 continue
@@ -1387,7 +1391,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
             adapter.open(page, row, ctx, forms.snapshot)
         elif adapter.name == "generic":
             adapter = adapter_for("other", page.url)  # a company's own page can lead to Dayforce too
-        last_sig, stuck, reloads, empty_waits, relooks, redrawn, rereads = None, 0, 0, 0, 0, "", 0
+        last_sig, stuck, reloads, empty_waits, relooks, redrawn, rereads, left = None, 0, 0, 0, 0, "", 0, 0
         while True:  # Workday's "Something went wrong, refresh the page" can break a click mid-step: reload, go on
             try:
                 for step in range(1, MAX_STEPS + 1):
@@ -1545,7 +1549,11 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         if (sent := _submit(page, adapter, sub, ctx, qa, shots, shot)) is not None:
                             return sent
                 raise Failed(f"超过 {MAX_STEPS} 步还没到提交页")
-            except PlaywrightError:
+            except PlaywrightError as e:
+                if not ctx.submit_clicked and left < 3 and "Execution context was destroyed" in str(e):
+                    left += 1  # the next page came while this one was being read again: an employer answers "Continue" late
+                    settle(page, 2500)
+                    continue
                 # never reload and fill again once submit was clicked: that would be a second application
                 if not ctx.submit_clicked and reloads < 2 \
                         and adapter.recover(page, forms.snapshot(page, adapter.root)):

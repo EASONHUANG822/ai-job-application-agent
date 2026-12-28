@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 from jobagent import rules
 from jobagent.apply import forms
 from jobagent.apply import ats_applicantpro, ats_clearcompany
-from jobagent.apply.adapters import Blocked, adapter_for
+from jobagent.apply.adapters import Blocked, Stalled, adapter_for
 from jobagent.apply.ats_applicantpro import ApplicantPro
 from jobagent.apply.ats_clearcompany import ClearCompany, sign_in_link
 from jobagent.apply.ats_paycor import Paycor
@@ -224,6 +224,58 @@ def test_paycor_does_not_fill_the_form_from_the_resume(page):
     Paycor().tidy(page)
     page.evaluate("gnns.upload_helpers.success({tempFileName: 't1', fields: [{id: 'email', value: 'sam@example.com'}, {id: 'q_20', value: 'Riverton University'}], checkedFields: [{id: 'q_70', value: 'yes'}]}, true)")
     assert page.evaluate("got") == [{"tempFileName": "t1", "fields": [{"id": "email", "value": "sam@example.com"}], "checkedFields": []}, True, "ok"]
+
+
+# as its own script does it: the states come, and every text box is emptied, once the whole page has loaded
+LATE = """<div class="gnewtonSubmitResume"><form id="gnewtonForm"><label>City<input id=c></label><label>State<select id=st></select></label></form></div>
+<script>window.gnewton_fieldsMap = {}; function gnewton_init() { for (const x of ['MO', 'IL']) st.add(new Option(x)); c.value = ''; %s }
+setTimeout(() => { try { gnewton_init(); } catch (e) {} }, 1200);</script>"""
+
+
+@pytest.mark.parametrize("ends", ["gnewton_fieldsMap.initialized = true;", "throw new Error('its own');"])
+def test_paycor_waits_for_the_page_to_empty_its_boxes_first(page, ends):
+    """M&F Bank, on a slow day: the answers were typed, then the page's script emptied them."""
+    snap = at(page, Paycor(), PAYCOR_URL, LATE % ends)
+    assert named(snap, "State")["options"] == ["MO", "IL"]
+    page.fill("#c", "Riverton")
+    page.wait_for_timeout(700)
+    assert page.input_value("#c") == "Riverton"
+
+
+UPLOAD = """<div class="gnewtonSubmitResume"><form id="uploadResume"><input id="uploadResumeInput" type="file" onchange="up()"><div id="resumeDrop">Choose a File</div>
+<div id="resumeDropping" style="display:none">Uploading...</div></form><form id="gnewtonForm"><input type="hidden" name="ajaxResumeHashFilename" id="h"></form></div>
+<script>let tries = 0; const takes = %s;
+function up() { const now = ++tries; resumeDropping.style.display = ''; setTimeout(() => { resumeDropping.style.display = 'none';
+  if (now === takes) { h.value = 'a1b2'; uploadResumeInput.value = ''; } }, 900); }</script>"""
+
+
+@pytest.mark.parametrize("takes, tries", [(1, 1), (2, 2), (0, 2)])
+def test_paycor_waits_for_the_resume_to_arrive(page, takes, tries):
+    """CRIT TeletonUSA: Submit was pressed under "Uploading...". The site gives a slow upload up without a word."""
+    at(page, Paycor(), PAYCOR_URL, UPLOAD % takes)
+    Paycor().resume_read(page)  # nothing was chosen yet: nothing to wait for
+    page.set_input_files("#uploadResumeInput", {"name": "Resume_Alex_Rivera.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4"})
+    if takes:
+        Paycor().resume_read(page)
+        assert page.input_value("#h") == "a1b2"
+    else:
+        with pytest.raises(Stalled, match="没收下简历"):
+            Paycor().resume_read(page)
+    assert page.evaluate("tries") == tries
+
+
+HOME = "https://recruitingbypaycor.com/career/"
+
+
+@pytest.mark.parametrize("sent, kept", [
+    ([], True), ([f"POST {HOME}api/8a78/duplicate-check", f"POST {HOME}api/8a78/jobs/8a79/resume-fields", "POST https://www.google-analytics.com/g/collect"], True),
+    ([f"POST {HOME}api/8a78/duplicate-check", f"POST {HOME}ApplyJob.action"], False), ([f"POST {HOME}Something.action"], False), ([f"POPUP {HOME}x"], False),
+    # the form names its server itself: another one some day must not read as "nothing was sent", the job would be applied to twice
+    (["POST https://careers.acme.example/career/ApplyJob.action"], False), (["POST https://apply.paycor.com/career/api/8a78/apply"], False)])
+def test_paycor_knows_when_nothing_was_sent(page, sent, kept):
+    snap = at(page, Paycor(), PAYCOR_URL, PAYCOR.format(sent=""))
+    assert Paycor().kept_back(snap, sent) is kept and not Paycor().kept_back(None, sent)
+    assert not Paycor().kept_back(at(page, Paycor(), PAYCOR_URL, "<h1>Thank you for applying</h1>"), sent)
 
 
 def test_paycor_addresses():

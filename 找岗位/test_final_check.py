@@ -29,6 +29,44 @@ def test_stop_names_its_questions(monkeypatch):
     assert final_check.summary(stop, notes) == "有问题：问答里写错了公司名；岗位只收公民；没按格式说的。提醒：提醒"
 
 
+def test_the_checker_is_told_what_was_sent_to_this_company(monkeypatch):
+    """“以前投过我们吗”照记录答了 Yes，总核对看不到记录，当成编的拦下了。"""
+    for name, value in (("profile", lambda: {}), ("settings", lambda: {})):
+        monkeypatch.setattr(final_check.config, name, value)
+    monkeypatch.setattr(final_check, "knowledge", lambda p: "")
+    monkeypatch.setattr(answers, "job_profile", lambda p, row: p)
+    monkeypatch.setattr(answers, "facts_text", lambda p: "")
+    monkeypatch.setattr(answers, "applied_note", lambda company: "December 26, 2026: Data Intern" if company == "Acme" else "")
+    monkeypatch.setattr(final_check.audit, "_resume_summary", lambda row: "")
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: final_check.Path("r.pdf"))
+    llm, sheet = LLM({"stop": [], "notes": []}), {"files": [{"label": "Resume", "what": "resume", "file": "r.pdf"}], "fields": [], "page_title": "", "text": ""}
+    told = []
+    llm.json_chat = lambda system, user, max_tokens: told.append(user) or llm.reply
+    job = {"company": "Acme Holdings page", "title": "Intern", "location": "", "url": "", "jd": ""}
+    for row in ({"company": "Acme"}, {}):
+        assert final_check.check(job, row, sheet, llm) == ([], [])
+    assert "already sent to Acme: December 26, 2026: Data Intern" in told[0] and "already sent to Acme Holdings page: none" in told[1]
+
+
+def test_the_instructions_are_the_same_text_for_every_job(monkeypatch):
+    """说明里夹着这个岗位的工资和简历，Claude 存着的那份就用不上，九万多字每个岗位都重读一遍。"""
+    profile = {**final_check.config.profile(), "resumes": {}}
+    for name, value in (("profile", lambda: profile), ("settings", lambda: {})):
+        monkeypatch.setattr(final_check.config, name, value)
+    monkeypatch.setattr(final_check, "knowledge", lambda p: "")
+    monkeypatch.setattr(answers, "job_profile", lambda p, row: p)
+    monkeypatch.setattr(final_check.audit, "_resume_summary", lambda row: f"- Experience: {row['resume']} work")
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: final_check.Path("r.pdf"))
+    llm, told = LLM({"stop": [], "notes": []}), []
+    llm.json_chat = lambda system, user, max_tokens: told.append((system, user)) or llm.reply
+    sheet = {"files": [{"label": "Resume", "what": "resume", "file": "r.pdf"}], "fields": [], "page_title": "", "text": ""}
+    for company, resume, jd in (("Acme", "BA", "Pay: $23 - $25/hour."), ("Globex", "DS", "Pay: $30 - $32/hour."), ("Initech", "BA", "")):
+        assert final_check.check({"company": company, "title": "Intern", "location": "", "url": "", "jd": jd}, {"company": company, "resume": resume}, sheet, llm) == ([], [])
+    assert len({system for system, _ in told}) == 1
+    a, b, c = (user for _, user in told)
+    assert "$24 per hour" in a and "BA work" in a and "$31 per hour" in b and "DS work" in b and "expectation for this job" not in c
+
+
 def test_the_checker_reads_every_confirmed_resume(monkeypatch, tmp_path):
     """“带领四人小组”写在上传的简历里，总核对只看得到整理过的数据，当成编的拦下了。"""
     texts = {"da.pdf": "Led a team of four", "ds.pdf": "Seven classifiers", "no.pdf": "Not confirmed yet"}

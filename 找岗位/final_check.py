@@ -45,11 +45,8 @@ following them, with one exception: a fixed text that names another company or a
 is still a definite mistake):
 {extra}
 
-Resume:
-{resume}
-
-Full text of the applicant's own resumes, every line confirmed by them (one is uploaded with this form; a written answer may
-use what any of them says):
+Full text of the applicant's own resumes, every line confirmed by them (one is uploaded with this form, summed up with the
+job; a written answer may use what any of them says):
 {resumes}
 
 The applicant's own notes about their experience:
@@ -239,9 +236,13 @@ def check(job: dict, row, sheet: dict, llm=None) -> tuple[list[str], list[str]]:
     stop, unsure = check_page(job, sheet, llm)
     if stop:
         return stop, unsure
-    system = SYSTEM.format(facts=answers.facts_text(profile), resume=audit._resume_summary(row), resumes=resume_texts(profile), notes=knowledge(profile) or "(none)",
+    # 每个岗位都一样的才放这里：Claude 按原文存一小时，夹进一个岗位自己的工资或简历，九万多字就要整个重读一遍
+    system = SYSTEM.format(facts=answers.facts_text(profile), resumes=resume_texts(profile), notes=knowledge(profile) or "(none)",
                            extra="\n".join(f"- question matching /{m}/ → {a}" for m, a in answers.extra_answers()) or "(none)")
     parts = [f"Job to apply for: {job['company']} — {job['title']} ({job['location']})\n{job['url']}",
+             answers.applied_fact((row["company"] if row else "") or job["company"]),  # 投过的才答“投过”，这里看不到记录就会当成编的
+             answers.pay_here(profile),
+             "Resume uploaded with this form:\n" + audit._resume_summary(row),
              f"<posting>\n{job['jd'][:20000] or '(the posting could not be read)'}\n</posting>",
              f"Page: {sheet['page_title']} — {sheet['url']}" if sheet.get("url") else "",
              "Files: " + ", ".join(f"{f['label']}: {f['file']}" for f in sheet["files"]),

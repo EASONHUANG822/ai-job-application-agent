@@ -195,6 +195,61 @@ def test_choices_drawn_anew_are_found_again(page, monkeypatch):
     assert time.monotonic() - t < 5
 
 
+@pytest.mark.parametrize("tells, race", [("No", "（网页上已经没有这一格，没填）"), ("Yes", "I choose not to disclose")])
+def test_a_question_another_answer_puts_away_is_left(page, monkeypatch, tells, race):
+    """An employer: "Do you choose to disclose? No" hides the race list; it was tried twice for 8 s, and stopped the form."""
+    page.set_content("""<form><fieldset><legend>Do you choose to disclose?*</legend><label><input type=radio name=d value=Yes onclick="r.hidden=false">Yes</label>
+      <label><input type=radio name=d value=No onclick="r.hidden=true">No</label></fieldset>
+      <div id=r><label>Please self-classify your race:*<select id=s required><option value="">Select an option<option>Asian<option>I choose not to disclose</select></label></div></form>""")
+    want = {"radio": tells, "select": "I choose not to disclose"}
+    monkeypatch.setattr(answers, "plan", lambda todo, *a, **k: answers.Plan(items=[answers.Item(f, want[f["kind"]], "fact") for f in todo]))
+    monkeypatch.setattr(runner, "_match_education_to_schools", lambda *a: None)
+    ctx = SimpleNamespace(field_options={}, llm=None, profile={"resumes": {}}, answer_cache={}, corrections={}, audit_rounds=0)
+    from jobagent.apply.adapters import Adapter
+    t, qa = time.monotonic(), []
+    runner._fill_step(page, Adapter(), forms.snapshot(page), {"id": "1", "company": "Acme", "resume": "SDE"}, ctx, None, qa)
+    assert [(q["value"], q["error"]) for q in qa] == [(tells, None), (race, None)] and time.monotonic() - t < 8
+
+
+@pytest.mark.parametrize("panel, toggle", [
+    ("<div id=s hidden>", "<button type=button aria-controls=s aria-expanded=false>About you</button>"),
+    ("<div id=s role=tabpanel hidden>", "<div role=tablist><button role=tab type=button>About you</button></div>"),
+    ("<div id=s hidden=until-found>", "<h3>About you</h3>")])
+def test_a_section_that_is_only_folded_up_still_wants_its_answers(page, monkeypatch, panel, toggle):
+    """Its boxes are put away like a question that is not asked, but they go with the form, empty."""
+    page.set_content(f"""<form>{toggle}{panel.replace(" hidden>", ">").replace(" hidden=until-found>", ">")}<label>First name*<input id=a required onchange="fold()"></label><label>Visa needed?*<input id=b required></label></div></form>
+      <script>function fold() {{ s.setAttribute('hidden', '{"until-found" if "until" in panel else ""}') }}</script>""")
+    monkeypatch.setattr(answers, "plan", lambda todo, *a, **k: answers.Plan(items=[answers.Item(f, "No", "fact") for f in todo]))
+    monkeypatch.setattr(runner, "_match_education_to_schools", lambda *a: None)
+    monkeypatch.setattr(forms, "fill_field", lambda page, f, value, resolve: page.locator(f'[data-ja-id="{f["id"]}"]').fill(value, timeout=300) if page.locator(f'[data-ja-id="{f["id"]}"]').is_visible() else "看不见")
+    ctx = SimpleNamespace(field_options={}, llm=None, profile={"resumes": {}}, answer_cache={}, corrections={}, audit_rounds=0)
+    from jobagent.apply.adapters import Adapter
+    snap = forms.snapshot(page)
+    assert len(snap.fields) == 2
+    page.evaluate("a.onchange = null; a.addEventListener('input', fold)")
+    with pytest.raises(runner.Failed, match="Visa needed"):
+        runner._fill_step(page, Adapter(), snap, {"id": "1", "company": "Acme", "resume": "SDE"}, ctx, None, [])
+
+
+@pytest.mark.parametrize("own, slow", [("07/2026", False), ("", False), ("", True)])
+def test_a_box_that_shows_above_does_not_get_the_answer_of_the_one_below(page, monkeypatch, own, slow):
+    """"The first End date" was the school's when it was typed, and is a job's once that shows. At the end what was typed is looked for
+    again by that count: the job's own date was taken for a changed one, and the school's was put over it. So is a box that did not
+    take its answer at first (`slow`)."""
+    put, tries = runner._put, []
+    monkeypatch.setattr(runner, "_put", lambda page, f, it, *a: "点不开" if slow and it.value == "12/2027" and not tries and not tries.append(1) else put(page, f, it, *a))
+    page.set_content(f"""<form><fieldset><legend>Is current position?*</legend><label><input type=radio name=c value=Yes>Yes</label>
+      <label><input type=radio name=c value=No onclick="j.hidden = false">No</label></fieldset>
+      <div id=j hidden><label>End date<input id=job value="{own}"></label></div><label>End date*<input id=school required></label></form>""")
+    say = lambda f: "No" if f["kind"] == "radio" else "12/2027" if page.locator(f'[data-ja-id="{f["id"]}"]').get_attribute("id") == "school" else ""  # noqa: E731
+    monkeypatch.setattr(answers, "plan", lambda todo, *a, **k: answers.Plan(items=[answers.Item(f, say(f), "fact") for f in todo if say(f)]))
+    monkeypatch.setattr(runner, "_match_education_to_schools", lambda *a: None)
+    ctx = SimpleNamespace(field_options={}, llm=None, profile={"resumes": {}}, answer_cache={}, corrections={}, audit_rounds=0)
+    from jobagent.apply.adapters import Adapter
+    runner._fill_step(page, Adapter(), forms.snapshot(page), {"id": "1", "company": "Acme", "resume": "SDE"}, ctx, None, [])
+    assert page.evaluate("[job.value, school.value]") == [own, "12/2027"]
+
+
 def test_every_kind_of_field_is_found_on_the_page(page):
     page.set_content("""<fieldset><legend>Are you 18?*</legend><label><input type=radio name=r>Yes</label><label><input type=radio name=r>No</label></fieldset>
       <fieldset><legend>Races</legend><label><input type=checkbox name=k>A</label><label><input type=checkbox name=k>B</label></fieldset>

@@ -104,6 +104,23 @@ def test_each_question_costs_one_request_and_only_its_own_text(monkeypatch, tmp_
     assert env["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] == "1"  # else the question goes out twice, the second time for a title
 
 
+def test_each_question_leaves_what_it_cost_and_none_of_its_text(monkeypatch, tmp_path):
+    """The plan's limit stopped the submissions for three hours, and nothing said which questions had used it up."""
+    used = {"input_tokens": 3, "cache_creation_input_tokens": 900, "cache_read_input_tokens": 8000, "output_tokens": 70}
+    _claude(monkeypatch, tmp_path, {"result": '{"phone": "555-0100"}', "usage": used, "total_cost_usd": 0.0123456}, {"is_error": True, "result": "overloaded"}, {"result": "{}"})
+    rules = "You fill in job application forms for one applicant. Facts: Alex Example, 555-0100"
+    claude_code.ask(rules, "job at Acme", "claude-opus-5-6", "low")
+    with pytest.raises(claude_code.Failed):
+        claude_code.ask(rules, "job at Acme", "claude-opus-5-6")
+    text = (tmp_path / "llm_usage.jsonl").read_text()
+    first, second = map(json.loads, text.splitlines())
+    assert first["for"] == "You fill in job application forms for one applicant." and first["effort"] == "low" and first["ok"] and not second["ok"]
+    assert [first[k] for k in ("new", "written", "cached", "out", "usd")] == [3, 900, 8000, 70, 0.01235] and second["out"] == 0
+    assert not [w for w in ("Alex", "555", "Acme", "phone") if w in text]
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "not there")  # no line, and the answer all the same
+    assert claude_code.ask(rules, "u", "claude-opus-5-6") == "{}"
+
+
 def test_a_question_bigger_than_the_pipe(monkeypatch, tmp_path):
     asked = _claude(monkeypatch, tmp_path, {"result": "{}"})
     assert claude_code.ask("s", "x" * 3_000_000, "claude-opus-5-6") == "{}" and len(asked()[0][1][0]["text"]) == 3_000_000

@@ -92,8 +92,8 @@ def company_key(name: str) -> str:
     return _SAME.get(key, key)
 
 
-def submitted_to(path: Path, company: str) -> list[datetime]:
-    """When applications to this company went out (rows marked 已提交, by the agent or by you), oldest first."""
+def sent_to(path: Path, company: str) -> list[tuple[datetime, str]]:
+    """When applications to this company went out and for which job (rows marked 已提交, by the agent or by you), oldest first."""
     key = company_key
     if not path.exists() or not key(company):
         return []
@@ -102,7 +102,11 @@ def submitted_to(path: Path, company: str) -> list[datetime]:
         for row in csv.DictReader(f):
             if (row.get("状态") or "").strip() == SUBMITTED and key(row.get("公司名称", "")) == key(company):
                 try:
-                    out.append(datetime.strptime((row.get("申请时间") or "").strip(), "%Y-%m-%d %H:%M"))
+                    out.append((datetime.strptime((row.get("申请时间") or "").strip(), "%Y-%m-%d %H:%M"), (row.get("岗位名称") or "").strip()))
                 except ValueError:
                     continue
     return sorted(out)
+
+
+def submitted_to(path: Path, company: str) -> list[datetime]:
+    return [t for t, _ in sent_to(path, company)]

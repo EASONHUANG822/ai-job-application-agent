@@ -33,8 +33,56 @@ def test_what_the_planner_and_the_checks_are_told_about_pay():
     own = {**p, "defaults": {**p["defaults"], "salary_expectation": "Negotiable", "salary_if_number": {"hour": 25, "year": 52000}, "small_questions": "the answer that\nhelps most"}}
     assert "Negotiable. Where only a number or a range is accepted: 25 per hour or 52000 per year" in answers.facts_text(own)
     assert "- Small practical questions that no fact here answers: the answer that helps most" in answers.facts_text(own) and "Small practical" not in answers.facts_text(p)
-    assert "$24 per hour, the middle of what this posting states" in answers.facts_text({**own, "posted_pay": {"amount": "24", "per": "hour"}})
+    here = {**own, "posted_pay": {"amount": "24", "per": "hour"}}  # told with the job: the facts are the same text for every one of them
+    assert answers.facts_text(here) == answers.facts_text(own) and "$24 per hour, the middle of what this posting states" in answers.pay_here(here)
+    assert "it replaces the one in the facts" in answers.pay_here(here) and answers.pay_here(own) == ""
     assert answers.expected_pay(own) == {"amount": "25", "per": "hour"} and answers.expected_pay(p) == {}
+
+
+class Asked:
+    """Keeps what it was asked; finds nothing wrong."""
+    def __init__(self):
+        self.said = []
+
+    def json_chat(self, system, user, max_tokens):
+        self.said.append((system, user))
+        return {"ok": True, "problems": [], "answers": {"p": {"value": "$20 - $25", "basis": "fact"}}}
+
+
+def test_a_kept_pick_of_a_pay_range_is_for_that_pay():
+    p = config.profile()
+    def kept(amount, label, options, note=""):
+        here = {**p, "posted_pay": {"amount": amount, "per": "hour"}}
+        return answers._shared_version({"id": "a", "kind": "radio", "label": label, "options": options, "note": note}, here, str(config.ROOT / p["resumes"]["SDE"]["pdf"]), "SDE")
+    money = ["$18 - $22", "$22 - $30", "More than $30"]
+    for label, options in (("What are your pay expectations?", ["Low", "High"]), ("Which range are you comfortable with?", money), ("Expected earnings", ["18-22", "22-30"]), ("Desired rate", ["18-22", "22-30"])):
+        assert kept("20", label, options) != kept("31", label, options), label
+    assert kept("20", "Which range suits you?", ["18-22", "22-30"], "Hourly") != kept("31", "Which range suits you?", ["18-22", "22-30"], "Hourly")
+    assert kept("20", "How would you rate your Python skills?", ["1", "5"]) == kept("31", "How would you rate your Python skills?", ["1", "5"])  # nothing to ask again
+
+
+def test_the_instructions_are_the_same_text_for_every_job(tmp_path, monkeypatch):
+    """Claude keeps them for an hour by their exact text. A job's own pay (and, in the check, one of five resumes) in
+    them had 61,000 characters read in full again, at 40 times the price, for three jobs in ten."""
+    from jobagent.apply import audit
+    monkeypatch.setattr(audit, "_resume_summary", lambda row: f"- Experience: {row['resume']} work")
+    llm, p = Asked(), config.profile()
+    jobs = [({"company": "Acme", "title": "Data Intern", "resume": "SDE"}, {**p, "posted_pay": {"amount": "24", "per": "hour"}}),
+            ({"company": "Globex", "title": "IT Intern", "resume": "DS"}, {**p, "posted_pay": {"amount": "31", "per": "hour"}}),
+            ({"company": "Initech", "title": "BI Intern", "resume": "SDE"}, p)]
+    field = {"id": "f", "kind": "text", "label": "City", "value": "Springfield", "options": [], "required": True}
+    for row, profile in jobs:
+        audit.judge(llm, profile, row, [field], "", [])
+    assert len({system for system, _ in llm.said}) == 1 and "Acme" not in llm.said[0][0]
+    first, second, third = (user for _, user in llm.said)
+    assert "$24 per hour" in first and "SDE work" in first and "$31 per hour" in second and "DS work" in second and "per hour" not in third
+
+    monkeypatch.setattr(answers, "_SHARED_PATH", tmp_path / "answer_cache.json"), monkeypatch.setattr(answers, "_shared", None)
+    llm, ask = Asked(), {"id": "p", "kind": "select", "label": "Which hourly range would suit you?", "options": ["$20 - $25", "$26 - $35"], "value": "", "nth": 0, "required": True}
+    for row, profile in jobs[:2]:
+        answers.plan([dict(ask)], llm, profile, {**row, "resume": "SDE"}, config.ROOT / p["resumes"]["SDE"]["pdf"], {})
+    (s1, u1), (s2, u2) = llm.said  # the second job has the same ranges to pick from and other pay: asked again
+    assert s1 == s2 and "Job: Acme — Data Intern\nSalary" in u1 and "$24 per hour" in u1 and "$31 per hour" in u2
 
 
 PAGE = """<div class="form-group form-required"><label>Desired Salary Type<span><em> (required)</em></span></label>

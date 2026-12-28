@@ -1367,12 +1367,13 @@ class Workday(Adapter):
         """An employer says only "Thank you for submitting your application", an employer "Congratulations! Thank you for
         your interest. Our team looks forward to reviewing your qualifications": that window's title is Workday's, the words under it are the employer's
         own. Words like that can also stand on
-        a page of the form, so they count when nothing is left to send there."""
+        a page of the form, so they count when nothing is left to send there. Only the form's own button counts: behind
+        that window Ace Hardware's list of 143 jobs has a "next" for its next page."""
         text = " ".join(snap.text.split())  # An employer: "You have successfully applied for this\n position.\xa0Thank\n you",
         return bool(re.search(r"(?i)application submitted|successfully (been )?submitted|thank(s| you) for applying|"  # "... has successfully been submitted"
                               r"(?:(?-i:\bYou)|(?<!\w )\byou) have successfully applied for this (job|position)\b", text)  # not "Once you have …"
                     or re.search(r"(?i)thank(s| you) for submitting your application\b|\bcongratulations!", text) and not snap.errors
-                    and not self.submit_button(snap) and not self.next_button(snap))
+                    and not any(b.get("auto") == "pageFooterNextButton" for b in snap.buttons))
 
 
 # A dialog asking whether to get text messages: its words, and the button of the answer wanted once a choice is made

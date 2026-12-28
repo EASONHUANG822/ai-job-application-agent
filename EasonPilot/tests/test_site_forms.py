@@ -4,11 +4,12 @@ import sqlite3
 from types import SimpleNamespace
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 from jobagent import config
 from jobagent.apply import adapters, answers, forms, runner
-from jobagent.apply.adapters import Adapter, Blocked, Dayforce
+from jobagent.apply.adapters import Adapter, Blocked, Dayforce, Failed
 
 URL = "https://jobs.example.test/1"
 FORM = "<form><label>First name*<input id=a required></label><label>Email*<input id=b required></label></form>"
@@ -93,6 +94,27 @@ def test_the_careers_home_page_is_not_filled(site, monkeypatch, tmp_path):
     ctx = runner.ApplyContext(llm=None, profile=config.profile(), mode="dry_run", mailbox=None, credentials=None, shots_dir=tmp_path)
     out = runner.apply_job(SimpleNamespace(new_page=lambda: page), row, ctx)
     assert out.status == "failed" and "首页" in out.reason
+
+
+@pytest.mark.parametrize("said, sent, looks", [
+    ("Page.evaluate: Execution context was destroyed, most likely because of a navigation", False, 2),
+    ("Page.evaluate: Execution context was destroyed, most likely because of a navigation", True, 1),
+    ("Locator.click: Element is not attached to the DOM", False, 1)])
+def test_a_page_that_changes_while_it_is_read_is_read_again(site, monkeypatch, tmp_path, said, sent, looks):
+    """An employer answers "Continue" late: the next page came while this one was being read again, and the job was given up."""
+    page, seen = site({"/1": FORM}), []
+
+    def fill(page, adapter, snap, row, ctx, *rest):
+        seen.append(1)
+        ctx.submit_clicked = sent
+        raise Failed("second look") if len(seen) > 1 else PlaywrightError(said)
+    monkeypatch.setattr(page, "wait_for_timeout", lambda ms: None)
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: None)
+    monkeypatch.setattr(runner, "_fill_step", fill)
+    row = {"id": "x1", "company": "Acme", "title": "Intern", "ats": "other", "url": URL, "resume": "SDE", "jd": ""}
+    ctx = runner.ApplyContext(llm=None, profile=config.profile(), mode="dry_run", mailbox=None, credentials=None, shots_dir=tmp_path)
+    out = runner.apply_job(SimpleNamespace(new_page=lambda: page), row, ctx)
+    assert len(seen) == looks and ("second look" in out.reason) is (looks == 2)
 
 
 def test_a_form_already_there_is_not_left(site):

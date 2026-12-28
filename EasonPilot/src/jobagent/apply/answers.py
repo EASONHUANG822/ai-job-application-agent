@@ -8,6 +8,7 @@ import os
 import math
 import re
 import threading
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from functools import lru_cache
@@ -357,6 +358,13 @@ def _pay_wanted(p: dict) -> str:
     return text + (f". Where only a number or a range is accepted: {own['hour']} per hour or {own['year']} per year, whichever the form asks for" if own.get("hour") and own.get("year") else "")
 
 
+def pay_here(p: dict) -> str:
+    """The pay to name when this job's posting states it: told with the job, not among the facts. Claude keeps the instructions for an
+    hour by their exact text; a figure of the job's own in them made three jobs in ten pay for all 60,000 to 96,000 characters again,
+    for the answers and for both checks."""
+    return f"Salary / compensation / hourly pay expectation for this job (every such question, required or optional; it replaces the one in the facts): {_pay_wanted(p)}" if p.get("posted_pay") else ""
+
+
 def job_profile(profile: dict, row) -> dict:
     """The profile as it applies to this job. With work_authorization.requires_sponsorship_if_offered, an employer that
     offers sponsorship is one the applicant would stay with after graduation: needed later, not for the internship."""
@@ -531,29 +539,52 @@ def extra_answers() -> tuple[tuple[str, str], ...]:
     return tuple((e["match"], str(e["answer"])) for e in yaml.safe_load(path.read_text(encoding="utf-8")) or [] if not e.get("terms"))
 
 
-def _agreed_terms(f: dict) -> bool:
-    """The applicant said yes to this very text: an answers.yaml entry whose `terms` are found in what the box refers to."""
+@lru_cache(maxsize=4)
+def _entries_at(path: str, changed: int, size: int) -> list[dict]:
+    return yaml.safe_load(Path(path).read_text(encoding="utf-8")) or []
+
+
+def _entries() -> list[dict]:
+    """The entries of answers.yaml, read again when the file has changed: every box of a form asks for them."""
     path = config.CONFIG_DIR / "answers.yaml"
-    entries = yaml.safe_load(path.read_text(encoding="utf-8")) or [] if path.exists() else []
-    return any(re.search(e["match"], f.get("label") or "", re.I) and re.search(e["terms"], f.get("terms") or "", re.I | re.S)
-               and _ACCEPTS.match(str(e["answer"])) for e in entries if e.get("terms"))
+    try:
+        now = path.stat()
+    except OSError:
+        return []
+    return _entries_at(str(path), now.st_mtime_ns, now.st_size)
+
+
+_WHOLE = re.compile(r"(?s)\^.*\$$")  # `terms` that spell a text out from beginning to end
+
+
+def _agreed_terms(f: dict, whole: bool = False) -> bool:
+    """The applicant said yes to this very text: an answers.yaml entry whose `terms` are found in what the box refers to. Some
+    of them quote one sentence only and say nothing of what else may stand there: with `whole`
+    those don't count, and they are never looked for in a box's help."""
+    for e in _entries():
+        if not e.get("terms") or not (all_of_it := bool(_WHOLE.match(e["terms"]))) and whole:
+            continue
+        # over a signature the text comes as the box's help
+        text = f.get("terms") or (f.get("note") if all_of_it else "") or ""
+        if text and _ACCEPTS.match(str(e["answer"])) and re.search(e["match"], f.get("label") or "", re.I) and re.search(e["terms"], text, re.I | re.S):
+            return True
+    return False
 
 
 def in_agreed_terms(sentence: str) -> bool:
     """The sentence stands in a text the applicant agreed to as a whole: an answers.yaml entry whose `terms` spell it out from
     beginning to end. Nothing else that employer prints is covered."""
-    path, said = config.CONFIG_DIR / "answers.yaml", norm(re.sub(r"\d+", " ", sentence))  # `terms` has no numbers: "6) If I …", "§ 1786" (Home Depot)
-    entries = yaml.safe_load(path.read_text(encoding="utf-8")) or [] if path.exists() else []
+    said = norm(re.sub(r"\d+", " ", sentence))  # `terms` has no numbers: "6) If I …", "§ 1786" (Home Depot)
+    entries = _entries()
     whole = [norm(re.sub(r"\[\\W\\d\][+*]|\\W[+*]|\\|\d+", " ", e["terms"])) for e in entries
-             if e.get("terms") and _ACCEPTS.match(str(e["answer"])) and re.match(r"\^.*\$$", e["terms"], re.S)]
+             if e.get("terms") and _ACCEPTS.match(str(e["answer"])) and _WHOLE.match(e["terms"])]
     return len(said) > 40 and any(f" {said} " in f" {w} " for w in whole)
 
 
 def _for_others(company: str) -> set[tuple[str, str]]:
     """The answers.yaml entries written for one employer (`company`) that isn't this one."""
     from ..history import company_key
-    path = config.CONFIG_DIR / "answers.yaml"
-    entries = yaml.safe_load(path.read_text(encoding="utf-8")) or [] if path.exists() else []
+    entries = _entries()
     return {(e["match"], str(e["answer"])) for e in entries if e.get("company") and company_key(e["company"]) != company_key(company or "")}
 
 
@@ -642,7 +673,7 @@ def facts_text(p: dict) -> str:
         f"- EEO: gender {e['gender']}; race/ethnicity {e['race']}; Hispanic or Latino: {e['hispanic_or_latino']}; "
         f"disability: {e['disability']}; veteran: {e['veteran']}; sexual orientation, gender identity and other voluntary questions: {e['other_voluntary']}",
         f"- How did you hear about us: {d['how_did_you_hear']}. Willing to relocate: {d['willing_to_relocate']}. "
-        f"Previously worked at this company: {d['previously_worked_here']}. Salary / compensation / hourly pay expectation (every such question, required or optional): {_pay_wanted(p)}",
+        f"Previously worked at this company: {d['previously_worked_here']}. Salary / compensation / hourly pay expectation (every such question, required or optional): {_pay_wanted({**p, 'posted_pay': None})}",
         *([f"- Agreements: the applicant agrees to {' and to '.join(said)}. This doesn't cover arbitration, a non-compete, a non-disclosure agreement, "
            "indemnifying anybody or a shorter time to sue"] if (said := [text for key, text in _GENERAL_YES.items() if (p.get("agreements") or {}).get(key)]) else []),
         *([f"- Small practical questions that no fact here answers: {' '.join(str(d['small_questions']).split())}"] if d.get("small_questions") else []),
@@ -661,8 +692,11 @@ _ACCEPTS = re.compile(r"(?i)^\W*(yes|i (hereby )?(agree|accept|acknowledge|conse
 
 def binds(f: dict, value, company: str = "") -> bool:
     """This answer would enter a binding agreement the applicant hasn't said yes to. "No" to "are you under a non-compete?" is only a fact."""
-    asked = f"{f.get('label') or ''} {f.get('note') or ''}"
-    if value not in (UNKNOWN, "", None, False, []) and binding_part(f) and not _agreed_terms(f):
+    agreed = _agreed_terms(f)
+    # the same text once more, when all of it was agreed to
+    note = "" if _agreed_terms(f, whole=True) and norm(f.get("note")) in norm(f.get("terms") or f.get("note")) else f.get("note")
+    asked = f"{f.get('label') or ''} {note or ''}"
+    if value not in (UNKNOWN, "", None, False, []) and binding_part(f) and not agreed:
         return True
     if value in (UNKNOWN, "", None, False, []) or not _open_part(asked) or _agreed(asked, company):
         return False
@@ -776,10 +810,16 @@ _NOT_BOUND = re.compile(rf"(?i)^\W*(no\W+)?i (am|have) not (currently |presently
 _TIE = rf"(?:{_KINDS}|and|post|clauses?|provisions?|obligations?|restrictions?|contractual)"
 _PAPER = (r"(?:offer|letters?|employment|employee|agreements?|contracts?|handbooks?|polic(?:y|ies)|documents?|other|similar|or|and|an?|"
           r"(?:that |which )?you may have (?:signed|acknowledged|received)(?: or (?:signed|acknowledged|received))?)")
+# who is told: this employer, by name. "Your new employer", "Acme under this Agreement", "Acme for 24 months" make the covenants this employer's own
+_TOLD = (r"(?:(?!(?:that|which|whose?|you|and|or|if|of|new|next|future|subsequent|later|prospective|potential|other|another|any|every|each|all|current|present|former|previous|"
+         r"employers?|competitors?|customers?|clients?|under|within|for|during|before|after|until|upon|prior|pursuant|agreements?|contracts?|days?|weeks?|months?|years?)\b)[\w.&’'-]+ ){1,6}")
 _TIES_ELSEWHERE = re.compile(
-    r"(?i)^\W*(?:please (?:understand|note)(?: that)? )?(?:it is your (?:sole |own )?responsibility to (?:notify|inform|tell|advise) (?:(?!(?:that|which|whose?|you|and|or|if|of)\b)[\w.&’'-]+ ){1,6}"
+    rf"(?i)^\W*(?:please (?:understand|note)(?: that)? )?(?:it is your (?:sole |own )?responsibility to (?:notify|inform|tell|advise) {_TOLD}"
     rf"(?:of|about) (?:{_TIE}[\s,/-]+)+that (?:may|might|could) apply to you\W*$"
-    rf"|(?:these|such) restrictions (?:\((?:for example|such as|e\.g\.),? (?:{_TIE}[\s,/-]+)*{_TIE}\) )?are (?:often|commonly|typically|usually) (?:found|included|contained) in (?:{_PAPER}[\s,/-]+)*{_PAPER}\W*$)")
+    rf"|(?:these|such) restrictions (?:\((?:for example|such as|e\.g\.),? (?:{_TIE}[\s,/-]+)*{_TIE}\) )?are (?:often|commonly|typically|usually) (?:found|included|contained) in (?:{_PAPER}[\s,/-]+)*{_PAPER}\W*$"
+    # ... "Failure to advise NCR Atleos of your non-competition ... covenants may result in the revocation of an offer or disciplinary action"
+    rf"|failure to (?:notify|inform|tell|advise) {_TOLD}(?:of|about) (?:any of )?your (?:{_TIE}[\s,/-]+)+(?:may|might|could|can|will) result in "
+    rf"(?:(?:the|an?|any|your|of|or|and|up|to|including|immediate|revocation|rescission|withdrawal|offers?|employment|disciplinary|action|discipline|termination)[\s,/-]+)*(?:offer|employment|action|discipline|termination)\W*$)")
 _COMPETES = re.compile(r"(?i)\bnon-?\s?(compet|solicit)\w*")
 
 
@@ -802,8 +842,7 @@ def binding_sentences(text: str) -> list[str]:
 def agreed_with(company: str) -> bool:
     """answers.yaml has a yes to this employer's own agreement: it names the employer, or quotes its text (`terms`)."""
     from ..history import company_key
-    path = config.CONFIG_DIR / "answers.yaml"
-    entries = yaml.safe_load(path.read_text(encoding="utf-8")) or [] if path.exists() else []
+    entries = _entries()
     own = company_key(company or "")
     return bool(own) and any(_ACCEPTS.match(str(e["answer"])) and (
         e.get("company") and company_key(e["company"]) == own and _BINDS.search(e["match"].replace("?", ""))
@@ -962,8 +1001,28 @@ def _knowledge_block(profile: dict) -> str:
     return _KNOWLEDGE.format(notes=notes) if notes else ""
 
 
+_SIGNED_HERE = re.compile(r"(?i)^\W*((e-?|electronic )?signature|sign (here|below|your name)|(type |print |enter )?(your )?(full |legal )*name)\W*$")
+
+
+def _agreed_already(f: dict, profile: dict) -> Item | None:
+    """The applicant agreed to this very text (`terms` in answers.yaml), read from beginning to end: ticked and signed here. The
+    planner read "non-competition" in Cooper Steel's and left both boxes to them once more."""
+    if not (is_empty(f) and _agreed_terms(f, whole=True)):
+        return None
+    if f["kind"] == "checkbox_single":
+        return Item(f, True, "consent")
+    if f["kind"] in CHOICE_KINDS:
+        yes = [o for o in f.get("options") or [] if _ACCEPTS.match(str(o)) and not _open_part(str(o))]  # not "Yes, and I agree to arbitration"
+        return Item(f, [yes[0]] if f["kind"] == "checkbox" else yes[0], "consent") if len(yes) == 1 else None
+    if f["kind"] in ("text", "textarea") and _SIGNED_HERE.match(f.get("label") or ""):
+        return Item(f, f"{profile['name']['first']} {profile['name']['last']}", "consent")
+    return None
+
+
 def _deterministic(f: dict, profile: dict, row) -> Item | None:
     label = norm(f.get("label", ""))
+    if (agreed := _agreed_already(f, profile)) is not None:
+        return agreed
     if f["kind"] == "combobox" and f.get("prompt") and resume_fill.asks_for_skills(label):
         kind = row["resume"] if row is not None and "resume" in row.keys() else None
         skills = resume_skills(kind)
@@ -1009,8 +1068,9 @@ def _deterministic(f: dict, profile: dict, row) -> Item | None:
         # got "No" from the general export-control answer). A pre-filled dropdown has no options read: "Yes" is matched when filling.
         if (yes := best_option("Yes", opts, fuzzy=False) if opts else "Yes"):
             return Item(f, yes, "fact")
-    if f["kind"] in CHOICE_KINDS and row is not None and _APPLIED_BEFORE.search(label) \
-            and not re.search(r"\bif (yes|so)\b|\bwhen\b|\bwhich\b", re.split(r"\bas a reminder\b", label)[0]):
+    more = re.search(r"\bif (yes|so)\b|\bwhen\b|\bwhich\b", re.split(r"\bas a reminder\b", label)[0])  # "If yes, under what name and which position?"
+    if f["kind"] in CHOICE_KINDS and row is not None and _asks_if_applied(label) \
+            and (not more or re.match(r"if", more[0]) and sorted(map(norm, opts)) == ["no", "yes"] and not applied_before(row["company"], label, profile)):
         # An employer asked "Have you applied … within the past 6 months?" two weeks after the agent applied there,
         # and the planner said No ("previously applied → No" in answers.yaml): the history decides instead. Its
         # pre-filled Workday dropdown had no options read: the answer is matched when filling.
@@ -1427,9 +1487,26 @@ def entry_names(fields: list[dict], planned: dict | None = None) -> list[str]:
 
 _FILED = (r"(filed|submitted|completed|sent|made|filled out) (an? |any |another |other |your )?"
           r"((job|employment|online|previous) )?applications?")  # "Have you ever filed an application with us before?"
-_APPLIED_BEFORE = re.compile(r"\bappl(ied|y)\b.*\b(before|previously|in the past|within (the (past|last)|this (current )?(recruit\w*|hiring|application)( (cycle|season|year))?)|prior)\b|"
+_APPLIED_BEFORE = re.compile(r"\bappl(ied|y)\b.*\b(before|previously|in the past|within (the (past|last)|this (current )?(recruit\w*|hiring|application)( (cycle|season|year))?)|on any (previous|earlier) occasions?|prior)\b|"
                              r"\b(ever|previously|before) (been )?appl(ied|y)\b|\bprior applications?\b|"
                              rf"\b{_FILED}\b.*\b(before|previously|in the past|prior)\b|\b(ever|previously|before) {_FILED}\b")
+# "Have you applied machine learning in a project before?", "Have you ever applied for an H-1B visa?": nothing the record of
+# applications can say. With "If yes, please describe" behind them they got its No, and the box under them its list
+_APPLIED_ELSE = re.compile(
+    r"(?<=\bthat )apply\b|\bappl(ied|y) (?!(to|with|at|for|here|or|and|before|previously|in|within|during|on|online|through|via|as|by|either|directly|internally|externally|from|since|recently|"
+    r"interview\w*|work\w*|been)\b)|"
+    r"\bappl(ied|y|ications?) (for|to (?=(become|get|obtain|receive|be|adjust|change|renew|extend)\b)) ?"
+    r"((?!position|job|role|opening|opportunit|vacanc|co ?op|intern(ship)?s?\b|(employ\w*|work) (?!permit|authori|visa))\w+ ){0,6}?"
+    r"(visas?|h ?1 ?b|green card|(permanent |lawful )?residen(t|ts|ce|cy)|citizen(ship)?|naturali[sz]ation|immigration|asylum|refugee|(work|employment) (permit|authori[sz]ation)|ead|cpt|opt|sponsorship|"
+    r"clearances?|unemployment|(disability|social security|government|public) (benefits?|assistance|insurance|aid|income)|workers comp\w*|patents?|licen[sc]es?|certifi\w+)\b")
+
+
+def _asks_if_applied(label: str) -> bool:
+    """Whether an application went to this employer before; `label` as norm() leaves it."""
+    # its first "applied": a reminder behind the question has its own
+    return bool(_APPLIED_BEFORE.search(label)) and not _APPLIED_ELSE.match(label, re.search(r"\bappl(ied|y|ications?)\b", label).start())
+
+
 _WINDOW = re.compile(r"(?:past|last) (\d+|one|two|three|six|twelve) (day|month|year)s?")
 _NUMBER = {"one": 1, "two": 2, "three": 3, "six": 6, "twelve": 12}
 
@@ -1550,13 +1627,15 @@ _CONTEXTUAL = re.compile(r"(?i)\bif (yes|no|so|you|other|applicable)\b|above|spe
 
 
 _ONE_EMPLOYER = re.compile(r"(?i)\bany other (company|employer)\b|^only when the company is\b")
+# the dates of one school or job: the first "End date month" is a school's at one employer, a job's at the next
+_OF_AN_ENTRY = re.compile(r"(?i)^\W*((start|end|from|to)( date)?( (month|year|day))?|is (this )?(your )?current (position|job|employer|role|study|school))\W*$")
 
 
 def _shareable(f: dict) -> bool:
     """Self-contained multiple-choice questions only; follow-ups ("if you selected Other, specify") depend on the page, and
     a question with an answer for one employer only has another answer elsewhere."""
     label = f.get("label") or ""
-    return f["kind"] in CHOICE_KINDS and bool(f.get("options")) and not _CONTEXTUAL.search(label) and not _LEVEL_BOX.match(norm(label)) and not _LANGUAGE_BOX.match(norm(label)) \
+    return f["kind"] in CHOICE_KINDS and bool(f.get("options")) and not _CONTEXTUAL.search(label) and not _OF_AN_ENTRY.search(label) and not _LEVEL_BOX.match(norm(label)) and not _LANGUAGE_BOX.match(norm(label)) \
         and len(rules_for(label)) == len(rules_for(label, "")) and not any(_ONE_EMPLOYER.search(a) for a in rules_for(label))
 
 
@@ -1568,9 +1647,14 @@ def _shared_version(f: dict, profile: dict, resume_pdf: str, kind: str | None) -
     text = [SYSTEM, USER, _resume_for_llm(resume_pdf, kind), _knowledge_block(profile), reuse._rules(f, profile)]
     if _DATED.search(f"{f.get('label')} {f.get('note') or ''}"):
         text.append(f"{today():%Y-%m-%d}")
+    if profile.get("posted_pay") and _ABOUT_PAY.search(" ".join(map(str, (f.get("label") or "", f.get("note") or "", *(f.get("options") or ()))))):
+        text.append(pay_here(profile))  # another job with the same ranges to pick from pays something else
     return hashlib.sha1(json.dumps(text, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
+# "Which range are you comfortable with?" over "$20 - $25 per hour"; not "How would you rate your Python skills?"
+_ABOUT_PAY = re.compile(r"(?i)salar(y|ies)|compensat|remunerat|\b(pay|paid|wages?|hourly|earnings?|income|stipend)\b|\b(desired|expected|preferred|target|minimum|bill\w*|your) rates?\b|"
+                        r"[$€£]\s?\d|\b\d+\s?k\b|\bper (hour|year|annum)\b|\d\s?/\s?(hr|hour|yr|year)\b")
 _DATED = re.compile(r"(?i)\b(today|currently|current|now|already|as of|within the (last|past|next)|(last|past|next) (\w+ )?(day|week|month|year)s?|"
                     r"ago|years? old|age|when|availab\w*|start\w*|begin\w*|upcoming|notice|graduat\w*)\b")
 
@@ -1646,6 +1730,7 @@ _ADDRESS_1 = re.compile(r"^(street )?address line 1$|^street address$|^street$")
 # the street alone only when the apartment has a box of its own: "Current Home Address" above "Address Line 2"
 _HOME_ADDRESS = re.compile(r"^((current|present|permanent|home|mailing|residential|street) )*address$")
 _ADDRESS_2 = re.compile(r"^address line 2|^(apt|apartment|suite|unit)\b")
+_NO_NAME = {"university", "college", "institute", "school"}  # all that some sites read of the school in the resume
 
 
 def _own_day(f: dict, value):
@@ -1679,6 +1764,39 @@ def _own_address(fields: list[dict], profile: dict, page: list[dict] | None = No
     if re.search(r"(?i)\bcity$", str(a.get("county") or "")):
         out |= {f["id"]: Item(f, a["county"], "fact") for f, label in text if label == "county"}
     return out
+
+
+def applied_note(company: str, room: int = 0) -> str:
+    """What has gone out to this company before, for the last check and for "If yes, please explain": "December 26, 2026: Data Intern".
+    With `room`, only the latest that fit into so many letters."""
+    from .. import history
+    said = [f"{t:%B} {t.day}, {t.year}: {title}" for t, title in history.sent_to(config.APPLICATIONS_CSV, company)[-5:]]
+    while room and len("; ".join(said)) > room:
+        said.pop(0)
+    return "; ".join(said)
+
+
+def applied_fact(company: str) -> str:
+    """The same record in one sentence, for the last check: it can't see the history, and stopped a true "Yes, I have applied before"."""
+    if note := applied_note(company):
+        return f"Applications this applicant already sent to {company}: {note}"
+    return f"Applications this applicant already sent to {company}: " + ("yes, outside this program" if applied_before(company, "") else "none")
+
+
+# what the record can say: when, and for which job. Not "list location and supervisor", "your candidate ID", "date (MM/DD/YYYY)"
+_IF_YES = re.compile(r"(?i)^\W*if (yes|so)\b(?!.*\b(name|who|reason|why|employ|work|relat|locat|where|city|office|site|plant|branch|division|department|supervis|manager|recruit|contact|outcome|"
+                     r"result|status|interview|id|number|how|mm|dd|yy)\w*)(?=\W*$|.*\b(explain|describe|details?|specify|elaborate|information|when|dates?|month|year|which|what|positions?|jobs?|roles?|titles?)\b)")
+
+
+def _applied_details(fields: list[dict], row, page: list[dict] | None = None) -> dict[str, Item]:
+    """"If yes, please explain:" right under "Have you previously applied for a position at SIA?"."""
+    every, begin = page or fields, "Applied before: "
+    if row is None or not applied_note(row["company"]):
+        return {}
+    return {f["id"]: Item(f, begin + note, "fact") for before, f in zip(every, every[1:])
+            if f["kind"] in ("text", "textarea") and _IF_YES.search(f.get("label") or "") and before["kind"] in CHOICE_KINDS
+            and _asks_if_applied(norm(before.get("label") or "")) and applied_before(row["company"], before["label"])
+            and (note := applied_note(row["company"], max(1, int(f["maxlength"]) - len(begin)) if f.get("maxlength") else 0))}
 
 
 def _use_exact_descriptions(out: Plan, fields: list[dict], row) -> None:
@@ -1761,7 +1879,8 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
     ask = []
     employer = row["company"] if row is not None else ""
     cache = {} if cache is None else cache
-    entry_items = {**_education_by_school(fields, row), **_experience_by_company(fields, row), **_own_address(fields, profile, page)}
+    entry_items = {**_education_by_school(fields, row), **_experience_by_company(fields, row), **_own_address(fields, profile, page),
+                   **_applied_details(fields, row, page)}
     home = of_hometown(fields if page is None else page)
     someone = of_a_reference(fields if page is None else page)
     for f in fields:
@@ -1804,7 +1923,8 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                 continue  # nothing to pick (no second major), and nothing picked
             if not is_empty(f) and isinstance(f["value"], str) and isinstance(value, str) and \
                     (norm(f["value"]) == norm(value) or best_option(value, [f["value"]], fuzzy=False)
-                     and not (f["kind"] in TEXT_KINDS and re.search(r"(?i)\bminor\W*$", f.get("label") or ""))):  # "Computer Science, Micro-": cut off (Dayforce)
+                     and not (f["kind"] in TEXT_KINDS and (re.search(r"(?i)\bminor\W*$", f.get("label") or "")  # "Computer Science, Micro-": cut off (Dayforce)
+                                                           or norm(f["value"]) in _NO_NAME))):  # all that Mission Pet Health's site read of the school
                 out.kept.append(Item(f, f["value"], "resume-data"))
                 continue  # already holds it (e.g. Workday's own resume parsing got it right)
             if f["kind"] == "checkbox_single" and bool(f.get("value")) == bool(value):
@@ -1836,8 +1956,12 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
         for f in ask:  # "Please Specify" under two questions of one form: two answers
             if (last := _question_before(f, page or fields, settled, set())):
                 keys[f["id"]] += (json.dumps(last, ensure_ascii=False),)
+        alike = Counter((f["kind"], f.get("label")) for f in page or fields)
         shared_keys = {f["id"]: json.dumps([_shared_version(f, profile, str(resume_pdf), kind), *keys[f["id"]]], ensure_ascii=False)
-                       for f in ask if _shareable(f)}
+                       for f in ask if _shareable(f) and alike[f["kind"], f.get("label")] < 2}  # which of several it is, only this page tells
+        for f in ask:  # a job's "End date" shows once "Is current position?" is No: until then the first one was a school's
+            if (n := alike[f["kind"], f.get("label")]) > 1:
+                keys[f["id"]] += (n,)
         for f in ask:
             if f["id"] not in known and keys[f["id"]] not in cache and f["id"] in shared_keys \
                     and not (checked is not None and checked.was_wrong(f)) and (hit := _shared_get(shared_keys[f["id"]])) \
@@ -1851,7 +1975,8 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
             for d, f in zip(asked, new):
                 if (last := _question_before(f, page or fields, answered, {n["id"] for n in new})):
                     d["question_before"] = last
-            user = USER.format(company=row["company"], title=row["title"], fields=json.dumps(asked, ensure_ascii=False, indent=1))
+            title = "\n".join(x for x in (row["title"], pay_here(profile)) if x)  # not in USER itself: kept answers go by its text (_shared_version)
+            user = USER.format(company=row["company"], title=title, fields=json.dumps(asked, ensure_ascii=False, indent=1))
             writes = any(f["kind"] == "textarea" for f in new)  # an essay gets the usual thinking
             got = (llm if writes else getattr(llm, "quick", llm)).json_chat(system, user, max_tokens=12000).get("answers") or {}
             for f in new:

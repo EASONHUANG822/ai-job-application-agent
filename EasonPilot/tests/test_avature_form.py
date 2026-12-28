@@ -220,6 +220,52 @@ def test_only_the_resumes_own_skills_stay(site, monkeypatch):
     assert box["value"] == ", ".join(kept) and a.filled(box)
 
 
+def test_the_skills_box_that_only_its_section_names(site, monkeypatch):
+    """Murphy-Hoffman's label over the box is empty, "Skills" stands above the section: 62 tags stayed, "Wind Energy" and "Mining" among them."""
+    monkeypatch.setattr(ats_avature_form, "structured", lambda kind: {"skills": {"All": ["Python", "SQL", "Go", "Docker", "Excel"]}})
+    box = skills("Python", "Wind Energy", "SQL", "Mining", "Go", "Docker", "Microsoft Excel").replace(">Skills</label>", "></label>")
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(f"<fieldset><legend>Skills</legend>{box}</fieldset><fieldset><legend>Languages</legend><label id=l-label for=l></label>"
+                                                                      "<select id=l multiple class=select2-hidden-accessible><option selected>Welsh</option></select></fieldset>")})
+    assert a.prepare(page, ctx)
+    assert page.locator("#s").evaluate("s => [...s.selectedOptions].map(o => o.text)") == ["Python", "SQL", "Go", "Docker", "Microsoft Excel"]
+    assert page.locator("#l").evaluate("s => [...s.selectedOptions].map(o => o.text)") == ["Welsh"]
+
+
+def test_a_nameless_list_beside_the_skills_box_is_left_alone(site, monkeypatch):
+    monkeypatch.setattr(ats_avature_form, "structured", lambda kind: {"skills": {"All": ["Python", "SQL", "Go", "Docker", "Excel"]}})
+    nameless = "<div><label id=l-label for=l></label><select id=l multiple class=select2-hidden-accessible><option selected>Welsh</option></select></div>"
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(f"<fieldset><legend>Languages & Skills</legend>{nameless}</fieldset>{skills('Python', 'Mining', 'SQL', 'Go', 'Docker', 'Microsoft Excel')}")})
+    assert a.prepare(page, ctx)
+    assert page.locator("#l").evaluate("s => [...s.selectedOptions].map(o => o.text)") == ["Welsh"]
+    assert "Mining" not in page.locator("#s").evaluate("s => [...s.selectedOptions].map(o => o.text)")
+
+
+NOW = "<label>Current Employer<input id=e value='ACME ROBOTS'></label><label>Current Position<input id=p value='Data Intern'></label><label>Company<input id=c value='Acme Robots'></label>"
+
+
+@pytest.mark.parametrize("end, left", [("2026-07", ["", "", "Acme Robots"]), ("present", ["ACME ROBOTS", "Data Intern", "Acme Robots"]), ("Present", ["ACME ROBOTS", "Data Intern", "Acme Robots"]),
+    ("2099-05", ["ACME ROBOTS", "Data Intern", "Acme Robots"])])  # still there: the day it is to end has not come
+def test_a_job_that_has_ended_is_not_the_present_one(site, monkeypatch, end, left):
+    """The site puts the newest job on the resume into "Current Employer"."""
+    monkeypatch.setattr(ats_avature_form, "structured", lambda kind: {"experience": [{"company": "Acme Robots", "title": "Data Intern", "end": end}, {"company": "Beta", "title": "Clerk", "end": "2025-08"}]})
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(NOW)})
+    assert a.prepare(page, ctx) is (end == "2026-07")
+    assert page.evaluate("[e.value, p.value, c.value]") == left
+    page.fill("#e", "Beta")  # what is answered there afterwards stays
+    assert not a.prepare(page, ctx) and page.input_value("#e") == "Beta"
+
+
+def test_the_word_university_is_no_school(site, monkeypatch):
+    """All that Mission Pet Health's site had read of the two schools was "university"."""
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard("<label>School<input value=university></label>")})
+    f, = [f for f in forms.snapshot(page, None).fields if a.relevant(f)]
+    monkeypatch.setattr(answers.config, "settings", lambda: {"applying": {"structured_resume": True}})
+    monkeypatch.setattr(answers, "structured_resume", lambda kind: {"education": [{"school": "Riverton University"}]})
+    monkeypatch.setattr(answers.resume_fill, "resolve", lambda ask, data, page: {f["id"]: "Riverton University"})
+    done = answers.plan([f], None, ctx.profile, {"id": "1", "resume": "SDE", "company": "Acme", "title": "Data Intern"}, None)
+    assert [(it.value, it.basis) for it in done.items] == [("Riverton University", "resume-data")] and not done.kept
+
+
 def test_the_tags_already_chosen_are_not_the_choices(site):
     page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(skills("Hardwood Flooring") + "<ul role=listbox><li role=option>English</li><li role=option>Chinese</li></ul>")})
     assert "Hardwood Flooring" not in page.evaluate(forms._OPTIONS_JS)
@@ -476,6 +522,80 @@ def test_one_password_may_be_the_start_of_the_other(site, monkeypatch):
     assert "Longer" not in said and "Alpha" not in said
 
 
+def test_an_account_from_an_earlier_try_is_signed_in_to(site, monkeypatch):
+    """An employer says so on its error page: it was taken for a posting that is gone, three times."""
+    page, a, ctx = site("Error", {"Error": "<a href='/en_US/careers/Login'>Login</a><h1>An error has occurred</h1><p>Can't create user: There is an existing account with the email address you entered.</p>"})
+    here, opened = a.site(ctx), []
+    a.new_account, ctx.resume_step, ctx.qa = (here, ADDRESS), True, [{"label": "First Name", "value": "Alex"}]
+    monkeypatch.setattr(adapters.Adapter, "open", lambda self, *x: opened.append(1))
+    assert a.handle_auth(page, forms.snapshot(page, None), ctx) is True
+    assert opened and accounts.known(here, ADDRESS) and a.new_account is None
+    assert not ctx.resume_step and ctx.qa == []  # the site kept nothing: the resume is given again
+    with pytest.raises(Failed, match="Page not found"):  # the same page without a new account
+        a.handle_auth(page, forms.snapshot(page, None), ctx)
+
+
+THERE = "<a href='/en_US/careers/Login'>Login</a><h1>An error has occurred</h1><p>Can't create user: There is an existing account with the email address you entered.</p>"
+
+
+@pytest.mark.parametrize("right", [True, False])
+def test_from_the_error_page_to_the_sign_in_and_back(site, right):
+    """An employer's own way: /Error, the posting, /Job-Application, /Login?, then the form. With another password on that account it ends there."""
+    go = "location='ApplicationForm'" if right else "document.querySelector('p').innerText = 'Invalid username or password'"
+    page, a, ctx = site("Error", {
+        "Error": THERE, "7": f"<a href='{K}Job-Application?folderId=7'>Apply now</a>",
+        "Job-Application": f"<a href='{K}Login'>Login</a><form id=manualRegisterMethodsForm><label>From Device<input type=file></label></form>",
+        "Login": f"<form><p></p><label>Email<input type=email></label><label>Password<input type=password></label><button type=button onclick=\"{go}\">Login</button></form>",
+        "ApplicationForm": "<a href='MyProfile'>My profile</a>" + wizard(NAME)})
+    a.new_account, seen = (a.site(ctx), ADDRESS), []
+    try:
+        for _ in range(9):
+            seen.append(page.url.rsplit("/", 1)[-1].split("?")[0])
+            if not a.handle_auth(page, forms.snapshot(page, None), ctx):
+                break
+        assert right and seen[-1] == "ApplicationForm"
+    except Blocked as e:
+        assert not right and "登录不" in str(e)
+    assert seen[:3] == ["Error", "Job-Application", "Login"] and len(seen) <= 5
+
+
+def test_the_present_job_is_cleared_again_after_starting_over(site, monkeypatch):
+    """The resume is given once more, so the site reads it once more: "Current Employer" is the past internship again."""
+    monkeypatch.setattr(ats_avature_form, "structured", lambda kind: {"experience": [{"company": "Acme Robots", "title": "Data Intern", "end": "2026-07"}]})
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(NOW), "Error": THERE})
+    monkeypatch.setattr(adapters.Adapter, "open", lambda self, *x: page.goto(K + "ApplicationForm"))
+    assert a.prepare(page, ctx) and page.input_value("#e") == ""
+    page.goto(K + "Error")
+    a.new_account = a.site(ctx), ADDRESS
+    assert a.handle_auth(page, forms.snapshot(page, None), ctx) is True and page.input_value("#e") == "ACME ROBOTS"
+    a.prepare(page, ctx)
+    assert page.evaluate("[e.value, p.value, c.value]") == ["", "", "Acme Robots"]
+
+
+@pytest.mark.parametrize("tried", [False, True])
+def test_starting_over_happens_once(site, monkeypatch, tried):
+    """No sign-in link, or one whose password is refused: the form was filled, the account asked for and refused, again and again to step 25."""
+    page, a, ctx = site("Error", {"Error": THERE})
+    here, opened = a.site(ctx), []
+    monkeypatch.setattr(adapters.Adapter, "open", lambda self, *x: opened.append(1))
+    accounts._state(ctx, here).signin_tried = tried
+    with pytest.raises(Blocked, match="已经有这个邮箱的账号"):
+        for _ in range(2):
+            a.new_account = here, ADDRESS
+            a.handle_auth(page, forms.snapshot(page, None), ctx)
+    assert len(opened) == (0 if tried else 1) and accounts.known(here, ADDRESS)
+
+
+def test_a_menu_on_the_error_page_is_no_account(site, monkeypatch):
+    """"Already registered?" stands above every page. Taken for an answer, the employer would be kept as one with an account for good."""
+    page, a, ctx = site("Error", {"Error": "<nav>Already registered? <a href='/en_US/careers/Login'>Log in</a></nav><h1>An error has occurred</h1><p>Page not found</p>"})
+    a.new_account = a.site(ctx), ADDRESS
+    monkeypatch.setattr(adapters.Adapter, "open", lambda self, *x: None)
+    with pytest.raises(Failed, match="Page not found"):
+        a.handle_auth(page, forms.snapshot(page, None), ctx)
+    assert not accounts.accounts()
+
+
 def test_the_link_in_the_email_comes_before_the_rest_of_the_form(site, monkeypatch):
     """The account was made, and "no application form on this page" was all the program said."""
     page, a, ctx = site("Home", {"Home": "<p>Your account has been successfully created.</p><p>To activate your account and continue, please verify your email address using the link in the validation email we just sent.</p>"})
@@ -701,7 +821,8 @@ def test_a_job_link_that_leads_to_another_site_gets_no_password(site):
 
 
 @pytest.mark.parametrize("said, there", [
-    ("There is an existing record with that email address.", True), ("There's an existing record with that email.", True), ("No existing account with that email was found", False),
+    ("There is an existing record with that email address.", True), ("Can't create user: There is an existing account with the email address you entered.", True),
+    ("If there is an existing account with the email address you entered, we will send a link", False), ("There's an existing record with that email.", True), ("No existing account with that email was found", False),
     ("We could not find an existing account for this email. Register below.", False), ("If you have an existing account with your email, log in", False),
     ("If there is an existing account with your email, log in", False), ("No account with this email was found.", False), ("We couldn't find an account with this email. Create one below.", False),
     ("An account with this email address was found", True), ("You have an account with this email. Please sign in.", True), ("You already have an account with this email", True),
