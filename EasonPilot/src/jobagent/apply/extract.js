@@ -618,7 +618,7 @@
   for (const f of fields) f.note = noteOf(f);
   // a statement that stands apart from the box that accepts it and from the signature under it (ats_paycor.py says which)
   for (const f of fields) {
-    const box = at(f), told = box && box.dataset.jaTerms ? text(byId(box.dataset.jaTerms)) : '';
+    const box = at(f), told = box && box.dataset.jaTerms ? box.dataset.jaTerms.split(' ').map((id) => text(byId(id))).filter(Boolean).join('\n') : '';
     if (!told) continue;
     f.note = told.slice(0, 3000);
     if (f.kind === 'checkbox_single') f.terms = told.slice(0, 12000);

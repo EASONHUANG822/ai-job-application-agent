@@ -52,9 +52,12 @@ HOW = {
     "workable": ("first", "不用注册；点提交时网站自己做真人检查，多半不用点。先投一家看能不能过"),
     "successfactors": ("check", "程序会注册、会填，PACCAR、AMETEK、NYPA 投成过；每家的表不一样，质检看过才写进 allowed_sites"),
     "avature": ("go", "程序会注册、会填，2026-12-28 起投成过 10 份左右"),
-    "cornerstone": ("go", "不用注册，程序会填，2026-12-28 投成过 7 份（Henkel、MACOM、Barge）"),
+    "cornerstone": ("go", "不用注册，程序会填，2026-12-28 投成过 8 份（Henkel、MACOM、Barge、Interfor）"),
     "pinpoint": ("go", "不用注册，一页，2026-12-28 投成过 3 份（Superior、Public Interest Network）"),
-    "teamtailor": ("go", "不用注册，一页，2026-12-28 投成过 2 份（Robot.com、Lindy）"),
+    "teamtailor": ("go", "不用注册，一页，2026-12-28 投成过 9 份（MacLean-Fogg、Single Grain）；第二次投同一家，程序会点它发来的确认链接"),
+    "applicantpro": ("first", "程序会注册、会填，一个账号哪家都能用；头几家先一家一家投"),
+    "clearcompany": ("first", "没有密码，程序读网站发来的登录链接；头几家先一家一家投"),
+    "eightfold": ("first", "多数不用注册，一页；高通、SLB、微软要先注册，还不会。大多只收本科生"),
     "taleo": ("check", "程序会进会填；还没有一家投成过"),
     "ukg": ("person", "每家公司注册的最后一页点一次“我是真人”（register.py --headed 编号），以后程序自己登录、自己填"),
     "jazzhr": ("person", "程序填好后弹窗，点一下“我不是机器人”"),
@@ -69,7 +72,6 @@ HOW = {
     "meta": ("person", "要本人登录，整份自己投（没打开看过）"),
     "goldman": ("person", "要本人登录，整份自己投（没打开看过）"),
     "tesla": ("person", "要本人登录或过验证，整份自己投（没打开看过）"),
-    "eightfold": ("person", "要本人登录，整份自己投（没打开看过）"),
 }
 SAY = {"go": "现在就能投", "first": "先投一家", "check": "等质检放行", "person": "要你点", "no": "还没打通"}
 

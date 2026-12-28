@@ -33,6 +33,13 @@ def test_a_teamtailor_job_on_the_employers_own_address_is_marked():
     assert got == [urls[0] + "?ats=teamtailor", urls[1] + "&ats=teamtailor", urls[2]] and {rules.detect_ats(u) for u in got} == {"teamtailor"}
 
 
+def test_an_eightfold_job_on_the_employers_own_address_is_marked():
+    """www.careers.teva/careers/job/… 光看网址也认不出；MongoDB 的 /careers/job/?gh_jid= 是 Greenhouse，不走这里。"""
+    urls = ("https://www.careers.beta.example/careers/job/563208/data-intern", "https://beta.eightfold.ai/careers/job/563208")
+    got = [d.posting("eightfold", row(url=u), "2026-12-23")["url"] for u in urls]
+    assert got == [urls[0] + "?ats=eightfold", urls[1]] and {rules.detect_ats(u) for u in got} == {"eightfold"}
+
+
 def test_no_employer_gets_more_than_its_share_and_2027_goes_first():
     new = [{"company": "Acme, Inc.", "title": t, "url": f"https://x.example/{t}"} for t in ("A Intern", "B Intern", "C Intern 2027")]
     had = [{"company": "Acme", "url": "https://x.example/0", "status": s, "ats": "workday"} for s in (board.DONE, board.DROPPED)]

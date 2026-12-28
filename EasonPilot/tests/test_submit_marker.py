@@ -232,6 +232,9 @@ class _Adapter:
     def another_page(self, page):
         return False
 
+    def finish_by_mail(self, page, snap, ctx, since):
+        return False
+
     def email_code_needed(self, page, snap):
         return False
 

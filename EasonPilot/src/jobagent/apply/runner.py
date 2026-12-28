@@ -101,6 +101,7 @@ class ApplyContext:
     answer_cache: dict = field(default_factory=dict)   # this job's LLM answers, reused when a page is re-filled
     corrections: dict = field(default_factory=dict)    # fixes from the pre-submit check: (label, nth) → value
     audit_rounds: int = 0                              # correction rounds used by the pre-submit check
+    filled_again: set = field(default_factory=set)     # jobs filled a second time, the site having lost a school or a job of his
     seen: list = field(default_factory=list)           # every field shown on earlier pages, with what it displayed
     printed: dict = field(default_factory=dict)        # each page's whole text, to see where such a sentence stands; None: unreadable
     binds: list = field(default_factory=list)          # sentences on earlier pages by which the applicant gives up a right
@@ -645,7 +646,11 @@ def _final_audit(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, shot
         log.info("   已修改，重新核对")
     shot("before-submit")
     reuse.drop(ctx, [p.field for p in found])
-    raise Failed("提交前总核对没通过，没有提交：" + audit.describe(found))
+    why, job = "提交前总核对没通过，没有提交：" + audit.describe(found), dict(ctx.row or {}).get("id")
+    if audit.only_lost_entries(found) and job not in ctx.filled_again:  # the next try had them all, 8 times out of 8
+        ctx.filled_again.add(job)
+        raise Stalled(why)
+    raise Failed(why)
 
 
 def _binding_text(page: Page, snap, ctx) -> list[str]:
@@ -863,9 +868,16 @@ def _plain_phone(page: Page, snap: forms.Snapshot) -> bool:
     return done
 
 
+def _called_empty(snap: forms.Snapshot) -> list[str]:
+    """Workday lists what is missing in one box at the top. An employer's whole drug policy is one of its "questions": that box is too
+    long to be among snap.errors."""
+    return [" ".join(m.split()) for m in re.findall(r"(?is)\bthe field (.{3,600}?) is required and must have a value", snap.text or "")]
+
+
 def _type_again(page: Page, snap: forms.Snapshot) -> bool:
     """The page calls a box empty that shows its text: a space and its removal make it read the box again. Only boxes the page itself marks as wrong."""
-    if not any(re.search(r"(?i)\brequired\b|must have a value", e) for e in snap.errors):
+    named = {forms.norm(x) for x in _called_empty(snap)}
+    if not named and not any(re.search(r"(?i)\brequired\b|must have a value", e) for e in snap.errors):
         return False
     done = False
     for f in snap.fields:
@@ -873,7 +885,7 @@ def _type_again(page: Page, snap: forms.Snapshot) -> bool:
             continue
         box = page.locator(f'[data-ja-id="{f["id"]}"]').first
         try:
-            if box.get_attribute("aria-invalid", timeout=1000) != "true":
+            if box.get_attribute("aria-invalid", timeout=1000) != "true" and forms.norm(f.get("label")) not in named:
                 continue
             was = box.input_value(timeout=1000)
             box.press("End")
@@ -1220,6 +1232,7 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
     timing.mark("等确认页")
     deadline, code_done, waited_for_human, snap = time.time() + 30, False, False, None
     code_by_hand = False  # a person is typing the emailed code in the visible window
+    mailed = False  # the link the site emailed has been opened
     while time.time() < deadline:
         try:
             page.wait_for_timeout(2000)
@@ -1237,6 +1250,9 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
                 # a "Submit" with a survey behind it may have sent the application already
                 ctx.submit_clicked = ctx.part_sent = ctx.part_sent or bool(re.match(r"(?i)submit|send", sub.get("text") or ""))
                 return None
+        if not mailed and not adapter.is_success(snap) and adapter.finish_by_mail(page, snap, ctx, since):
+            mailed, deadline = True, time.time() + 30
+            continue
         needs_code = adapter.email_code_needed(page, snap)
         ctx.code_active = ctx.code_active or needs_code
         if adapter.is_success(snap):
@@ -1562,7 +1578,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         if stuck == 1 and not _plain_phone(page, snap):
                             _type_again(page, snap)
                         if stuck >= 2:
-                            detail = snap.errors[:3] or forms.missing_required(snap.fields)[:3]
+                            detail = snap.errors[:3] or [f"{x[:80]}（网页说是空的）" for x in _called_empty(snap)[:3]] or forms.missing_required(snap.fields)[:3]
                             raise Failed("点了下一步但一直停在同一页：" + "；".join(detail))
                         last_sig, thanked = sig, adapter.is_success(snap)
                         step_sig = forms.page_signature(page)

@@ -195,6 +195,10 @@ def test_a_box_the_page_calls_empty_is_typed_in_again(page):
     page.set_content(html % "Error: The field Address Line 1 is required and must have a value.")
     assert runner._type_again(page, forms.snapshot(page))
     assert page.evaluate("[heard, a.value, b.value, c.value, a.getAttribute('aria-invalid')]") == ["1 Main St", "1 Main St", "Springfield", "", "false"]
+    policy = "Bank policy: " + "every applicant is screened. " * 20  # one of the "questions" is a whole policy: the list of errors is too long to be read as one
+    page.set_content(html.replace(" aria-invalid=true oninput", " oninput", 1) % "".join(f"<p>The field {x} is required and must have a value.</p>" for x in ("Address Line 1", policy)))
+    snap = forms.snapshot(page)
+    assert not snap.errors and runner._type_again(page, snap) and page.evaluate("[heard, a.value, b.value]") == ["1 Main St", "1 Main St", "Springfield"]
     page.set_content(html % "Address Line 1 is required")  # typing brings up a list of addresses, and Tab takes its first
     page.evaluate("a.addEventListener('keydown', (e) => { if (e.key === 'Tab' && heard) a.value = '1 Main St, Another Town'; })")
     assert runner._type_again(page, forms.snapshot(page)) and page.input_value("#a") == "1 Main St"

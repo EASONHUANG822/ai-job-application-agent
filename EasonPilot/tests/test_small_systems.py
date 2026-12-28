@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 
 from jobagent import config, rules
 from jobagent.apply import answers, ats_applicantpro, ats_clearcompany, forms
-from jobagent.apply.adapters import Blocked, Stalled, adapter_for
+from jobagent.apply.adapters import Blocked, Failed, Stalled, adapter_for
 from jobagent.apply.ats_applicantpro import ApplicantPro
 from jobagent.apply.ats_clearcompany import ClearCompany, sign_in_link
 from jobagent.apply.ats_paycor import Paycor
@@ -415,6 +415,74 @@ def test_an_address_box_takes_the_right_suggestion(page):
     assert page.locator("#box").input_value() == STREETS[1] == f["picked"]
 
 
+ID = "b01ae735-833d-4868-905e-2bdb9f444eb1"
+HELD = "https://careers.acme.com/jobs/708927-supply-chain-intern/applications/email_verification_needed"
+
+
+@pytest.mark.parametrize("url, sent", [
+    (f"https://careers.acme.com/jobs/763897-it-intern/surveys?job_application_id={ID}&track=true", True),  # the voluntary EEO survey
+    (f"https://acme.teamtailor.com/applications/{ID}/thanks", True),
+    ("https://careers.acme.com/jobs/763897-it-intern/surveys", False),
+    ("https://careers.acme.com/jobs/763897-it-intern/applications/new", False),
+    (HELD, False),
+])
+def test_teamtailor_knows_when_the_application_is_in(page, url, sent):
+    """Sent, and then a survey nobody had seen before: taken for "no confirmation"."""
+    assert Teamtailor().is_success(at(page, Teamtailor(), url, "<h1>EEO (US)</h1><p>Please complete this voluntary form.</p>")) is sent
+    if url == HELD:  # an employer's own friendly words there don't say that it is in
+        assert not Teamtailor().is_success(at(page, Teamtailor(), url, "<h1>Verify your email</h1><p>Thank you for your interest in Acme.</p>"))
+
+
+class Box:
+    """The mailbox: the first link in `body` that the pattern asks for."""
+    def __init__(self, body, breaks=0):
+        self.body, self.breaks, self.asked = body, breaks, []
+
+    def wait_for(self, sender, pattern, since, timeout, naming=""):
+        self.asked.append((sender, naming))
+        if self.breaks:
+            self.breaks -= 1
+            raise TimeoutError("The read operation timed out")
+        return m[1] if (m := pattern.search(self.body)) else None
+
+
+@pytest.mark.parametrize("moves_on", [True, False])
+def test_teamtailor_opens_the_link_it_was_sent(page, monkeypatch, moves_on):
+    """MacLean-Fogg's second posting: "Please click the verification link in the email to complete your application"."""
+    link = "https://careers.acme.com/jobs/708927-supply-chain-intern/applications/confirm_email/tok123?candidate_uuid=1&amp;x=2"
+    box = Box("https://careers.acme.com/privacy-policy https://careers.acme.com/jobs/7089271-other/applications/confirm_email/bad "
+              f"https://evil.example/jobs/708927-supply-chain-intern/applications/confirm_email/bad {link}", breaks=1)
+    monkeypatch.setattr("jobagent.code_access.activation_mailbox", lambda address: box)
+    done, opened = f"https://careers.acme.com/jobs/708927-supply-chain-intern/surveys?job_application_id={ID}", []
+    go = f"location.href = '{done}'"
+
+    def confirm(route):
+        opened.append(route.request.url)
+        route.fulfill(content_type="text/html", body=f"<h1>Confirm your application</h1><button onclick=\"{go}\">Complete application</button>" + (f"<script>setTimeout(() => {{ {go} }}, 500)</script>" if moves_on else ""))
+    page.route("**/confirm_email/**", confirm)
+    a, ctx = Teamtailor(), SimpleNamespace(profile=config.profile())
+    snap = at(page, a, HELD, "<h1>Verify your email</h1>")
+    try:
+        assert a.finish_by_mail(page, snap, ctx, None) and a.is_success(forms.snapshot(page, None))
+    finally:
+        page.unroute("**/confirm_email/**")
+    assert opened == ["https://careers.acme.com/jobs/708927-supply-chain-intern/applications/confirm_email/tok123?candidate_uuid=1&x=2"]
+    assert box.asked == [("teamtailor", "acme")] * 2  # Gmail didn't answer the first time
+
+
+def test_teamtailor_without_the_mail_nothing_was_sent(page, monkeypatch):
+    a, ctx = Teamtailor(), SimpleNamespace(profile=config.profile())
+    monkeypatch.setattr("jobagent.apply.ats_teamtailor.MAIL_WAIT", 1)
+    monkeypatch.setattr("jobagent.code_access.activation_mailbox", lambda address: SimpleNamespace(wait_for=lambda *args, **kw: page.wait_for_timeout(600)))
+    snap = at(page, a, HELD, "<h1>Verify your email</h1>")
+    with pytest.raises(Blocked, match="点了提交.*没有交上.*本人"):  # both words keep it from being applied to again (找岗位/apply_jobs.unfinished)
+        a.finish_by_mail(page, snap, ctx, None)
+    assert not a.finish_by_mail(page, at(page, a, "https://careers.acme.com/jobs/708927-x/applications/new", "<p>form</p>"), ctx, None)
+    monkeypatch.setattr("jobagent.code_access.activation_mailbox", lambda address: None)
+    with pytest.raises(Blocked, match="点了提交.*读不到邮箱.*本人"):
+        a.finish_by_mail(page, snap, ctx, None)
+
+
 def test_teamtailor_stops_when_the_form_is_elsewhere(page):
     t = Teamtailor()
     page.goto("https://acme.teamtailor.com/jobs/1-analyst")
@@ -454,14 +522,20 @@ def test_clearcompany_names_rows_references_and_initials(page):
 @pytest.mark.parametrize("url, start", [
     ("https://acme.clearcompany.com/careers/jobs/0b1c7a52-1111-4222-8333-944455556666/apply?source=x", "https://acme.clearcompany.com/careers/jobs/0b1c7a52-1111-4222-8333-944455556666"),
     ("https://apply.clearcompany.com/acme?jobId=0b1c7a52-1111-4222-8333-944455556666", "https://apply.clearcompany.com/acme?jobId=0b1c7a52-1111-4222-8333-944455556666")])
-def test_clearcompany_starts_at_the_posting(page, url, start):
+def test_clearcompany_starts_at_the_posting(page, url, start, monkeypatch):
     """The form alone stays open after the posting is gone."""
+    monkeypatch.setattr("jobagent.apply.ats_clearcompany.STILL_GONE", 1500)
     c = ClearCompany()
     assert c.start_url({"url": url}) == start
-    page.set_content('<p>We are having trouble loading the job description. Please try again later.</p>')
+    gone = "<p>We are having trouble loading the job description. Please try again later.</p>"
+    page.set_content(gone)
     with pytest.raises(Blocked, match="多半已经关了"):
         c.drawn(page)
-    page.set_content('<p>Data Intern</p><a href="https://acme.clearcompany.com/careers/jobs/0b1c7a52-1111-4222-8333-944455556666/apply?source=CJB-0">APPLY</a>')
+    posting = '<p>Data Intern</p><a href="https://acme.clearcompany.com/careers/jobs/0b1c7a52-1111-4222-8333-944455556666/apply?source=CJB-0">APPLY</a>'
+    page.set_content(gone)  # there for a moment only, while the page loads
+    page.evaluate("(html) => setTimeout(() => { document.body.innerHTML = html; }, 700)", posting)
+    c.drawn(page)
+    page.set_content(posting)
     c.drawn(page)
     assert c.form_url(page, {"url": url}).endswith("/apply?source=CJB-0")
 
@@ -523,6 +597,38 @@ def test_clearcompany_waits_for_the_questions(page):
     assert snap.fields and c.submit_button(snap)
 
 
+def crumbs(active, prescreen=False):
+    """Three pages, as the site marks them: those the applicant has been on are links."""
+    kind = lambda n: "active" + (" breadcrumbs-prescreen" if n == 0 and prescreen else "") if n == active else (  # noqa: E731
+        "breadcrumbs-prescreen" if n == 0 and prescreen else "breadcrumbs-page-link") if n < active else ""
+    go = "document.querySelector('li.active').className = 'breadcrumbs-page-link'; this.className = 'active'; window.gone = (window.gone || 0) + 1"
+    return "<ol>" + "".join(f'<li class="page-{n} {kind(n)}" onclick="{go}">Page {n + 1}</li>' for n in range(3)) + \
+        '</ol><div class="form-page-holder"><form class="section-form"><label for="a">First Name</label><input id="a"></form></div>'
+
+
+@pytest.mark.parametrize("prescreen, first", [(False, "Page 1"), (True, "Page 2")])
+def test_clearcompany_signed_in_again_starts_at_the_first_page(page, prescreen, first):
+    """After a trial run the site opened the application on its last page. Nobody
+    saw the resume that was on it, nor any answer given before."""
+    c, at_ = ClearCompany(), "https://acme.clearcompany.com/careers/jobs/1/apply/2"
+    if prescreen:  # asked before the account, in every run
+        assert not c.handle_auth(page, at(page, c, at_, crumbs(0, True)), None)
+    assert c.handle_auth(page, at(page, c, at_, crumbs(2, prescreen)), None)
+    assert page.locator("li.active").inner_text() == first and page.evaluate("window.gone") == 1
+    assert not c.handle_auth(page, forms.snapshot(page, c.root), None)
+    assert not c.handle_auth(page, at(page, c, at_, crumbs(2, prescreen)), None)  # got there page by page
+
+
+def test_clearcompany_a_new_application_goes_on_from_page_to_page(page, monkeypatch):
+    c, at_ = ClearCompany(), "https://acme.clearcompany.com/careers/jobs/1/apply/2"
+    assert not c.handle_auth(page, at(page, c, at_, crumbs(0)), None) and not c.handle_auth(page, at(page, c, at_, crumbs(1)), None)
+    c = ClearCompany()
+    monkeypatch.setattr(ats_clearcompany, "TURNS_IN", 300)
+    snap = at(page, c, at_, crumbs(2).replace("onclick=", "data-x="))
+    with pytest.raises(Failed, match="Page 1"):
+        c.handle_auth(page, snap, None)
+
+
 def test_an_application_without_a_question_is_not_sent(page):
     page.goto("https://acme.clearcompany.com/careers/jobs/1/apply")
     assert "没有读到" in ClearCompany().check_before_submit(page, SimpleNamespace(seen=[], qa=[], row={}))[0]
@@ -573,6 +679,38 @@ def test_applicantpro_resume_goes_up_first(page):
     assert [f["kind"] for f in snap.fields if a.relevant(f)] == ["file"]
     snap = at(page, a, HERE, wizard('<div class="uploaded-resumes-container"><div class="file"><p>cv.pdf</p></div></div>' + box))
     assert not [f for f in snap.fields if a.relevant(f)]
+
+
+@pytest.mark.parametrize("listed, stays", [
+    (["Resume_Alex_Rivera_SDE.pdf"], []),
+    (["Resume_Alex_Rivera_AIE.pdf", "Resume_Alex_Rivera_SDE.pdf"], []),
+    (["Transcript.pdf", "Resume_Alex_Rivera_AIE.pdf"], ["Transcript.pdf"]),  # not one of the resumes: left alone
+])
+def test_applicantpro_the_file_of_an_earlier_run_comes_off_first(page, listed, stays):
+    """The draft of a trial run still had its resume, nothing was uploaded, and nobody could say which one would go out."""
+    files = "".join(f'<div class="file"><button class="delete"><span>Delete Resume</span></button><img alt="{n}"><p>{n}</p></div>' for n in listed)
+    a, box = ApplicantPro(), '<label for="cv">Choose a file</label><input type="file" id="cv" class="required">'
+    ctx = SimpleNamespace(row={"company": "Acme"}, profile={"resumes": {k: {"pdf": f"materials/Resume_Alex_Rivera_{k}.pdf"} for k in ("SDE", "AIE")}}, seen=[], qa=[], binds=[])
+    at(page, a, HERE, wizard(f'<div class="uploaded-resumes-container">{files}</div>{box}'))
+    page.evaluate("""() => { window.asked = 0; for (const b of document.querySelectorAll('.file .delete')) b.onclick = () => {
+        window.asked += 1; if (confirm('Are you sure you want to remove this file?')) setTimeout(() => b.closest('.file').remove(), 300); }; }""")
+    assert a._old_resume(page, ctx) and page.evaluate("window.asked") == len(listed) - len(stays)
+    a.tidy(page)
+    snap = forms.snapshot(page, a.root)
+    assert page.locator(".file img").evaluate_all("es => es.map(e => e.alt)") == stays
+    assert bool([f for f in snap.fields if a.relevant(f)]) is not bool(stays)
+    page.evaluate("""() => document.querySelector('.uploaded-resumes-container').insertAdjacentHTML('beforeend',
+        '<div class="file"><button class="delete"></button><img alt="Resume_Alex_Rivera_SDE.pdf"></div>')""")
+    assert not a._old_resume(page, ctx)  # this run's own upload stays
+
+
+def test_applicantpro_stops_when_the_old_file_cannot_be_removed(page, monkeypatch):
+    a, box = ApplicantPro(), '<label for="cv">Choose a file</label><input type="file" id="cv" class="required">'
+    ctx = SimpleNamespace(profile={"resumes": {"SDE": {"pdf": "materials/Resume_Alex_Rivera_SDE.pdf"}}})
+    at(page, a, HERE, wizard(f'<div class="uploaded-resumes-container"><div class="file"><button class="delete"></button><img alt="Resume_Alex_Rivera_SDE.pdf"></div></div>{box}'))
+    monkeypatch.setattr(page, "wait_for_timeout", lambda ms: None)
+    with pytest.raises(Blocked, match="删不掉"):
+        a._old_resume(page, ctx)
 
 
 def test_applicantpro_schools_one_after_another(page):

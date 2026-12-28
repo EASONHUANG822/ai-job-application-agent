@@ -60,6 +60,30 @@ PAGE = """<form id="f"><label for="c">Country</label>
 <select id="s"><option></option><option>Yes</option><option selected>No</option></select></form>"""
 
 
+def test_an_application_that_lost_a_school_is_filled_once_more(monkeypatch):
+    """Workday drops a school or a job while it saves: 8 applications in four days stopped here, and all went through on the next try."""
+    from jobagent.apply import forms, runner
+    from jobagent.apply.adapters import Stalled
+    monkeypatch.setattr(forms, "snapshot", lambda page, root: SimpleNamespace(fields=[], text=""))
+    monkeypatch.setattr(runner, "_held", lambda *a: {})
+    monkeypatch.setattr(runner.reuse, "drop", lambda *a: None)
+    adapter, found = SimpleNamespace(root=None, relevant=lambda f: True), []
+    monkeypatch.setattr(audit, "run", lambda *a: ([], list(found)))
+    context = lambda: SimpleNamespace(row={"id": "j1"}, audit_rounds=0, audit_settled={}, filled_again=set())  # noqa: E731
+    school, degree = (audit.Problem(f, "1 条", "简历上的 2 条", None) for f in ("教育经历条数", "Degree"))
+
+    def outcome(ctx, *problems):
+        found[:] = problems
+        with pytest.raises((Stalled, Failed)) as e:
+            runner._final_audit(None, adapter, ctx, [], lambda name: None)
+        return type(e.value), "提交前总核对没通过" in str(e.value)
+
+    ctx = context()
+    assert outcome(ctx, school) == (Stalled, True) and outcome(ctx, school) == (Failed, True)  # once, not for ever
+    ctx.row = {"id": "j2"}
+    assert outcome(ctx, school, degree) == (Failed, True) and outcome(ctx, degree) == (Failed, True) and outcome(ctx, school) == (Stalled, True)
+
+
 def test_final_audit_fixes_the_page_then_passes():
     from playwright.sync_api import sync_playwright
     from jobagent.apply.runner import _final_audit

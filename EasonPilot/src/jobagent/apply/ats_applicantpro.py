@@ -15,7 +15,7 @@ from playwright.sync_api import Page
 
 from ..resume import structured
 from . import accounts
-from .adapters import Blocked, Failed, caption, settle
+from .adapters import Blocked, Failed, caption, resume_prefix, settle
 from .answers import _keep_terms, agreed_with, binding_sentences, in_agreed_terms
 from .ats_tidy import TidyAdapter
 from .forms import Snapshot, norm
@@ -50,6 +50,7 @@ class ApplicantPro(TidyAdapter):
     root = "#landingStrip"
     redraws_steps = True
     _sent = False  # the site has the resume
+    _cleared = False  # what an earlier run had uploaded is gone
     _read = False  # so has the program the applicant statement
     _resume: dict | None = None
     _entry = ""    # the school or job that is being added
@@ -178,7 +179,33 @@ class ApplicantPro(TidyAdapter):
         if self._contact(page):
             return True
         self._statement(page, ctx)
-        return super().handle_auth(page, snap, ctx) or self._own_reference(page, ctx) or self._pass_over(page, snap, ctx)
+        return super().handle_auth(page, snap, ctx) or self._old_resume(page, ctx) or self._own_reference(page, ctx) or self._pass_over(page, snap, ctx)
+
+    def _old_resume(self, page: Page, ctx) -> bool:
+        """The draft keeps the file of an earlier run. It may not be the one this job gets now, and nothing said which one went out
+: the applicant's own files come off first, and this run uploads its own. True if one was removed."""
+        if self._cleared or self._step(page) != "resume":
+            return False
+        self._cleared, gone, prefix = True, 0, resume_prefix(ctx.profile)
+        files = page.locator(".uploaded-resumes-container .file")
+        yes = lambda d: d.accept() if "remove this file" in d.message.lower() else d.dismiss()  # noqa: E731
+        page.on("dialog", yes)
+        try:
+            while prefix and (own := files.filter(has=page.locator(f'img[alt^="{prefix}"]'))).count():
+                before = files.count()
+                own.first.locator(".delete").click(timeout=10000)
+                for _ in range(60):
+                    page.wait_for_timeout(250)  # the step is drawn anew
+                    if files.count() < before and page.locator("#landingStrip input[type=file]").count():
+                        break
+                else:
+                    raise Blocked("草稿里以前传的简历删不掉，说不准交上去的是哪一份，请手动投")
+                gone += 1
+        finally:
+            page.remove_listener("dialog", yes)
+        if gone:
+            log.info("   删掉了草稿里 %d 份以前传的简历", gone)
+        return bool(gone)
 
     def _own_reference(self, page: Page, ctx) -> bool:
         """The site keeps every step as it was left: the applicant, written in as three references by an earlier run, was still there

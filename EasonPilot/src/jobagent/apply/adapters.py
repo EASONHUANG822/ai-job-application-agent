@@ -174,6 +174,12 @@ def settle(page: Page, ms: int = 2500) -> None:
     page.wait_for_timeout(ms)
 
 
+def resume_prefix(profile: dict) -> str:
+    """What the names of all the applicant's resume files begin with, or "": nothing tells them apart from other files, which are left alone."""
+    prefix = os.path.commonprefix([PurePath(str(v)).stem for r in profile["resumes"].values() for k, v in (r or {}).items() if v and k in ("pdf", "docx")])
+    return prefix if len(prefix) >= 4 else ""
+
+
 def until_visible(page: Page, what: str, ms: int) -> None:
     """Like settle(), but over as soon as `what` can be seen."""
     try:
@@ -654,6 +660,10 @@ class Adapter:
 
     def another_page(self, page: Page) -> bool:
         """After the click that was taken for Submit: the form went on to one more page, so nothing has been sent yet."""
+        return False
+
+    def finish_by_mail(self, page: Page, snap: Snapshot, ctx, since: datetime) -> bool:
+        """After Submit: the site holds the application until a link it has just emailed is opened. True once that has been done."""
         return False
 
     def is_closed(self, snap: Snapshot) -> bool:
@@ -1281,10 +1291,8 @@ class Workday(Adapter):
     def _remove_old_resumes(self, page: Page, ctx) -> bool:
         """Drafts keep earlier uploads; leave only the current resume file attached."""
         from ..resume import known, source
-        stems = [PurePath(str(v)).stem for r in ctx.profile["resumes"].values() for k, v in (r or {}).items() if v and k in ("pdf", "docx")]
-        prefix = os.path.commonprefix(stems)
-        if len(prefix) < 4:
-            return False  # nothing tells the applicant's own files apart from others: leave them
+        if not (prefix := resume_prefix(ctx.profile)):
+            return False
         try:
             current = source(known(ctx.row["resume"])).name
             n = page.evaluate(_REMOVE_OLD_RESUMES_JS, [current, prefix])
@@ -1645,11 +1653,13 @@ from . import ats_successfactors  # noqa: E402,F401 - adds itself to ADAPTERS; i
 
 def _own_site(url: str, ats: str = "") -> Adapter | None:
     """Systems recognised by their address, each in its own ats_*.py."""
-    from . import ats_adp, ats_applicantpro, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
+    from . import ats_adp, ats_applicantpro, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_eightfold, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
     if ats == "avature":  # also on the employer's own address: jobs.lenovo.com, careers.ibm.com, apply.deloitte.com
         return ats_avature.Avature()
     if ats == "teamtailor":  # as is this one: careers.robot.com/jobs/619654-…?ats=teamtailor
         return ats_teamtailor.Teamtailor()
+    if ats == "eightfold":  # and this one: www.careers.teva/careers/job/563602813890155?ats=eightfold
+        return ats_eightfold.Eightfold()
     if ats == "pinpoint":
         return ats_pinpoint.Pinpoint()
     host = (urlsplit(url).hostname or "").lower()
@@ -1657,7 +1667,7 @@ def _own_site(url: str, ats: str = "") -> Adapter | None:
         return None
     for cls in (ats_ukg.UKG, ats_taleo.Taleo, ats_avature.Avature, ats_adp.ADP, ats_tiktok.TikTok, ats_workable.Workable,
                 ats_breezy.Breezy, ats_paycor.Paycor, ats_pinpoint.Pinpoint, ats_teamtailor.Teamtailor, ats_clearcompany.ClearCompany,
-                ats_applicantpro.ApplicantPro, ats_cornerstone.Cornerstone):
+                ats_applicantpro.ApplicantPro, ats_cornerstone.Cornerstone, ats_eightfold.Eightfold):
         if any(host == h or host.endswith("." + h) for h in cls.HOSTS):
             return cls()
     return None

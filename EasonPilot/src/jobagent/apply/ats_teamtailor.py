@@ -4,17 +4,27 @@ one page at <posting>/applications/new, no account. Some employers hold the appl
 The markup was first described in atsfill's docs/adapters/teamtailor.md (github.com/shbernal/atsfill, MIT)."""
 from __future__ import annotations
 
+import contextlib
+import html
+import imaplib
 import re
+import time
+from datetime import datetime
 from urllib.parse import urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
-from .adapters import Blocked
+from . import accounts
+from .adapters import Blocked, dismiss_cookies, settle
 from .ats_tidy import TidyAdapter
-from .forms import Snapshot
+from .forms import Snapshot, snapshot
 
 OTHER_JOBS = re.compile(r"(?i)\b(other|future|new|upcoming) (job|employment|career|position|role|opportunit|posting|vacanc)")
 POSTING = re.compile(r"(?i)^(https://[^/?#]+(?:/[a-z]{2}(?:-[a-z]{2})?)?/jobs/\d+[^/?#]*)")
+HELD = re.compile(r"(?i)^https://([^/?#]+)(?:/[a-z]{2}(?:-[a-z]{2})?)?/jobs/(\d+)[^/?#]*/applications/email_verification_needed\b")
+SENT = re.compile(r"(?i)/applications/[0-9a-f-]{36}/thanks|/jobs/\d+[^/?#]*/surveys\?(?:[^#]*&)?job_application_id=[0-9a-f-]{36}")
+MAIL_WAIT = 90  # seconds; MacLean-Fogg's came within one
 
 
 class Teamtailor(TidyAdapter):
@@ -81,4 +91,37 @@ class Teamtailor(TidyAdapter):
         return super().handle_auth(page, snap, ctx)
 
     def is_success(self, snap: Snapshot) -> bool:
-        return bool(re.search(r"/applications/[0-9a-f-]{36}/thanks", snap.url)) or super().is_success(snap)
+        """The voluntary EEO survey comes after the application, and its address has the application's number."""
+        return bool(SENT.search(snap.url)) or not HELD.match(snap.url) and super().is_success(snap)
+
+    def finish_by_mail(self, page: Page, snap: Snapshot, ctx, since: datetime) -> bool:
+        """"We've sent you an email. Please click the verification link to complete your application": asked of an address that has
+        applied there before. Only the link of this employer's own site for this same posting is opened."""
+        if not (m := HELD.match(snap.url)):
+            return False
+        from .. import code_access
+        if (box := code_access.activation_mailbox(ctx.profile["contact"]["email"])) is None:
+            raise Blocked("点了提交，但要点网站发来的邮件里的链接才算交上；程序读不到邮箱，请本人点一下那封邮件，不要重投")
+        host, number = m.groups()
+        # some send it from their own address (recruiting.macleanfogg.com). Gmail finds that name, but not the whole host of a link
+        own = accounts._registrable(host)
+        name = host.split(".")[0] if own == "teamtailor.com" else own.split(".")[0]
+        link = re.compile(rf"""(https://{re.escape(host)}(?:/[a-z]{{2}}(?:-[a-z]{{2}})?)?/jobs/{number}(?!\d)[^/\s"'<>]*/applications/confirm_email/[^\s"'<>]+)""")
+        end, url = time.monotonic() + MAIL_WAIT, None
+        while not url and (left := end - time.monotonic()) > 0:
+            try:
+                url = box.wait_for("teamtailor", link, since, timeout=left, naming=name)
+            except (OSError, imaplib.IMAP4.error):  # Gmail didn't answer once
+                page.wait_for_timeout(3000)
+        if not url:
+            # "点了提交" and "本人" keep it off the pile of the unfinished (apply_jobs.unfinished): the site has the application already
+            raise Blocked(f"点了提交，但要点网站发来的邮件里的链接才算交上；{MAIL_WAIT} 秒内没有收到这封邮件，申请没有交上：收到后请本人点一下，不要重投")
+        page.goto(html.unescape(url), wait_until="domcontentloaded", timeout=45000)
+        settle(page, 5000)  # "If you are not automatically redirected, please click the button below to complete your application"
+        done = page.get_by_role("button", name=re.compile(r"^\s*complete application\s*$", re.I)).locator("visible=true")
+        if "/confirm_email/" in page.url and done.count() == 1:
+            dismiss_cookies(page, snapshot(page, None))
+            with contextlib.suppress(PlaywrightError):  # it may be leaving the page just now
+                done.click(timeout=8000)
+        settle(page, 2000)
+        return True

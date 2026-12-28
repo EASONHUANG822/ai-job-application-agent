@@ -29,7 +29,7 @@ import sponsor
 from jobagent import jd, rules
 
 DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
-SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "bamboohr", "greenhouse", "ashby")  # 程序真投成过的
+SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "applicantpro", "clearcompany", "eightfold", "bamboohr", "greenhouse", "ashby")  # 程序会投的
 LISTED = ("workday", "greenhouse", "ashby")  # 招聘页名单.json 里收的系统
 PARTIAL = ("cornerstone",)  # 数据集里的正文只有半截，“只收本科生”“要美国公民”常常不在里面
 STALE = 4  # 数据集几天没重新看过的，可能已经关了
@@ -55,8 +55,8 @@ def posting(system: str, row: dict, oldest: str) -> dict | None:
     title, place, url = " ".join((row["title"] or "").split()), row["location"] or "", row["url"] or ""
     if not url or not sponsor.INTERN.search(title) or str(row["fetched_at"] or "9") < oldest or _INSIDE.search(url) or not american(place, row["country_iso"] or "", title, url):
         return None
-    if system == "teamtailor" and rules.detect_ats(url) != system:  # 挂在公司自己的网址上（careers.robot.com/jobs/619654-…），光看网址认不出是哪种系统
-        url += ("&" if "?" in url else "?") + "ats=teamtailor"
+    if system in ("teamtailor", "eightfold") and rules.detect_ats(url) != system:  # 挂在公司自己的网址上（careers.robot.com/jobs/619654-…、www.careers.teva/careers/job/…），光看网址认不出是哪种系统
+        url += ("&" if "?" in url else "?") + f"ats={system}"
     return {"ats": system, "company": _ENTRY.sub("", (row["company"] or "").strip()), "title": title, "url": url, "location": place, "posted": str(row["posted_at"] or ""), "us": True,
             "from": f"公开职位数据集 stapply（{date.today()}）", "text": row["description"] or ""}
 

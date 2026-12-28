@@ -30,6 +30,8 @@ NEW = "#personal-info-form"                 # the first step: who are you
 PAGE = ".form-page-holder form.section-form"  # a page of the application itself
 LOADING = "Loading..."
 GONE = "having trouble loading the job description"
+STILL_GONE = 8000  # ms
+TURNS_IN = 20000  # ms from one page of the application to another
 REFUSED = re.compile(r"(?i)unfortunately[^.]{0,80}\b(unable|not able|cannot|do(es)? not (meet|qualify))\b[^.]*\.")  # Farm Bureau: "… unable to provide employment sponsorship"
 SIGNED_FORM = "iframe.third-party-iframe[src*=formsengine]"  # MWH Constructors: the last page is signed and sent inside a frame
 REFERENCE = re.compile(r"(?i)^((first|second|third|fourth|professional|personal) )*reference( #?\d)?(:|('s)?( full)? name\b)")
@@ -45,6 +47,7 @@ class ClearCompany(TidyAdapter):
     name = "clearcompany"
     HOSTS = ("clearcompany.com", "hrmdirect.com")
     root = PAGE
+    _began = False  # this run has been on the first page
     TIDY = r"""
       let did = false;
       const form = root.querySelector('.form-page-holder form.section-form');
@@ -154,8 +157,10 @@ class ClearCompany(TidyAdapter):
         except PlaywrightError:
             pass
         super().drawn(page)
-        if page.locator(f':text("{GONE}")').count():
-            raise Blocked("ClearCompany 打不开这个岗位的说明（trouble loading the job description），多半已经关了")
+        try:
+            page.locator(f':text("{GONE}")').first.wait_for(state="hidden", timeout=STILL_GONE)  # it can say so for a moment while it loads
+        except PlaywrightError:
+            raise Blocked("ClearCompany 打不开这个岗位的说明（trouble loading the job description），多半已经关了") from None
 
     def form_url(self, page: Page, row) -> str:
         """Its Apply link: the application can be at another employer's address (a parent company's)."""
@@ -181,7 +186,25 @@ class ClearCompany(TidyAdapter):
             raise Blocked("答完第一页，网站说不收：" + no.group(0)[:200])
         if page.locator(SIGNED_FORM).locator("visible=true").count():
             raise Blocked("最后一页是内嵌的签名表（联邦承包商的退伍军人自愿声明，按 Sign and Submit 就交出），程序还不会填，请手动投")
-        return super().handle_auth(page, snap, ctx)
+        return super().handle_auth(page, snap, ctx) or self._from_the_first_page(page)
+
+    def _from_the_first_page(self, page: Page) -> bool:
+        """Signed in again, the site opens the application where it was left, on its last page: the resume and everything before it
+        would go out without anybody having looked. The page of questions
+        that comes before the account can't be gone back to, and is answered in every run."""
+        if self._began or not page.locator(PAGE).count() or page.locator("li.active.breadcrumbs-prescreen").count():
+            return False
+        self._began = True
+        if not (earlier := page.locator("li.breadcrumbs-page-link").locator("visible=true")).count():
+            return False
+        name = earlier.first.inner_text().strip()
+        earlier.first.click(timeout=10000)
+        try:
+            page.locator("li.active").filter(has_text=re.compile(rf"^\s*{re.escape(name)}\s*$")).first.wait_for(timeout=TURNS_IN)
+        except PlaywrightError:
+            raise Failed(f"ClearCompany 回不到申请的“{name}”，前面几页没法核对") from None
+        settle(page, 1500)
+        return True
 
     def _go_in(self, page: Page, ctx, here: accounts.Site) -> None:
         address, _ = accounts.login(ctx, here)

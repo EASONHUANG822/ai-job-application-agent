@@ -356,6 +356,10 @@ def missing_entries(text: str, targets: dict[str, int]) -> list[Problem]:
     return out
 
 
+def only_lost_entries(found: list[Problem]) -> bool:
+    return bool(found) and all(p.field.endswith("经历条数") for p in found)
+
+
 def run(page: Page, adapter, snap: forms.Snapshot, ctx, qa: list[dict]) -> tuple[list[dict], list[Problem]]:
     """(this page's readback items, problems found). Rules first: a rule problem is certain, the LLM isn't needed."""
     items, text = readback(page, adapter, snap)
