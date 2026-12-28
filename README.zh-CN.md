@@ -784,6 +784,11 @@ EasonPilot 使用 [MIT 许可证](LICENSE)。
 
 <p align="center"><sub>愿下一封飞来的邮件，就是面试邀请。</sub></p>
 
+<p align="center">
+  有建议，或者想和我聊聊？<br>
+  <a href="https://www.linkedin.com/in/ty-h-ty30/">LinkedIn</a> · <a href="mailto:easonhuang30ty@gmail.com">Email</a> · <a href="https://github.com/EASONHUANG822/ai-job-application-agent/issues">GitHub Issues</a>
+</p>
+
 <!--
 <details>
 <summary>本机维护（给自己看）</summary>

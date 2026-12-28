@@ -436,3 +436,8 @@ MIT. The original [AutoApply](https://github.com/Maxwell-LuoJY/AutoApply) notice
 </p>
 
 <p align="center"><sub>May your next interview invite land soon.</sub></p>
+
+<p align="center">
+  Have a suggestion or just want to chat?<br>
+  <a href="https://www.linkedin.com/in/ty-h-ty30/">LinkedIn</a> · <a href="mailto:easonhuang30ty@gmail.com">Email</a> · <a href="https://github.com/EASONHUANG822/ai-job-application-agent/issues">GitHub Issues</a>
+</p>
