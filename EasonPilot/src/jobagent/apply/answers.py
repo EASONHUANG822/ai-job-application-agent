@@ -551,12 +551,9 @@ def first_offered(text: str, options: list[str]) -> str | None:
     return None
 
 
-@lru_cache
 def extra_answers() -> tuple[tuple[str, str], ...]:
-    path = config.CONFIG_DIR / "answers.yaml"
-    if not path.exists():
-        return ()
-    return tuple((e["match"], str(e["answer"])) for e in yaml.safe_load(path.read_text(encoding="utf-8")) or [] if not e.get("terms"))
+    """Kept no longer than _entries(): of a list read before the last edit, an employer's own entry was no longer known as such."""
+    return tuple((e["match"], str(e["answer"])) for e in _entries() if not e.get("terms"))
 
 
 @lru_cache(maxsize=4)
@@ -572,6 +569,9 @@ def _entries() -> list[dict]:
     except OSError:
         return []
     return _entries_at(str(path), now.st_mtime_ns, now.st_size)
+
+
+extra_answers.cache_clear = _entries_at.cache_clear  # "read it again", for those who say so
 
 
 _WHOLE = re.compile(r"(?s)\^.*\$$")  # `terms` that spell a text out from beginning to end
@@ -631,9 +631,26 @@ def rules_for(label: str, company: str | None = None) -> list[str]:
     return out
 
 
-def _plain_rule(label: str) -> str:
-    """"yes" / "no" when that is all answers.yaml says about this question, else ""."""
-    said = {re.sub(r"\W+$", "", a.strip().lower()) for a in rules_for(label)}
+def rules_text(agreed: bool = False) -> str:
+    """The entries of answers.yaml as the LLM reads them, the same for every job (it is kept for an hour). One written for a
+    single employer says whose it is: an employer's "I agree to the Candidate Acknowledgement" stood there like any other, and the
+    box of that name was left open at HTS and Colonial. `agreed`: also the agreements the applicant said yes to
+    by their text, for the checks that would otherwise take a ticked one for a mistake."""
+    whose: dict[tuple[str, str], list[str]] = {}
+    for e in _entries():
+        if e.get("company"):
+            whose.setdefault((e["match"], str(e["answer"])), []).append(str(e["company"]))
+    lines = [f"- {'only at ' + ' / '.join(whose[m, a]) + ': ' if (m, a) in whose else ''}question matching /{m}/ → {a}" for m, a in extra_answers()]
+    if agreed and (own := [f"- question matching /{e['match']}/, only over the text the applicant agreed to → {e['answer']}" for e in _entries()
+                           if e.get("terms") and _ACCEPTS.match(str(e["answer"]))]):
+        lines += ["Agreements the applicant said yes to, each for the one text its answer describes. It covers no other text, not even under "
+                  "the same label or at the same employer:", *own]
+    return "\n".join(lines) or "(none)"
+
+
+def _plain_rule(label: str, company: str | None = None) -> str:
+    """"yes" / "no" when that is all answers.yaml says about this question (at this employer), else ""."""
+    said = {re.sub(r"\W+$", "", a.strip().lower()) for a in rules_for(label, company)}
     return said.pop() if len(said) == 1 and said <= {"yes", "no"} else ""
 
 
@@ -975,7 +992,7 @@ def _own_status_only(f: dict, value, company: str = "") -> bool:
             or any(re.match(r"(yes|no|i do( not)?|i will( not)?|not?)\b", o) for o in options):
         return False
     # "Acme only: pick ..." is a yes to that employer's list, not to the same sentence at another one
-    said = [norm(a) for a in rules_for(f.get("label") or "")]
+    said = [norm(a) for a in rules_for(f.get("label") or "", company)]
     return not any(picked and picked in a and ("only" not in a.split() or norm(company) and norm(company) in a) for a in said)
 
 
@@ -1966,7 +1983,7 @@ def _use_exact_descriptions(out: Plan, fields: list[dict], row) -> None:
             out.unknown = [u for u in out.unknown if u != (f.get("label") or f["id"])]
 
 
-def _draft_agrees(f: dict, profile: dict) -> bool | None:
+def _draft_agrees(f: dict, profile: dict, company: str | None = None) -> bool | None:
     """A choice an earlier run left in the form, against answers.yaml and the work-authorization facts, without the LLM:
     True (it is what the entry says), False (it contradicts them), None (they don't settle it).
     A Workday draft kept "No, please do not contact me …" because the LLM repeated it."""
@@ -1975,7 +1992,7 @@ def _draft_agrees(f: dict, profile: dict) -> bool | None:
         return None
     if _sensitive_conflict(f, value, profile):
         return False
-    first, rule = norm(value).split(" ")[0], _plain_rule(f.get("label") or "")
+    first, rule = norm(value).split(" ")[0], _plain_rule(f.get("label") or "", company)
     return first == rule if rule and first in ("yes", "no") else None
 
 
@@ -2088,7 +2105,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
         known = checked.pick(ask, fields, entry_names(fields, planned))
     drafts = [f for f in ask if f["id"] not in known and f["kind"] in CHOICE_KINDS and not is_empty(f) and not is_entry(f)]
     for f in drafts:
-        if (agrees := _draft_agrees(f, profile)):
+        if (agrees := _draft_agrees(f, profile, employer)):
             known[f["id"]] = {"value": f["value"], "basis": "answers.yaml", "same": True}
         elif agrees is False:
             f["stale"] = True  # the LLM isn't shown it
@@ -2097,8 +2114,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
         read_options(unread)
 
     if ask:
-        extra = "\n".join(f"- question matching /{m}/ → {a}" for m, a in extra_answers()) or "(none)"
-        system = SYSTEM.format(facts=facts_text(profile), extra=extra, resume=_resume_for_llm(str(resume_pdf), kind),
+        system = SYSTEM.format(facts=facts_text(profile), extra=rules_text(), resume=_resume_for_llm(str(resume_pdf), kind),
                                knowledge=_knowledge_block(profile), schools=school_names(profile),
                                agreed=" or the facts say the applicant agrees to that kind" if profile.get("agreements") else "")
         keys = {f["id"]: _cache_key(f) for f in ask}
@@ -2211,7 +2227,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
             if f["kind"] in CHOICE_KINDS and norm(label) == "language":
                 # one language box: the first language of your answer the list offers (answers.yaml: "English –
                 # Fluent; Chinese … （只能填一种语言时选 English）"; 某公司 lists only English / Spanish)
-                rule = next((a for m, a in extra_answers() if re.search(m, label, re.I)), None)
+                rule = next(iter(rules_for(label, employer)), None)
                 value = first_offered(rule or str(value), f.get("options") or []) or value
             if isinstance(value, list) and UNKNOWN in value:
                 # An employer's "on-site, hybrid and/or remote?" boxes came back ["__UNKNOWN__"] and were "ticked": a failure

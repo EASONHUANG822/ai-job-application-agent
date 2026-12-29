@@ -1783,11 +1783,11 @@ class Dayforce(Adapter):
     def _answer_sms(self, page: Page, ctx) -> bool:
         """Texts about this application are agreed to only when answers.yaml says so; anything wider is declined."""
         from . import forms
-        from .answers import _deterministic, extra_answers
+        from .answers import _deterministic, rules_for
         text = page.evaluate(_SMS_JS, None)
         if not text:
             return False
-        rule = next((a for m, a in extra_answers() if re.search(m, text, re.I)), "")
+        rule = next(iter(rules_for(text, ctx.row["company"])), "")
         yes = bool(re.match(r"(?i)yes\b", rule)) and "application" in text.lower() and not _FOR_ADS.search(text)
         picked = page.evaluate(_SMS_JS, yes)
         page.wait_for_timeout(500)

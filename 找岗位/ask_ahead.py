@@ -136,13 +136,14 @@ _SKILL = re.compile(r"(?i)experience|skill|proficien|familiar|project|coursework
 
 def company_only(f: dict, r) -> bool:
     """题里提到这家公司，或者管它的规则分公司：别家的答案不能拿来用。"""
-    return norm(r["company"]) in norm(f"{f['label']} {f.get('note') or ''}") or any(_OWN.search(a) for a in answers.rules_for(f["label"]))
+    return norm(r["company"]) in norm(f"{f['label']} {f.get('note') or ''}") or any(_OWN.search(a) for a in answers.rules_for(f["label"])) \
+        or answers.rules_for(f["label"]) != answers.rules_for(f["label"], "")  # 哪一家有自己的规则都算：它投成过的那份答案别家不能用
 
 
 def without_asking(f: dict, r, before: dict[str, list[str]]) -> dict | None:
     """不用问大模型就知道答得了的：答案库里就是一个 Yes 或 No；或者投成过的申请里，别家问过一字不差的题，那个答案这里也选得到。"""
     options = f.get("options") or []
-    if (said := answers._plain_rule(f["label"])) and options and (pick := best_option(said, options, fuzzy=False)):
+    if (said := answers._plain_rule(f["label"], r["company"])) and options and (pick := best_option(said, options, fuzzy=False)):
         return {"value": pick, "basis": "answers.yaml"}
     if f["kind"] in answers.CHOICE_KINDS and options and not company_only(f, r) and not re.search(r"(?i)sponsor", f["label"]) and (was := before.get(norm(f["label"]))) is not None:
         if pick := next((o for v in was if (o := best_option(v, options, fuzzy=False))), None):
@@ -155,7 +156,7 @@ def memo(f: dict, r) -> str:
     label, p = f"{f['label']} {f.get('note') or ''}", profile_for(r)
     own = f["kind"] == "textarea" or company_only(f, r)
     pay = p.get("posted_pay") if re.search(r"(?i)salary|pay|compensation|wage|rate", label) else None
-    key = [f["kind"], label, f.get("options") or [], reuse._rules(f, p), r["company"] if own else "", r["resume_key"] if _SKILL.search(label) else "", pay]
+    key = [f["kind"], label, f.get("options") or [], reuse._rules(f, p, r["company"]), r["company"] if own else "", r["resume_key"] if _SKILL.search(label) else "", pay]
     return hashlib.sha1(json.dumps(key, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
@@ -179,7 +180,7 @@ def ask(todo: list[tuple[str, dict, dict]], llm, known: dict, most: int) -> int:
     def one(part: list[tuple]) -> None:
         r0 = part[0][1][1]
         p, row = profile_for(r0), as_row(r0)
-        system = answers.SYSTEM.format(facts=answers.facts_text(p), extra="\n".join(f"- question matching /{m}/ → {a}" for m, a in answers.extra_answers()) or "(none)",
+        system = answers.SYSTEM.format(facts=answers.facts_text(p), extra=answers.rules_text(),
                                        resume=answers._resume_for_llm(str(answers._resume_source(row["resume"])), row["resume"]),
                                        knowledge=answers._knowledge_block(p), schools=answers.school_names(p),
                                        agreed=" or the facts say the applicant agrees to that kind" if p.get("agreements") else "")

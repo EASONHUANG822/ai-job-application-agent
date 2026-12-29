@@ -73,12 +73,12 @@ def _options(f: dict) -> str:
     return _hash(opts) if opts else ""
 
 
-def _rules(f: dict, profile: dict) -> str:
-    """Everything the applicant decides that applies to this question: a change means it has to be answered again."""
+def _rules(f: dict, profile: dict, company: str | None = None) -> str:
+    """Everything the applicant decides that applies to this question (at this employer): a change means it has to be answered again."""
     label = f.get("label") or ""
     topics = [t for t, rx in _TOPICS.items() if re.search(rx, label, re.I)] or \
         (_ESSAY_TOPICS if f["kind"] == "textarea" else list(_TOPICS))
-    return _hash([answers.rules_for(label), {t: profile.get(t) for t in topics}])
+    return _hash([answers.rules_for(label, company), {t: profile.get(t) for t in topics}])
 
 
 def _file_hash(path: Path | None) -> str:
@@ -124,7 +124,8 @@ class Checked:
     """One job's checked answers, for one run. `named`: the questions a later check found something wrong with, None
     when it didn't say which."""
 
-    def __init__(self, items: dict[str, dict], day: str, profile: dict, named: list[str] | None = ()):
+    def __init__(self, items: dict[str, dict], day: str, profile: dict, named: list[str] | None = (), company: str | None = None):
+        self.company = company
         self.items, self.day, self.profile, self.named = items, date.fromisoformat(day), profile, named
         self.drift = False  # a question was answered differently this time: its follow-ups can't be reused
 
@@ -146,7 +147,7 @@ class Checked:
 
     def _get(self, f: dict, entries: list[str], alike: int) -> dict | None:
         a = self.items.get(_key(f))
-        if a is None or a.get("ambiguous") or a["rules"] != _rules(f, self.profile) or a["note"] != norm(f.get("note")) \
+        if a is None or a.get("ambiguous") or a["rules"] != _rules(f, self.profile, self.company) or a["note"] != norm(f.get("note")) \
                 or a.get("alike", 1) != alike:
             return None
         value, blank = a["value"] if f["kind"] == "checkbox" else _one(a["value"]), a["value"] in (None, "", [], False)
@@ -212,7 +213,7 @@ def load(ctx) -> Checked | None:
         data["answers"] = {}
     if data["answers"]:
         log.info("   有 %s 核对过的答案：没变化的题照用", data["at"][5:16].replace("T", " "))
-    return Checked(data["answers"], data["day"], ctx.profile, data["named"])
+    return Checked(data["answers"], data["day"], ctx.profile, data["named"], ctx.row["company"])
 
 
 def save(page, adapter, ctx, qa: list[dict]) -> None:
@@ -236,7 +237,7 @@ def save(page, adapter, ctx, qa: list[dict]) -> None:
             fix = None if here else audit.correction(ctx, f)  # corrected on its page after we had left it
             value = (known or "") if f["kind"] == "file" else f.get("value") if fix is None else fix
             a = {"value": value, "required": bool(f.get("required")), "options": _options(f), "count": len(f["options"]),
-                 "rules": _rules(f, ctx.profile), "entries": entries if answers.is_entry(f) else [], "where": where,
+                 "rules": _rules(f, ctx.profile, ctx.row["company"]), "entries": entries if answers.is_entry(f) else [], "where": where,
                  "note": norm(f.get("note")), "alike": _alike(f, fields)}
             if known and fix is None:
                 a["typed"] = known

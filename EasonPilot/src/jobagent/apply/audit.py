@@ -194,11 +194,10 @@ def _field_line(i: int, f: dict) -> str:
 def judge(llm, profile: dict, row, items: list[dict], text: str, qa: list[dict], seen: list[dict] | None = None) -> list[Problem]:
     """`qa`: what was entered; `seen`: what every field on earlier pages showed when we left it (pre-filled ones too)."""
     qa = qa + (seen or [])
-    extra = "\n".join(f"- question matching /{m}/ → {a}" for m, a in answers.extra_answers()) or "(none)"
     middle = "" if profile["name"].get("middle") else \
         " The applicant has no middle name: a Middle Name field must be blank (fix \"\" to clear it)."
     # the same text for every job: Claude keeps it for an hour, and one of five resumes or a job's own pay in it had it read in full again
-    system = JUDGE.format(facts=answers.facts_text(profile), extra=extra, middle=middle)
+    system = JUDGE.format(facts=answers.facts_text(profile), extra=answers.rules_text(agreed=True), middle=middle)
     parts = [f"Job: {row['company']} — {row['title']}" if row is not None else "", answers.pay_here(profile),
              "Resume (the applicant's real history):\n" + _resume_summary(row)]
     if (left_out := dict.fromkeys(f"- {q['label']}: {q['value']}" for q in qa if q.get("kind") == "note")):

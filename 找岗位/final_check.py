@@ -241,7 +241,7 @@ def check(job: dict, row, sheet: dict, llm=None) -> tuple[list[str], list[str]]:
         return stop, unsure
     # 每个岗位都一样的才放这里：Claude 按原文存一小时，夹进一个岗位自己的工资或简历，九万多字就要整个重读一遍
     system = SYSTEM.format(facts=answers.facts_text(profile), resumes=resume_texts(profile), notes=knowledge(profile) or "(none)",
-                           extra="\n".join(f"- question matching /{m}/ → {a}" for m, a in answers.extra_answers()) or "(none)")
+                           extra=answers.rules_text(agreed=True))
     parts = [f"Job to apply for: {job['company']} — {job['title']} ({job['location']})\n{job['url']}",
              answers.applied_fact((row["company"] if row else "") or job["company"]),  # 投过的才答“投过”，这里看不到记录就会当成编的
              answers.pay_here(profile),
