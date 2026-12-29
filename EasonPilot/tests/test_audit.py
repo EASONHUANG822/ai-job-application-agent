@@ -553,6 +553,83 @@ def test_synonyms_inside_longer_options():
     assert best_option("Mobile", ["Select One", "Personal Cell", "Personal Landline"]) == "Personal Cell"  # An employer
     assert best_option("United States", ["Canada", "Other", "USA"]) == "USA"  # An employer
     assert best_option("United States of America", ["Canada", "United States", "Other"]) == "United States"
+    # Fluor: the list had only got this far, and the applicant came from Latin America
+    for w in ("United States", "United States of America", "USA"):
+        for o in ("Lat. America Other", "N. America Other", "South America", "American Samoa", "US Virgin Islands", "Outside US"):
+            assert best_option(w, ["Canada", o]) is None, (w, o)
+    assert best_option("United States", ["Lat. America Other", "America (US)"]) == "America (US)"
+    for o in ("America (U.S.)", "U.S. of America", "The U.S.", "USA (North America)", "North America - US", "US - Central"):  # its "s" is no South
+        assert best_option("United States", ["Canada", "Latin America & Caribbean", o]) == o, o
+    assert best_option("United States", ["Canada", "America Latina"]) is None
+
+
+def test_what_a_correction_empties_is_filled_again():
+    """Fluor: the last check put the country right, the state went with it, and the finished form was given up."""
+    from jobagent.apply.runner import _final_audit
+    html = """<form id="f"><label for="c">Country</label><select id="c" required><option></option><option>Lat. America Other</option><option>United States</option></select>
+      <label for="s">State / Province *</label><select id="s" required><option></option></select>
+      <label for="t">Suffix *</label><input id="t" required value="x"></form><script>
+      var of = { 'Lat. America Other': ['Other Lat. America States'], 'United States': ['Illinois', 'Missouri'] };
+      c.onchange = () => { s.innerHTML = '<option></option>' + (of[c.value] || []).map((x) => `<option>${x}</option>`).join(''); if (window.also) t.value = ''; };
+      c.value = 'Lat. America Other'; c.onchange(); s.selectedIndex = 1;</script>"""
+    judge = SimpleNamespace(json_chat=lambda system, user, max_tokens: {"ok": True, "problems": []})
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        page, adapter = b.new_page(), Adapter()
+        adapter.root = "#f"
+        new = lambda: SimpleNamespace(llm=judge, profile=config.profile(), row=ROW, corrections={}, audit_rounds=0, audit_settled={}, resume_pdf=None)  # noqa: E731
+        qa = [{"label": "Country", "kind": "select", "value": "United States", "nth": 0}, {"label": "State / Province", "kind": "select", "value": "Missouri", "nth": 0}]
+        page.set_content(html)
+        checked = _final_audit(page, adapter, new(), qa, lambda tag: None)
+        assert (page.evaluate("[c.value, s.value]"), checked[("select", "State / Province", 0)]) == (["United States", "Missouri"], "Missouri")
+        page.set_content(html)  # nothing is made up for a box that no answer was meant for
+        page.evaluate("window.also = true")
+        with pytest.raises(Failed, match="这些必填项没填上：Suffix"):
+            _final_audit(page, adapter, new(), qa, lambda tag: None)
+        page.set_content(html)  # and one that was empty before any correction still stops the form
+        page.evaluate("window.also = false; c.value = 'United States'; c.onchange()")
+        with pytest.raises(Failed, match="这些必填项没填上：State"):
+            _final_audit(page, adapter, new(), qa, lambda tag: None)
+        b.close()
+
+
+def _corrected(qa, more="", corrections=None):
+    """The country is put right by the last check; what stands in the state and in a box that came up with it afterwards."""
+    from jobagent.apply.runner import _final_audit
+    html = """<form id="f"><label for="c">Country</label><select id="c" required><option></option><option>Lat. America Other</option><option>United States</option></select>
+      <label for="s">State *</label><select id="s" required><option></option></select><div id="more"></div></form><script>
+      var of = { 'Lat. America Other': ['Other Lat. America States'], 'United States': ['Illinois', 'Missouri'] };
+      c.onchange = () => { s.innerHTML = '<option></option>' + (of[c.value] || []).map((x) => `<option>${x}</option>`).join(''); more.innerHTML = window.asks || ''; };
+      c.value = 'Lat. America Other'; c.onchange(); s.selectedIndex = 1;</script>"""
+    judge = SimpleNamespace(json_chat=lambda system, user, max_tokens: {"ok": True, "problems": []})
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        page, adapter, why = b.new_page(), Adapter(), ""
+        adapter.root = "#f"
+        page.set_content(html)
+        page.evaluate("(h) => { window.asks = h; }", more)
+        ctx = SimpleNamespace(llm=judge, profile=config.profile(), row=ROW, corrections=corrections or {}, audit_rounds=0, audit_settled={}, resume_pdf=None)
+        try:
+            _final_audit(page, adapter, ctx, [{"label": "Country", "kind": "select", "value": "United States", "nth": 0}, *qa], lambda tag: None)
+        except Failed as e:
+            why = str(e)
+        out = page.evaluate("[s.value, ...[...document.querySelectorAll('#more input')].map((x) => x.value)]")
+        b.close()
+    return out, why
+
+
+def test_only_the_last_word_on_a_question_is_put_back():
+    state = lambda v, **kw: {"label": "State", "kind": "select", "value": v, "nth": 0, **kw}  # noqa: E731
+    assert _corrected([state("Illinois"), state("Missouri")]) == (["Missouri"], "")
+    assert _corrected([state("Illinois")], corrections={("state", 0): "Missouri"}) == (["Missouri"], "")  # the check's own earlier correction
+    assert _corrected([state("Illinois"), state("Missouri", error="选不中")]) == ([""], "这些必填项没填上：State")
+
+
+def test_a_box_that_has_only_just_come_up_gets_nothing_put_back():
+    state = {"label": "State", "kind": "select", "value": "Missouri", "nth": 0}
+    city = lambda v: {"label": "City", "kind": "text", "value": v, "nth": 0, "error": None}  # noqa: E731
+    for said in ("Saint Louis", "（网页上已经没有这一格，没填）"):  # the applicant's own city from page 1; our own note on a box that went away
+        assert _corrected([city(said), state], "<label>City *<input required></label>") == (["Missouri", ""], "这些必填项没填上：City")
 
 
 def test_judge_leaves_the_profile_gender_alone():

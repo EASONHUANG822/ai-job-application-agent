@@ -133,6 +133,23 @@ def test_boxes_the_site_emptied_are_filled_again(site):  # noqa: F811
     assert page.input_value("#s") == "MI" and page.input_value("#k") == ""  # a tag box empties itself after every tag
 
 
+@pytest.mark.parametrize("degree, label, stays", [("B.S. in Mathematics and Applied Mathematics", "Field of Study", True), ("B.S. in Mathematics", "Field of Study", False),
+                                                  ("B.S. in Mathematics and Applied Mathematics", "Favourite subject", False)])
+def test_the_other_name_of_a_double_major_may_stay(site, degree, label, stays):  # noqa: F811
+    """"Mathematics" was picked, the page went back to its own "Applied Mathematics", and nothing was sent."""
+    page = site(f"<form><label>{label}<select id=s onchange=\"this.value='Applied Mathematics'\"><option></option><option>Mathematics</option><option selected>Applied Mathematics</option></select></label></form>")
+    f = fields(page)[0]
+    ctx, qa = job(), [{"label": label, "value": "Mathematics", "error": None}]
+    ctx.profile = {**(ctx.profile or {}), "education": [{"degree": degree}]}
+    typed = {f["id"]: (SimpleNamespace(field=f, value="Mathematics"), 0)}
+    if stays:
+        runner._refill_emptied(page, Adapter(), ctx, typed, qa)
+        assert qa[0] == {"label": label, "value": "Applied Mathematics", "error": None}
+    else:
+        with pytest.raises(Failed, match="改了两次没改过来"):
+            runner._refill_emptied(page, Adapter(), ctx, typed, qa)
+
+
 def test_what_the_page_held_is_put_back_when_it_goes(site):  # noqa: F811
     """Ripken Baseball's second application: the state was there until the country was chosen."""
     page = site("<form><label>State<select id=s><option></option><option>Michigan</option></select></label><label>City<input id=c></label></form>")

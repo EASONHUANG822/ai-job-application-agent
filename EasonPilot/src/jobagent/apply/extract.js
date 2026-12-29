@@ -3,6 +3,22 @@
 // Usage: page.evaluate(SOURCE, rootSelector)  ->  {fields, buttons, errors, captcha, url, title, text}
 (rootSelector) => {
   const W = window;
+  // "kb-apply-dialog >>>": the form stands in the shadow of a window of the site's own making. While that window is
+  // open it is read as if it were the page; there are several of it, one per Apply button, and the others hold nothing that shows
+  const within = /^\s*([\w-]+) >>>\s*$/.exec(rootSelector || '');
+  const shows = (e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1; };
+  const find = (r, tag) => {
+    for (const e of r.querySelectorAll('*')) {
+      if (!e.shadowRoot) continue;
+      const found = e.localName === tag && Array.from(e.shadowRoot.children).some(shows) ? e.shadowRoot : find(e.shadowRoot, tag);
+      if (found) return found;
+    }
+    return null;
+  };
+  const shade = within && find(W.document, within[1]);
+  if (within) rootSelector = '';
+  const document = !shade ? W.document : new Proxy(shade, { get: (r, k) => (k === 'body' ? Array.from(r.children).find(shows) : k === 'title' ? W.document.title
+    : k === 'forms' ? r.querySelectorAll('form') : k === 'getElementsByTagName' ? (n) => r.querySelectorAll(n) : typeof r[k] === 'function' ? r[k].bind(r) : r[k]) });
   W.__jaSeq = W.__jaSeq || 0;
   const clean = (t) => (t || '').replace(/\s+/g, ' ').trim();
   const text = (el) => (el ? clean(el.innerText || el.textContent || '') : '');
@@ -668,7 +684,9 @@
   const buttons = [];
   for (const b of document.querySelectorAll(['button', '[role="button"]', 'input[type="submit"]', 'input[type="button"]', 'a', ...custom].join(', '))) {
     if (!visible(b)) continue;
-    const t = clean(b.innerText || b.value || b.getAttribute('aria-label') || '');
+    // <kb-button> has its words in a shadow of its own: read afresh each time, "Next" is "Apply" on the last page
+    const own = shade && b.shadowRoot ? Array.from(b.shadowRoot.children).filter((e) => e.localName !== 'style').map(text).join(' ') : '';
+    const t = clean(own || b.innerText || b.value || b.getAttribute('aria-label') || '');
     if (!t || t.length > 60) continue;
     buttons.push({ id: tagId(b, 'b'), text: t, tag: b.tagName.toLowerCase(), auto: b.getAttribute('data-automation-id') || '',
                    href: b.localName === 'a' ? b.href || '' : '', dom: b.id || '', overlay: !!b.closest(OVERLAY) });

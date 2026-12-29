@@ -1,5 +1,8 @@
 """A button under the site's own cookie notice: a finished application was never sent, and a site with a "Create an
 account" button passed for one without (CMC).. Local pages only."""
+import http.server
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -184,3 +187,44 @@ def test_a_notice_is_what_stands_around_its_button(page, html, button, pressed):
     page.evaluate("() => { document.querySelector('button').onclick = (e) => { window.hit = e.target.innerText; }; }")
     adapters.dismiss_cookies(page, forms.snapshot(page, None))
     assert page.evaluate("window.hit || ''") == (button if pressed else "")
+
+
+def test_a_page_that_is_slow_to_come_was_asked_for_all_the_same(browser, monkeypatch):  # noqa: F811
+    """Koch registers the applicant behind Continue and takes over ten seconds: the click counted as failed, and the form was given up."""
+    asked = []
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self._say("<form method=post action=/next><button data-ja-id=b1>Continue</button><button type=button data-ja-id=b2 disabled>Later</button></form>")
+
+        def do_POST(self):
+            asked.append(self.path)
+            time.sleep(1.5)
+            self._say("<h1>Questions</h1>")
+
+        def _say(self, html):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def log_message(self, *a):
+            pass
+
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    monkeypatch.setattr(adapters, "_PRESS_MS", 500)
+    page = browser.new_page()
+    try:
+        for press in (lambda: adapters.press_through(page, {"id": "b1", "text": "Continue"}),
+                      lambda: adapters.click_through(page, page.get_by_role("button", name="Continue"), 500)):
+            page.goto(f"http://127.0.0.1:{site.server_port}/")
+            press()
+            page.get_by_role("heading", name="Questions").wait_for(timeout=5000)
+        assert asked == ["/next"] * 2  # pressed once each time
+        page.goto(f"http://127.0.0.1:{site.server_port}/")
+        with pytest.raises(PlaywrightError, match="Timeout"):  # one that can't be pressed is still an error
+            adapters.press_through(page, {"id": "b2", "text": "Later"})
+    finally:
+        page.close()
+        site.shutdown()

@@ -217,8 +217,9 @@ def best_option(want, options: list[str], fuzzy: bool = True) -> str | None:
         if w in group:
             if (hit := next((o for o, n in pairs if n in group and n != w), None)):
                 return hit
-            # one synonym inside a longer option: "Personal Cell", but never "Mobile Landline"-style mixes
-            words_in = [o for o, n in pairs if any(f" {g} " in f" {n} " for g in group) and not _conflicts(w, n)]
+            # one synonym inside a longer option: "Personal Cell", but never "Mobile Landline"-style mixes,
+            # nor "Lat. America Other", seen before the list had got to "United States"
+            words_in = [o for o, n in pairs if any(f" {g} " in f" {_only_the_us(n) if 'america' in group else n} " for g in group) and not _conflicts(w, n)]
             if words_in:
                 return min(words_in, key=len)
     level = next((lvl for lvl, words in _LEVELS.items() if set(w.split()) & words), None)
@@ -394,6 +395,14 @@ _ABBREVIATIONS = {"bachelor": ["beng", "be", "btech", "bs", "bsc", "ba"], "maste
 _SYNONYMS = [{"mobile", "cell", "cellular", "cell phone", "mobile phone", "cellphone"},
              # An employer lists "USA": "United States" matched nothing and the box ended up on "Other"
              {"united states", "united states of america", "usa", "u s a", "us", "u s", "america"}]
+# the "s" of "u s" is no South: "America (U.S.)", "U.S. of America"
+_ELSEWHERE_IN_AMERICA = re.compile(r"\b(?:lat|latin|latam|south|central|north|n|(?<!u )s|c) america\b|\bamerica (?:latina?|south|central|north)\b")
+_NOT_THE_US = re.compile(r"\b(?:samoa|islands?|territor\w+|non|not|outside|excluding|except)\b")
+
+
+def _only_the_us(n: str) -> str:
+    """A country's name in a list, without what only sounds like the United States: "Lat. America Other", "US Virgin Islands". "North America - US" still names it."""
+    return "" if _NOT_THE_US.search(n) else _ELSEWHERE_IN_AMERICA.sub(" ", n)
 
 
 def _loc(page: Page, jid: str):

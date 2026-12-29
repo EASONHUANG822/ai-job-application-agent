@@ -563,6 +563,13 @@ def _other_choice(f: dict, it, shown) -> bool:
     return f["kind"] in ("combobox", "select", "radio", "buttons") and isinstance(f.get("value"), str) and now != meant and {now, meant} <= listed
 
 
+def _also_the_major(f: dict, shown, profile: dict) -> bool:
+    """A degree in two subjects, and the page shows the other one: "Mathematics and Applied Mathematics"."""
+    now, meant = forms.norm(str(f.get("value") or "")), forms.norm(str(shown))
+    subjects = [{forms.norm(x) for x in re.split(r"\s+(?:and|&)\s+|\s*[,/]\s*", str(e.get("degree") or "").split(" in ", 1)[-1])} for e in profile.get("education") or []]
+    return bool(now and meant and forms._MAJOR_LABEL.search(f.get("label") or "")) and any({now, meant} <= s for s in subjects)
+
+
 _GRADUATED = re.compile(r"(?i)did you graduate|^graduated\b")
 
 
@@ -594,6 +601,9 @@ def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict
             if it is (stood or {}).get(f["id"], (None,))[0] and not forms.is_empty(f):
                 continue
             if forms.is_empty(f) or _other_choice(f, it, shown) or f["id"] not in typed and _other_text(f, shown):
+                if _also_the_major(f, shown, ctx.profile):
+                    qa[n]["value"] = it.value = f["value"]  # what the application says
+                    continue
                 lost.append((f, it, n))
         if not lost:
             return
@@ -693,13 +703,37 @@ def _match_education_to_schools(page: Page, adapter: Adapter, row, ctx: ApplyCon
                    "error": err, "nth": it.field.get("nth", 0)})
 
 
+def _put_back(page: Page, adapter: Adapter, ctx: ApplyContext, snap: forms.Snapshot, qa: list, stood: dict) -> bool:
+    """The last check corrected one answer, and the site emptied those that hang on it: Fluor's state went with the country.
+    They get what was meant for them; the check then reads the whole form again. `stood`: what the form held before the correction. A box
+    that was not filled then, or that has only just come up, is no such box, though a question on an earlier page may be worded like it."""
+    # the last word on each: one that failed or was changed since doesn't bring back the answer before it; what the check itself put right comes first
+    last = {(q["kind"], q["label"], q.get("nth", 0)): q for q in qa}
+    again = []
+    for f in snap.fields:
+        key = f["kind"], f.get("label") or "", f.get("nth", 0)
+        if key in stood and f["kind"] in ("text", "textarea", "select", "combobox") and adapter.relevant(f) and forms.missing_required([f]):
+            q, fix = last.get(key) or {}, audit.correction(ctx, f)
+            if (v := fix if fix is not None else q.get("value") if not q.get("error") else None):
+                again.append((f, v))
+    for f, value in again:
+        err = forms.fill_field(page, f, value, lambda v: None)
+        if f["kind"] == "combobox":
+            forms.close_list(page)
+        log.info("   改了别的格以后「%s」空了，重填%s", f["label"][:40], f"（失败：{err}）" if err else "")
+    return bool(again)
+
+
 def _final_audit(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, shot) -> dict:
     """Read back what the page displays and compare it with the facts (rules, then an LLM judge).
     Returns the form as it was read when everything matches (_still_filled compares it later). Problems that can't be
     corrected within audit.MAX_ROUNDS raise Failed: nothing is submitted."""
     found: list[audit.Problem] = []
+    held: dict = {}
     while True:
         snap = forms.snapshot(page, adapter.root)
+        if held and _put_back(page, adapter, ctx, snap, qa, held):  # from the second round on: something was corrected
+            snap = forms.snapshot(page, adapter.root)
         if (missing := forms.missing_required([f for f in snap.fields if adapter.relevant(f)])):
             raise Failed("这些必填项没填上：" + "；".join(missing[:5]))
         held = _held(page, adapter, ctx, snap)  # before the judge: it takes seconds, and the site may change the form meanwhile
@@ -736,10 +770,10 @@ def _final_audit(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, shot
     raise Failed(why)
 
 
-def _binding_text(page: Page, snap, ctx) -> list[str]:
+def _binding_text(page: Page, snap, ctx, adapter: Adapter) -> list[str]:
     where = (snap.url, tuple(f.get("label") for f in snap.fields))
     try:
-        ctx.printed[where] = page.locator("body").inner_text(timeout=5000)
+        ctx.printed[where] = adapter.printed(page)
     except PlaywrightError:
         ctx.printed[where] = None
     return answers.binding_sentences(ctx.printed[where] or snap.text)
@@ -767,7 +801,7 @@ def _sheet(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> dict:
                 files[-1]["text"] = cover_letter.text(path) if path else ""
     # a review page shows the applicant's own words too: "I have never signed a non-compete … agreement"
     own = " ".join(" ".join(str(f["value"]).split()) for f in earlier + now if f["kind"] in ("text", "textarea"))
-    binds = [b for b in dict.fromkeys([*ctx.binds, *_binding_text(page, snap, ctx)]) if b not in own]
+    binds = [b for b in dict.fromkeys([*ctx.binds, *_binding_text(page, snap, ctx, adapter)]) if b not in own]
     return {"url": page.url, "page_title": page.title(), "fields": earlier + now, "files": files, "text": text, "binds": binds, "printed": list(ctx.printed.values()),
             "posting": ctx.posting, "mode": ctx.mode}
 
@@ -1737,7 +1771,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         last_sig, thanked = sig, adapter.is_success(snap)
                         step_sig = forms.page_signature(page)
                         timing.mark("翻页")
-                        ctx.binds += _binding_text(page, snap, ctx)
+                        ctx.binds += _binding_text(page, snap, ctx, adapter)
                         adapter.save(page, ctx)
                         press_through(page, nxt)
                         if not adapter.redraws_steps:

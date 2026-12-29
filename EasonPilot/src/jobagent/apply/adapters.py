@@ -96,11 +96,24 @@ def caption(btn: dict) -> str:
     return " ".join(_ARROWS.sub(" ", btn["text"]).split())
 
 
+_PRESS_MS = 10000
+
+
 def click_button(page: Page, btn: dict) -> None:
     b = page.locator(f'[data-ja-id="{btn["id"]}"]').first
     if btn.get("ui5"):
         return ui5.press(page, b, 10000)
-    b.click(timeout=10000)
+    try:
+        b.click(timeout=_PRESS_MS)
+    except PlaywrightError as e:
+        if not went_through(e):
+            raise
+        log.info("   「%s」点上了，网站还没回应，接着等", (btn.get("text") or "")[:30])
+
+
+def went_through(e: PlaywrightError) -> bool:
+    """The click was made; only the page it leads to took longer than the wait. Koch registers the applicant behind Continue."""
+    return "click action done" in str(e)
 
 
 def landed_elsewhere(e: PlaywrightError) -> bool:
@@ -124,6 +137,8 @@ def click_through(page: Page, loc, timeout: int = 10000) -> None:
     try:
         loc.click(timeout=timeout)
     except PlaywrightError as e:
+        if went_through(e):
+            return
         if not landed_elsewhere(e):
             raise
         mark = loc.evaluate("(e) => e.dataset.jaId || (e.dataset.jaId = 'ja-covered')", timeout=3000)
@@ -634,6 +649,10 @@ class Adapter:
             page.wait_for_timeout(1000)
         if busy:
             page.wait_for_timeout(1500)  # "Success!" shows just before the boxes change
+
+    def printed(self, page: Page) -> str:
+        """All the words on the page: what is agreed to may be printed far from any box."""
+        return page.locator("body").inner_text(timeout=5000)
 
     def back_button(self, snap: Snapshot) -> dict | None:
         """The button to the previous step of a multi-page form (single-page forms have none)."""
@@ -1672,7 +1691,7 @@ from . import ats_successfactors  # noqa: E402,F401 - adds itself to ADAPTERS; i
 
 def _own_site(url: str, ats: str = "") -> Adapter | None:
     """Systems recognised by their address, each in its own ats_*.py."""
-    from . import ats_adp, ats_applicantpro, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_eightfold, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
+    from . import ats_adp, ats_applicantpro, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_eightfold, ats_knorr, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
     if ats == "avature":  # also on the employer's own address: jobs.lenovo.com, careers.ibm.com, apply.deloitte.com
         return ats_avature.Avature()
     if ats == "teamtailor":  # as is this one: careers.robot.com/jobs/619654-…?ats=teamtailor
@@ -1686,14 +1705,14 @@ def _own_site(url: str, ats: str = "") -> Adapter | None:
         return None
     for cls in (ats_ukg.UKG, ats_taleo.Taleo, ats_avature.Avature, ats_adp.ADP, ats_tiktok.TikTok, ats_workable.Workable,
                 ats_breezy.Breezy, ats_paycor.Paycor, ats_pinpoint.Pinpoint, ats_teamtailor.Teamtailor, ats_clearcompany.ClearCompany,
-                ats_applicantpro.ApplicantPro, ats_cornerstone.Cornerstone, ats_eightfold.Eightfold):
+                ats_applicantpro.ApplicantPro, ats_cornerstone.Cornerstone, ats_eightfold.Eightfold, ats_knorr.KnorrBremse):
         if any(host == h or host.endswith("." + h) for h in cls.HOSTS):
             return cls()
     return None
 
 
 def adapter_for(ats: str, url: str = "") -> Adapter:
-    if ats not in ADAPTERS and (own := _own_site(url, ats)):
+    if (ats not in ADAPTERS or (urlsplit(url).hostname or "").endswith("knorr-bremse.com")) and (own := _own_site(url, ats)):
         return own
     if ats not in ADAPTERS and (urlsplit(url).hostname or "") == Dayforce.HOST:
         return Dayforce()

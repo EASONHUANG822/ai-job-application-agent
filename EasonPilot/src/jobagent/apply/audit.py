@@ -56,7 +56,7 @@ def readback(page: Page, adapter, snap: forms.Snapshot) -> tuple[list[dict], str
     text = ""
     if len(items) < _REVIEW_FIELDS:
         try:
-            text = page.locator("body").inner_text()
+            text = adapter.printed(page)
         except PlaywrightError:
             text = snap.text
     return items, text[:16000]
