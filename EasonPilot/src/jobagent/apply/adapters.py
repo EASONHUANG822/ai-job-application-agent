@@ -21,7 +21,7 @@ from .. import site_pace
 from ..rules import detect_ats, normalize_url
 from . import timing, ui5
 from .answers import posted_pay
-from .forms import EDU_SECTION, WORK_SECTION, Snapshot, snapshot
+from .forms import CHOICE_KINDS, EDU_SECTION, WORK_SECTION, Snapshot, snapshot
 from .mail import CODE_TIMEOUT
 
 log = logging.getLogger("jobagent")
@@ -373,6 +373,22 @@ def looks_like_application(fields: list[dict]) -> bool:
     return len(asks) >= 2 or sum(bool(f.get("required")) for f in fields) >= 2
 
 
+# nothing but the prompt: "Select Gender" and "Please select preferred shift" do say what is asked, and may stay blank
+_PROMPT = re.compile(r"(?i)^\W*(please )?(click|select|choose|tap|pick)(\W+(here|on|to|one|an?|the|from|below|options?|view|see|list|drop-?down|menu|open|item|value|answer|choice|of|following|or|more|any))*\W*$")
+# "May we contact this employer", "Current job": one per row, the last row empty; not a heading over several questions
+_PER_ROW = re.compile(r"(?i)^\W*(may|can|do|does|did|are|is|was|were|have|has|will|would|could|i|current(ly)?|graduated?|present(ly)?)\b")
+
+
+def _unread_questions(seen: list[dict]) -> list[str]:
+    """On a system nobody wrote an adapter for, the words over a choice may not be its question: Graycor's five under one heading were all
+    "PERSONAL INFORMATION" (Yes / No), Picus Capital's six lists "Click to view options". The planner left them empty,
+    nothing called them required, and both checks passed a form that was half blank."""
+    choices = list({(f["label"], f.get("nth", 0)): f for f in seen if f["kind"] in CHOICE_KINDS}.values())  # a page read twice: as it was left
+    left = [f["label"] for f in choices if not f["value"] and (_PROMPT.match(f["label"]) or not f["label"].rstrip(" *:").endswith("?") and not _PER_ROW.match(f["label"])
+            and {str(o).strip().lower()[:1] for o in f.get("options") or []} == {"y", "n"} and len(f["options"]) < 4 and sum(x["label"] == f["label"] for x in choices) > 1)]
+    return [f"有 {len(left)} 道选择题读不出问的是什么（都写着「{'」「'.join(dict.fromkeys(left))[:120]}」），没有答"] if left else []
+
+
 def home_page(url: str) -> bool:
     u = urlsplit(url)
     return u.path in ("", "/") and not u.query and not u.fragment
@@ -617,7 +633,7 @@ class Adapter:
 
     def check_before_submit(self, page: Page, ctx) -> list[str]:
         """Last look at the final page before Submit; any problem stops the submission."""
-        return []
+        return _unread_questions(ctx.seen) if type(self) is Adapter else []
 
     def page_says_empty(self, page: Page) -> list[str]:
         """Required questions the site itself shows as unanswered, also those of a kind the program doesn't know."""
@@ -1730,7 +1746,7 @@ from . import ats_successfactors  # noqa: E402,F401 - adds itself to ADAPTERS; i
 
 def _own_site(url: str, ats: str = "") -> Adapter | None:
     """Systems recognised by their address, each in its own ats_*.py."""
-    from . import ats_adp, ats_applicantpro, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_eightfold, ats_knorr, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
+    from . import ats_adp, ats_applicantpro, ats_applicantstack, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_crelate, ats_eightfold, ats_knorr, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
     if ats == "avature":  # also on the employer's own address: jobs.lenovo.com, careers.ibm.com, apply.deloitte.com
         return ats_avature.Avature()
     if ats == "teamtailor":  # as is this one: careers.robot.com/jobs/619654-…?ats=teamtailor
@@ -1744,7 +1760,7 @@ def _own_site(url: str, ats: str = "") -> Adapter | None:
         return None
     for cls in (ats_ukg.UKG, ats_taleo.Taleo, ats_avature.Avature, ats_adp.ADP, ats_tiktok.TikTok, ats_workable.Workable,
                 ats_breezy.Breezy, ats_paycor.Paycor, ats_pinpoint.Pinpoint, ats_teamtailor.Teamtailor, ats_clearcompany.ClearCompany,
-                ats_applicantpro.ApplicantPro, ats_cornerstone.Cornerstone, ats_eightfold.Eightfold, ats_knorr.KnorrBremse):
+                ats_applicantpro.ApplicantPro, ats_applicantstack.ApplicantStack, ats_cornerstone.Cornerstone, ats_crelate.Crelate, ats_eightfold.Eightfold, ats_knorr.KnorrBremse):
         if any(host == h or host.endswith("." + h) for h in cls.HOSTS):
             return cls()
     return None

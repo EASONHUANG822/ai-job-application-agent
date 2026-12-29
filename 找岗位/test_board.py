@@ -98,19 +98,20 @@ def test_every_result_is_written_back(b, monkeypatch):
 
 
 def test_the_description_on_file_goes_along(b, monkeypatch):
-    """Freeman：工资只写在总表存的正文里，填表的看不到，照默认的填，总核对拦下了。投递和试填都要带上。"""
+    """Freeman：工资只写在总表存的正文里，填表的看不到，照默认的填，总核对拦下了。HDR：西雅图的岗位，
+    “首选地点”填成了密苏里。投递和试填都要带上。"""
     jid, seen = job(b, "co"), []
-    b.conn.execute("UPDATE jobs SET jd = 'Pay Rate: $25 per hour' WHERE id = ?", (jid,)), b.conn.commit()
+    b.conn.execute("UPDATE jobs SET jd = 'Pay Rate: $25 per hour', location = 'Seattle, WA' WHERE id = ?", (jid,)), b.conn.commit()
 
     def run_apply(db, mode, ids=None, **kw):
-        seen.append((mode, kw["descriptions"]))
+        seen.append((mode, kw["descriptions"], kw["places"]))
         out = runner.Outcome("submitted" if mode == "submit" else "dry_run", "", [], [], "u")
         runner._record(db, db.get(ids[0]), out, mode)
         return [(db.get(ids[0]), out)]
     monkeypatch.setattr(runner, "run_apply", run_apply)
     apply_jobs.rehearse([jid])
     apply_jobs.run("submit", 99, checked=True)
-    assert seen == [("dry_run", {jid: "Pay Rate: $25 per hour"}), ("submit", {jid: "Pay Rate: $25 per hour"})]
+    assert seen == [(mode, {jid: "Pay Rate: $25 per hour"}, {jid: "Seattle, WA"}) for mode in ("dry_run", "submit")]
 
 
 @pytest.mark.parametrize("url, page", [

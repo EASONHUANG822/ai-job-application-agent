@@ -224,3 +224,66 @@ def test_saying_that_one_is_not_bound_binds_nobody(says, stops):
     """The picked answer itself was taken for a clause to sign, and the application was not sent."""
     from jobagent.apply import answers
     assert bool(answers.binding_sentences(says)) == stops
+
+
+DELL = ("As part of the candidate verification process, we may be taking screenshot(s) in between and/or at the start of the interview process. For this purpose, please "
+        "confirm your acceptance to the following statement: “I agree and hereby provide my consent for the screenshot to be captured, retained and used for my verification process”.")
+PHOTO = "We may take a photo or recording during certain virtual interviews. Do you consent to this?"
+
+
+@pytest.mark.parametrize("label, value, stops", [
+    (DELL, "I Agree", True), (DELL, "I Do Not Agree", False), (PHOTO, "Yes", True), (PHOTO, ["Yes"], True), (PHOTO, "No", False),
+    ("I have reviewed the Biometric Information Notice & Consent and I authorize Acme to collect, store and use my biometric information.", "Yes, I Consent.", True),
+    ("I consent to the audio and/or video recording of my future interviews.", True, True), ("I consent to the audio and/or video recording of my future interviews.", False, False),
+    ("We ask to record the conversation so it can be transcribed. Do you consent to this?", "Okay, I consent to being recorded", True),
+    ("Do you consent to receive automated calls and pre-recorded voice messages from Acme?", "Yes", False),
+    ("Have you used Excel to record interviews with customers?", "Yes", False), ("I agree to the Privacy Policy", True, False)])
+def test_being_recorded_or_photographed_is_asked_about(label, value, stops):
+    """Yes was said for the applicant three times; other employers' same question was left to them."""
+    assert answers.binds(field(label, "checkbox_single" if isinstance(value, bool) else "radio"), value) is stops
+
+
+def test_a_privacy_notice_that_only_names_such_data_does_not_stop():
+    box = field("I accept", "checkbox_single")
+    assert not answers.binds({**box, "terms": "Biometric information: we do not collect it. I agree that my data is kept for two years."}, True)
+    assert not answers.binds({**box, "terms": "I understand and consent that the use of recording devices during an interview is not permitted."}, True)
+    assert answers.binds({**box, "terms": "Welcome. I consent to the capture of my facial images during the interview. Thank you."}, True)
+
+
+def test_the_applicants_yes_to_recordings_opens_them(monkeypatch):
+    yes = [{"match": "record|biometric|screenshot|photo", "answer": "Yes, the applicant consents to it"}]
+    monkeypatch.setattr(answers, "_entries", lambda: yes)
+    monkeypatch.setattr(answers, "extra_answers", lambda: [(e["match"], e["answer"]) for e in yes])
+    assert not answers.binds(field(DELL, "radio"), "I Agree") and not answers.binds(field(PHOTO, "radio"), "Yes")
+
+
+@pytest.mark.parametrize("label, value, stops", [
+    ("May we record your interview?", "Yes", True), ("May we record your interview?", "No", False), ("Is it OK if we record the call?", "Sure", True),
+    ("Are you comfortable with the interview being recorded?", "Yes", True), ("Interviews are recorded by BrightHire. Please select one.", "I agree", True),
+    ("Interview recording", "Opt in", True), ("Do you object to being recorded during the interview?", "No", True), ("Do you object to being recorded during the interview?", "Yes", False),
+    ("Would you like to opt out of interview recording?", "No", True), ("Do you consent to being filmed or videotaped?", "Yes", True),
+    ("Do you consent to the collection of your fingerprints?", "Yes", True), ("I will be required to pass a background check and fingerprints. Do you agree?", "I agree", False),
+    ("We will not record the interview unless you consent. Do you consent to recording the interview?", "Yes", True),
+    ("Are you comfortable making 50 calls a day?", "Yes", False), ("Can we contact you about other roles?", "Yes", False), ("Are you comfortable recording inventory counts?", "Yes", False),
+    ("Do you have experience recording and transcribing meetings?", "Yes", False), ("Do you consent to a check of your driving record?", "Yes", False),
+    ("I acknowledge that I must use my own camera to take pictures of the store shelves", "Yes", False)])
+def test_other_words_for_being_recorded(label, value, stops):
+    """The yes stands in the answer, the question has no "consent" in it, or No is the yes."""
+    assert answers.binds(field(label, "radio"), value) is stops
+
+
+def test_typed_yes_and_a_notice_in_two_sentences():
+    assert answers.binds(field("Consent to audio recording", "text"), "Yes") and not answers.binds(field("Consent to audio recording", "text"), "No")
+    box = field("I have read the notice", "checkbox_single")
+    assert answers.binds({**box, "terms": "We record interviews. By ticking you consent to this."}, True)
+    assert not answers.binds({**box, "terms": "By submitting I acknowledge that Acme does not collect my biometric information."}, True)
+    assert not answers.binds({**box, "terms": "We use cookies to record your visit. By continuing you agree to this policy."}, True)
+
+
+def test_a_yes_given_to_one_employer_only(monkeypatch):
+    """The an employer entry names the employer in its answer and has no `company`: his own yes was stopped."""
+    only = [{"match": "consent to (being|be) recorded|record.*consent", "answer": "D. E. Shaw only: Yes, I consent to being recorded. Any other company: __UNKNOWN__"}]
+    monkeypatch.setattr(answers, "_entries", lambda: only)
+    monkeypatch.setattr(answers, "extra_answers", lambda: [(e["match"], e["answer"]) for e in only])
+    asks = field("We may ask to record the conversation. Do you consent to this?", "radio")
+    assert not answers.binds(asks, "Yes", "D. E. Shaw") and answers.binds(asks, "Yes", "Acme")

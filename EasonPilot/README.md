@@ -108,9 +108,9 @@ Check every value in `reviews/<date>.md` before you decide to submit anything. W
 | Workday | ✅ Submits end to end. Signs in or registers with `credentials.txt`, opens the activation email, and goes through the multi-step forms, including date pickers and the self-identification pages. |
 | Lever | ⚠️ Shows an hCaptcha on every submit, which the program never solves. Unattended runs list these jobs for manual applying. With `--headed`, you solve the hCaptcha in the browser window and the program waits for you. |
 | Other company sites | Tries a generic form fill. Sites that need a login are listed for manual applying. |
-| SuccessFactors, Avature, Paylocity, Paycor, Breezy, Cornerstone, Pinpoint, Teamtailor, ApplicantPro, ClearCompany | ✅ Submits end to end. Registers with `credentials.txt` where an account is needed. |
+| SuccessFactors, Avature, Paylocity, Paycor, Breezy, Cornerstone, Pinpoint, Teamtailor, ApplicantPro, ClearCompany, Dayforce, Taleo, Crelate | ✅ Submits end to end. Registers with `credentials.txt` where an account is needed. |
 | eightfold | ⚠️ Fills the whole form. One was sent and the site never said whether it took it. |
-| BambooHR, JazzHR, Dayforce | ⚠️ Filled up to the "I'm not a robot" box, which you tick yourself (`--headed`). |
+| BambooHR, JazzHR | ⚠️ Filled up to the "I'm not a robot" box, which you tick yourself (`--headed`). |
 | Oracle | ⚠️ Can submit, but the sites refuse automated access most of the time. Those jobs are listed for manual applying. |
 | iCIMS, SmartRecruiters, Amazon, Google, TikTok | Listed for manual applying, because they need an account or emailed code, or refuse automation. |
 
@@ -319,7 +319,7 @@ sources/ (public job lists) ─▶ rules.py (hard filters) ─▶ screen.py (LLM
 
 ## Known issues
 
-**What was tested.** On macOS, this version had made about 1,300 real submissions by 2026-12-28: Workday 519, Greenhouse 315, Ashby 143, SuccessFactors 137, Paylocity 61, Paycor 32, Breezy 20, Avature 20, Teamtailor 9, Cornerstone 10, ApplicantPro 7, Oracle 5, ClearCompany 4, Pinpoint 3. It hasn't completed a Lever form, and Linux and the daily schedule haven't been tested. On Ashby, a required choice left blank, or a required attachment you haven't provided, now stops the application.
+**What was tested.** On macOS, this version had made about 1,360 real submissions by 2026-12-29: Workday 548, Greenhouse 315, SuccessFactors 147, Ashby 143, Paylocity 61, Paycor 32, Breezy 20, Avature 20, Cornerstone 16, Oracle 11, Dayforce 10, Teamtailor 9, ApplicantPro 7, ClearCompany 5, Pinpoint 3, Taleo 1, Crelate 1. It hasn't completed a Lever form, and Linux and the daily schedule haven't been tested. On Ashby, a required choice left blank, or a required attachment you haven't provided, now stops the application.
 
 | Issue | What to do |
 |---|---|
@@ -339,6 +339,9 @@ sources/ (public job lists) ─▶ rules.py (hard filters) ─▶ screen.py (LLM
 | A cookie notice that covers a button is closed. One that also asks for consent to terms, arbitration or marketing is never accepted, and the job may stop there. | Open the link and apply yourself. |
 | Some sites only complete an application once you open a link they email you (Teamtailor). The program opens it if it can read your mailbox. | Without mailbox access, open the link yourself. |
 | Oracle forms that come in several pages (Tradeweb, Dell) keep the later pages hidden. Work and school entries are filled once their page opens; entries left from an earlier visit stop the job. | Check the work history in the first screenshots of each new Oracle employer. |
+| Taleo keeps every resume you ever sent an employer. Some employers there demand a referee or make you set security questions. | The program attaches this job's resume by its file name. Do the other two yourself. |
+| Consent to recording, photos or screenshots during interviews stops the job. | Add your own answer to `answers.yaml` if you agree. |
+| On a site the program has no adapter for, a question it can't read stops the job. | Open the link and apply yourself. |
 | IBM's careers site needs an IBMid, and its server refuses to send the program a verification email. | Create the IBMid yourself and apply there. |
 | A few defaults still assume a computer science applicant. For example, an AI major falls back to Computer Science. | Set `field_alternatives`. |
 

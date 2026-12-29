@@ -220,7 +220,7 @@ def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, min
             return why
         results = runner.run_apply(adb, mode, ids=[job["id"]], target=1, workers=1, headless=False if headed or job["ats"] in chrome else None, allow_accounts=accounts_ok(),
                                    reviewer=final_check.reviewer(dict(b.get(job["id"])), notes), attended=headed, held={job["id"]: mine} if mine else None,
-                                   descriptions={job["id"]: b.get(job["id"])["jd"] or ""},
+                                   descriptions={job["id"]: b.get(job["id"])["jd"] or ""}, places={job["id"]: b.get(job["id"])["location"] or ""},
                                    still=None if mode == "submit" else untouched({job["id"]: job["status"]}))
     except runner.AlreadyRunning:
         if mode == "submit":
@@ -302,7 +302,7 @@ def rehearse(ids: list[str], workers: int | None = None, accounts: bool = False)
         if ready:
             results = runner.run_apply(adb, "dry_run", ids=ready, target=len(ready), workers=workers or plan().get("同时试填几个") or 2, allow_accounts=accounts,
                                        reviewer=lambda row, sheet: checks[row["id"]](row, sheet), still=untouched(before), on_result=save,
-                                       descriptions={jid: b.get(jid)["jd"] or "" for jid in ready})
+                                       descriptions={jid: b.get(jid)["jd"] or "" for jid in ready}, places={jid: b.get(jid)["location"] or "" for jid in ready})
             for row, out in results:
                 save(row, out)
             if results:

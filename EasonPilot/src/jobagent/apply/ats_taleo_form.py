@@ -16,6 +16,16 @@ log = logging.getLogger("jobagent")
 # the review page's own list: attached to this application or not, a resume or not, the file's name
 _FILES_JS = r"""() => [...document.querySelectorAll('table.list')].filter((t) => /relevant files/i.test((t.tHead || t).innerText)).flatMap((t) =>
   [...t.querySelectorAll('tbody tr')].map((r) => [...r.cells].slice(0, 3).map((c) => c.innerText.trim())))"""
+# the same list where it can still be changed: every file ever sent to this employer, two check boxes each. Only the asked one of the
+# applicant's own resumes stays ticked; other files are left as they are. Gives back the ids of the boxes that stand wrong
+_TICKS_JS = r"""(want) => {
+  const rows = [...document.querySelectorAll('table')].filter((t) => !t.querySelector('table') && /relevant files/i.test((t.tHead || t).innerText))
+    .flatMap((t) => [...t.querySelectorAll('tr')]).map((r) => ({
+      boxes: [...r.querySelectorAll('input[type="checkbox"]')], name: ((r.cells[2] || {}).innerText || '').trim() })).filter((r) => r.boxes.length && r.name);
+  const ours = rows.find((r) => r.name.replace(/\.[^.]*$/, '') === want);
+  if (!ours) return [];
+  return rows.filter((r) => r === ours || /^resume/i.test(r.name)).flatMap((r) => r.boxes.filter((b) => b.checked !== (r === ours))).map((b) => b.id);
+}"""
 # the bar over the form: every step's name, which one is open, the link to it
 _STEPS_JS = r"""() => [...document.querySelectorAll('ul.datatrain-t li')].map((li) => ({
   name: (li.querySelector('[id*="dtPageName"]') || li).textContent.replace(/\s+/g, ' ').trim(),
@@ -62,6 +72,12 @@ class TaleoForm(TidyAdapter):
           if (n !== undefined && box) did = call(box, `Education ${+n + 1} — ${name}`) || did;
         }
       }
+      for (const c of root.querySelectorAll('table.attachment-list > caption')) { c.remove(); did = true; }  // read as the name of every box in it
+      // every file this employer was ever sent, two boxes each, all under one name: which are ticked isn't the planner's to say (save())
+      for (const e of root.querySelectorAll('table tr input[type="checkbox"][id]')) {
+        const r = e.closest('tr'), t = r.closest('table'), n = [...r.cells].indexOf(e.closest('td'));
+        if (r.cells[2] && n >= 0 && n < 2 && /relevant files/i.test((t.tHead || t).innerText)) did = call(e, `${n ? 'Resume' : 'Relevant Files'} — ${words(r.cells[2])}`) || did;
+      }
       // "Source Type" and the list it opens, under "Source Tracking": how the applicant heard of the job
       const src = [...root.querySelectorAll('select[id*="sourceType" i], select[id*="recruitmentSource" i]')];
       for (const e of src) {
@@ -106,7 +122,20 @@ class TaleoForm(TidyAdapter):
         return False
 
     def relevant(self, f: dict) -> bool:
+        if f["kind"].startswith("checkbox") and re.search(r"(^|— )(Relevant Files|Resume) — \S", f.get("label") or ""):
+            return False
         return f.get("label") not in self._leave and super().relevant(f)
+
+    def save(self, page: Page, ctx) -> None:
+        """HDR keeps every resume it was ever sent: the second application there would have gone out with the first one's,
+        or with none. A click can draw the list anew, so it is read again after each."""
+        for _ in range(12):
+            wrong = page.evaluate(_TICKS_JS, ctx.resume_pdf.stem) if ctx.resume_pdf is not None else []
+            if not wrong:
+                return
+            page.locator(f'[id="{wrong[0]}"]').first.click(timeout=5000)
+            settle(page, 1500)
+        log.info("   附件表里的勾没有改对")  # check_before_submit() reads the list once more
 
     def prepare(self, page: Page, ctx) -> bool:
         """References come as an open, empty entry whose boxes are required: with none demanded the entry is removed. Horton's got the

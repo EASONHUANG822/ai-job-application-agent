@@ -373,6 +373,12 @@ def pay_here(p: dict) -> str:
     return f"Salary / compensation / hourly pay expectation for this job (every such question, required or optional; it replaces the one in the facts): {_pay_wanted(p)}" if p.get("posted_pay") else ""
 
 
+def place_here(p: dict) -> str:
+    """Where the job is, told with it like the pay: "Location Preference 1" at HDR got the applicant's own state for a job in Seattle, and
+    whether somebody lives within 50 miles of the office was a guess."""
+    return f"Where this job is: {p['job_place']}" if p.get("job_place") else ""
+
+
 def job_profile(profile: dict, row) -> dict:
     """The profile as it applies to this job. With work_authorization.requires_sponsorship_if_offered, an employer that
     offers sponsorship is one the applicant would stay with after graduation: needed later, not for the internship."""
@@ -704,8 +710,79 @@ _BINDS = re.compile(r"(?i)non-?\s?disclosure|\bndas?\b|confidentiality agreement
 _ACCEPTS = re.compile(r"(?i)^\W*(yes|i (hereby )?(agree|accept|acknowledge|consent|understand|confirm)|agreed?|accept(ed)?|acknowledged?|confirm(ed)?|true)\b")
 
 
+# to be recorded, photographed or known by the face. The LLM left some of these to the applicant and said yes to others: C3.ai, Assurant's
+# "Biometric Information Notice & Consent", an employer's "consent for the screenshot to be captured, retained and used"
+_RECORDS = re.compile(
+    r"(?i)\bbiometric|\bfacial (recognition|images?|geometry|scan|analysis)|\bface ?(print|scan)|\bscreen ?shots?\b|\b(retina|iris|hand geometry)\b|"
+    r"\bcollect\w*\b[^.?]{0,40}\bfingerprints?\b|\b(being |be |to )?(film(ed|ing)?|video-?tap(ed?|ing))\b[^.?]{0,20}\b(me|my|you|your|interviews?)\b|\bbeing (filmed|video-?taped|photographed|monitored)\b|"
+    r"\b(webcam|camera)\b[^.?]{0,40}\bmonitored\b|\bhav(e|ing) (your|my) (photo|picture)\w* taken\b|"
+    r"\b(audio|video|voice|interviews?|calls?|sessions?|conversations?|meetings?)\b[^.?]{0,80}\b(recorded|recordings?|transcribed|transcription)\b|"
+    r"\b(recorded|recording|to record|transcrib(e|ing))\b[^.?]{0,60}\b(interviews?|calls?|sessions?|conversations?|me|my (voice|image))\b|\brecording meetings?\b|"
+    r"\b(we|to|may|might|will) (record|transcribe|film)\b[^.?]{0,60}\b(interviews?|calls?|sessions?|conversations?|you|me)\b|\bconsent to record\b|"
+    r"\b(take|captur(e|ing)|use)\b[^.?]{0,40}\b(photo(graph)?s?|pictures?|likeness)\b|\b(your|my)\b[^.?]{0,20}\bimages?\b|\bnote-?tak(er|ing)\b|\bai note ?tak|\brecording consent\b|\bselfie\b")
+_ALLOWS = re.compile(r"(?i)\b(consent|agree|permission|authori[sz]e|accept|allow|acknowledge)\w*\b|\bgrant\b|\bi understand\b")
+# what the applicant may not bring along or does with their own camera, advertising calls, and what the employer says it does not collect
+_NOT_OF_THEM = re.compile(r"(?i)\bpre-?recorded\b|\brecording devices?\b|\bmy own (camera|phone)\b[^.?]*|"
+                          r"\b(do(es)?|will|shall) not (collect|capture|record|take|request)\b(?![^.;]*\b(unless|without|until)\b)[^.;]{0,80}")
+# "May we record your interview?", "Are you okay with being recorded?": asked without one of those words
+_MAY_WE = re.compile(r"(?i)\b(may|can|could) we\b|\b(ok|okay|fine|comfortable|willing)\b[^.?]{0,40}\b(we|us|be|being|recorded)\b")
+_WE_RECORD = re.compile(r"(?i)\b(we|us|be|being|is|are)\b[^.?]{0,40}\b(record(s|ed|ing)?|transcrib(es?|ed|ing)|film(ed|ing)?|photograph(ed|ing)?)\b|\b(interview|audio|video|call) recordings?\b|\bconsent to record")
+_REFUSES = re.compile(r"(?i)\b(do|would|will) you\b[^.?]{0,30}\b(object|mind|opt[- ]?out)\b")  # here No is the yes
+_SURE = re.compile(r"(?i)^\W*(sure|ok(ay)?|fine|no problem|i do(?! not|n.t)|i am (ok(ay)?|fine|comfortable)|opt(ed)?[- ]?in)\b")
+_NO = re.compile(r"(?i)\b(not|no|decline|don.?t)\b")
+
+
+def _records_them(f: dict, value=None) -> bool:
+    """A yes here lets the employer record or photograph the applicant. In a long text both have to stand in one sentence: a privacy
+    notice lists "biometric information" among what it does not collect."""
+    asked = _NOT_OF_THEM.sub(" ", f"{f.get('label') or ''} {f.get('note') or ''}")
+    said = " ".join(map(str, value)) if isinstance(value, list) else str(value or "")
+    if _RECORDS.search(asked) and (_ALLOWS.search(asked) or _MAY_WE.search(asked) or _WE_RECORD.search(asked) and (
+            _REFUSES.search(asked) or _ALLOWS.search(said) or _SURE.search(said) or len(asked) < 40)):
+        return True
+    before = ""
+    for s in re.split(r"(?<=[.!?;])\s+|\n+", _NOT_OF_THEM.sub(" ", f.get("terms") or "")):
+        # "We record interviews. By ticking you consent to this."
+        about = f"{before} {s}" if _WE_RECORD.search(before) and re.search(r"(?i)\bto (this|it|that|such recording)\W*$", s) else s
+        if _RECORDS.search(about) and _ALLOWS.search(s) and _IN_OWN_NAME.search(s):
+            return True
+        before = s
+    return False
+
+
+def _lets_them(f: dict, value) -> bool:
+    """The answer is a yes to being recorded, however it is worded."""
+    refuses = bool(_REFUSES.search(f"{f.get('label') or ''} {f.get('note') or ''}"))
+    for v in value if isinstance(value, list) else [value]:
+        if v is True:
+            return True
+        if refuses:
+            if re.match(r"(?i)^\W*no\b", str(v)):
+                return True
+        elif _ACCEPTS.match(str(v)) or _SURE.search(str(v)) or _ALLOWS.search(str(v)) and not _NO.search(str(v)):
+            return True
+    return False
+
+
+def _may_record(f: dict, company: str) -> bool:
+    """answers.yaml has the applicant's yes to being recorded or photographed (an entry that asks about just that)."""
+    from ..history import company_key
+    others, asked = _for_others(company), f"{f.get('label') or ''} {f.get('note') or ''} {f.get('terms') or ''}"
+    for m, a in extra_answers():
+        if (m, a) in others or not re.search(r"(?i)record|biometric|photo|screenshot", m) or not re.search(m, asked, re.I):
+            continue
+        only = re.match(r"\s*([^:]{2,60}?) only:\s*(.*)", a, re.S)  # "Acme only: Yes, …. Any other company: __UNKNOWN__"
+        if _ACCEPTS.match(only[2] if only and company_key(only[1]) == company_key(company or "") else a):
+            return True
+    return False
+
+
 def binds(f: dict, value, company: str = "") -> bool:
     """This answer would enter a binding agreement the applicant hasn't said yes to. "No" to "are you under a non-compete?" is only a fact."""
+    typed = f.get("kind") in ("text", "textarea")  # "Consent to audio recording", a box to type Yes in: only its own words count
+    if (f.get("kind") in (*CHOICE_KINDS, "checkbox_single") or typed and len(str(value)) < 40) and value not in (UNKNOWN, "", None, False, []) and \
+            _records_them({"label": f.get("label")} if typed else f, value) and _lets_them(f, value) and not _agreed_terms(f) and not _may_record(f, company):
+        return True
     agreed = _agreed_terms(f)
     # the same text once more, when all of it was agreed to
     note = "" if _agreed_terms(f, whole=True) and norm(f.get("note")) in norm(f.get("terms") or f.get("note")) else f.get("note")
@@ -1715,12 +1792,17 @@ def _shared_version(f: dict, profile: dict, resume_pdf: str, kind: str | None) -
         text.append(f"{today():%Y-%m-%d}")
     if profile.get("posted_pay") and _ABOUT_PAY.search(" ".join(map(str, (f.get("label") or "", f.get("note") or "", *(f.get("options") or ()))))):
         text.append(pay_here(profile))  # another job with the same ranges to pick from pays something else
+    if profile.get("job_place") and _ABOUT_PLACE.search(f"{f.get('label')} {f.get('note') or ''}"):
+        text.append(place_here(profile))
     return hashlib.sha1(json.dumps(text, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
 # "Which range are you comfortable with?" over "$20 - $25 per hour"; not "How would you rate your Python skills?"
 _ABOUT_PAY = re.compile(r"(?i)salar(y|ies)|compensat|remunerat|\b(pay|paid|wages?|hourly|earnings?|income|stipend)\b|\b(desired|expected|preferred|target|minimum|bill\w*|your) rates?\b|"
                         r"[$€£]\s?\d|\b\d+\s?k\b|\bper (hour|year|annum)\b|\d\s?/\s?(hr|hour|yr|year)\b")
+# "Do you live within 50 miles of our office?", "Location Preference 1"; not "authorized to work in the United States", asked on every form
+_ABOUT_PLACE = re.compile(r"(?i)\bcommut\w*|\b(reside|residing|live|living|local|locally|nearby|miles|distance|locations?|cit(y|ies)|regions?|metro\w*)\b|(?<!united )\bstates?\b|"
+                          r"\b(which|what|preferred|desired)\b[^?]{0,30}\b(offices?|sites?|areas?)\b|\bwhere (would|do) you\b[^?]{0,30}\bwork\b")
 _DATED = re.compile(r"(?i)\b(today|currently|current|now|already|as of|within the (last|past|next)|(last|past|next) (\w+ )?(day|week|month|year)s?|"
                     r"ago|years? old|age|when|availab\w*|start\w*|begin\w*|upcoming|notice|graduat\w*)\b")
 
@@ -2043,7 +2125,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
             for d, f in zip(asked, new):
                 if (last := _question_before(f, page or fields, answered, {n["id"] for n in new})):
                     d["question_before"] = last
-            title = "\n".join(x for x in (row["title"], pay_here(profile)) if x)  # not in USER itself: kept answers go by its text (_shared_version)
+            title = "\n".join(x for x in (row["title"], place_here(profile), pay_here(profile)) if x)  # not in USER itself: kept answers go by its text (_shared_version)
             user = USER.format(company=row["company"], title=title, fields=json.dumps(asked, ensure_ascii=False, indent=1))
             writes = any(f["kind"] == "textarea" for f in new)  # an essay gets the usual thinking
             got = (llm if writes else getattr(llm, "quick", llm)).json_chat(system, user, max_tokens=12000).get("answers") or {}

@@ -97,7 +97,7 @@ _HOSTS = {
     "paycor": ("recruitingbypaycor.com",), "eightfold": ("eightfold.ai", "apply.careers.microsoft.com"), "cornerstone": ("csod.com",),
     "applicantpro": ("applicantpro.com", "isolvedhire.com"), "yello": ("yello.co", "recsolu.com"), "recruitee": ("recruitee.com",),
     "pinpoint": ("pinpointhq.com",), "teamtailor": ("teamtailor.com",), "clearcompany": ("clearcompany.com", "hrmdirect.com"),
-    "meta": ("metacareers.com",), "goldman": ("higher.gs.com",), "tesla": ("tesla.com",),
+    "crelate": ("jobs.crelate.com",), "meta": ("metacareers.com",), "goldman": ("higher.gs.com",), "tesla": ("tesla.com",),
 }
 
 

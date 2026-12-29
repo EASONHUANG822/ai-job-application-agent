@@ -350,3 +350,33 @@ def test_a_work_history_seen_while_filling_must_be_on_the_review_page(page):
     page.set_content("<h3>Employment Detail</h3><p>nothing</p>")
     assert wd.check_before_submit(page, ctx) == ["Review 页上Work Experience只有 0 段（简历上有 3 段）"]
     assert not wd.check_before_submit(page, NS(resume_pdf=None))  # the next job, filled by the same adapter, never had that section
+
+
+def test_the_planner_hears_where_the_job_is(monkeypatch, tmp_path):
+    """"Location Preference 1" got the applicant's own state for a job in Seattle."""
+    from jobagent.apply import runner
+    monkeypatch.setattr(answers, "_resume_for_llm", lambda *a: "resume")
+    monkeypatch.setattr(answers, "_SHARED_PATH", tmp_path / "answer_cache.json"), monkeypatch.setattr(answers, "_shared", None)
+    row = {"id": "1", "company": "Acme", "title": "Marketing Intern", "resume": "SDE", "locations": '["Austin, TX", "Remote"]'}
+    assert runner._place(row, SimpleNamespace(places={"1": "Seattle, WA"})) == "Seattle, WA"
+    assert runner._place(row, SimpleNamespace(places={"1": "<details><summary>**2 locations**</summary>Houston, TX<br>Austin, TX</details>"})) == "Houston, TX; Austin, TX"
+    assert runner._place(row, SimpleNamespace(places={"1": ""})) == "Austin, TX; Remote" and runner._place({"id": "1"}, SimpleNamespace()) == ""
+    told, profile = [], {**config.profile(), "job_place": "Seattle, WA"}
+
+    class Model:
+        def json_chat(self, system, user, **kw):
+            told.append((system, user))
+            return {"answers": {"a": {"value": "Washington", "basis": "fact"}}}
+    field = {"id": "a", "kind": "select", "label": "Location Preference 1", "options": ["Washington", "Missouri"], "value": "", "required": True, "nth": 0}
+    answers.plan([field], Model(), profile, row, "/x/r.pdf")
+    assert "Where this job is: Seattle, WA" in told[0][1] and "Seattle" not in told[0][0]
+
+
+@pytest.mark.parametrize("label, own", [
+    ("Location Preference 1", True), ("Do you live within 50 miles of our office?", True), ("What state do you live in?", True), ("Are you able to commute to this job?", True),
+    ("Are you legally authorized to work in the United States?", False), ("Are you at least 18 years old?", False), ("Will you now or in the future require sponsorship?", False)])
+def test_answers_about_a_place_are_not_shared_between_places(label, own, monkeypatch):
+    monkeypatch.setattr(answers, "_resume_for_llm", lambda *a: "resume")
+    p, f = config.profile(), {"id": "a", "kind": "select", "label": label, "options": ["Yes", "No"], "nth": 0}
+    seattle, austin = (answers._shared_version(f, {**p, "job_place": x}, "/x/r.pdf", "SDE") for x in ("Seattle, WA", "Austin, TX"))
+    assert (seattle != austin) == own

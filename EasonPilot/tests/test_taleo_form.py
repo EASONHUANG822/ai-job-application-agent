@@ -130,6 +130,26 @@ def test_the_review_page_must_list_this_resume_and_no_other(page, rows, says):
     assert len(ctx.qa) == (rows[:1] == [("Yes", "Resume_A_DE.pdf")])  # the last check reads it from here when this visit uploaded nothing
 
 
+TICKS = """<table class="attachment-list"><caption>This section displays the files attached to the candidate record.</caption><thead><tr><th>Relevant Files</th><th>Resume</th><th>File Name</th><th>Date</th></tr></thead><tbody>%s</tbody></table><input type="checkbox" id="z"><label for="z">Text me</label>"""
+
+
+def listed(files):
+    return TICKS % "".join(f'<tr><td><input type="checkbox" id="a{i}"{" checked" * on}></td><td><input type="checkbox" id="b{i}"{" checked" * own}></td>'
+                           f"<td><a href='#'>{name}</a></td><td>12/29/26</td></tr>" for i, (on, own, name) in enumerate(files))
+
+
+@pytest.mark.parametrize("files, after", [
+    ([(0, 1, "Resume_A_DE.pdf"), (0, 0, "Resume_A.pdf")], ["a1", "b1"]),  # HDR's second application: neither was attached
+    ([(1, 1, "Resume_A_DE.pdf"), (1, 0, "Resume_A.pdf")], ["a1", "b1"]),
+    ([(1, 0, "Cover_Letter.pdf"), (0, 0, "Transcript.pdf"), (1, 1, "Resume_A.pdf")], ["a0", "a2", "b2"]),  # other files stay as they are
+    ([(0, 1, "Resume_A_DE.pdf")], ["b0"])])  # this one isn't there: check_before_submit() says so
+def test_only_this_resume_is_ticked(page, files, after):
+    a, snap = at(page, listed(files))
+    assert [f["label"] for f in snap.fields if a.relevant(f)] == ["Text me"]  # not the planner's to tick
+    a.save(page, SimpleNamespace(resume_pdf=Path("/x/Resume_A.pdf")))
+    assert page.evaluate("[...document.querySelectorAll('input:checked')].map((e) => e.id)") == after
+
+
 AGAIN = """<p>You have changed your email address.</p><label for="p">Password</label><input id="et-flowConfmEditPassword" type="password">
 <input type="button" id="et-saveContinueCmdFlowPopUp" value="Confirm" onclick="window.sent = (window.sent || []).concat(document.querySelector('input').value); %s">"""
 

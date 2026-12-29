@@ -30,7 +30,8 @@ import sponsor
 from jobagent import jd, rules
 
 DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
-SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "applicantpro", "clearcompany", "eightfold", "bamboohr", "jazzhr", "dayforce", "greenhouse", "ashby")  # 程序会投的，其中三个最后要本人点一下（together.CLICK）
+SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "applicantpro", "clearcompany", "eightfold", "bamboohr", "jazzhr", "dayforce", "taleo", "crelate", "greenhouse", "ashby")  # 程序会投的，其中三个最后要本人点一下（together.CLICK）
+FILE = {"taleo": "taleo_enterprise"}  # 数据集里的文件名不一样的；它叫 taleo 的那份是 Taleo Business Edition，另一个系统
 LISTED = ("workday", "greenhouse", "ashby")  # 招聘页名单.json 里收的系统
 PARTIAL = ("cornerstone",)  # 数据集里的正文只有半截，“只收本科生”“要美国公民”常常不在里面
 STALE = 4  # 数据集几天没重新看过的，可能已经关了
@@ -70,7 +71,7 @@ def download(folder: Path) -> None:
         if to.exists():
             return
         part = to.with_suffix(".part")
-        with requests.get(DATA.format(system), headers={"User-Agent": "job-finder/1.0"}, timeout=(10, 120), stream=True) as r, part.open("wb") as f:
+        with requests.get(DATA.format(FILE.get(system, system)), headers={"User-Agent": "job-finder/1.0"}, timeout=(10, 120), stream=True) as r, part.open("wb") as f:
             r.raise_for_status()
             for block in r.iter_content(1 << 20):
                 f.write(block)

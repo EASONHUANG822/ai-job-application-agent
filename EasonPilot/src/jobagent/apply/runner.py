@@ -95,6 +95,7 @@ class ApplyContext:
     resume_step: bool = False                  # ... or on a first page that asks only for it
     posting: str = ""                          # the job description on the employer's own page, as shown today
     descriptions: dict = field(default_factory=dict)   # job id → the description the caller has on file
+    places: dict = field(default_factory=dict)         # job id → where the caller says the job is
     dialog_upload: bool = False                # the resume was already given to a dialog in front of the form
     letter_sent: bool = False                  # the cover letter the posting wants stands beside the resume in the box for all files
     letter: Future | None = None               # ... being written
@@ -1643,11 +1644,21 @@ def _until_form(page: Page, adapter: Adapter, most: int) -> None:
             return
 
 
+def _place(row, ctx) -> str:
+    said = (getattr(ctx, "places", None) or {}).get(row["id"]) or ""
+    if not said and "locations" in row.keys():
+        said = "; ".join(json.loads(row["locations"] or "[]"))
+    said = re.sub(r"(?is)<summary>.*?</summary>|<[^>]+>", "; ", said)  # three rows hold "<details><summary>16 locations</summary>Houston, TX<br>…"
+    return " ".join(re.sub(r"(\s*;\s*)+", "; ", said).strip("; ").split())[:300]
+
+
 def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
     if ctx.mode == "submit" and (why := unreviewed_resume(ctx.profile, row)):
         return Outcome("blocked", why)
     ctx.base_profile = getattr(ctx, "base_profile", None) or ctx.profile
     ctx.profile = answers.job_profile(ctx.base_profile, row)  # one worker does many jobs: always start from the plain one
+    if place := _place(row, ctx):
+        ctx.profile = {**ctx.profile, "job_place": place}
     adapter = adapter_for(row["ats"], row["url"])
     page, site = session.new_page(), None
     forms.traffic(page)  # counts from the start what the page asks its server
@@ -2178,7 +2189,8 @@ def _browser_folder(lane: str):
 def run_apply(db: DB, mode: str, target: int | None = None, ids: list[str] | None = None,
               headless: bool | None = None, allow_accounts: bool = False, workers: int | None = None,
               llm: LLM | None = None, screening: threading.Thread | None = None, reviewer=None, held: dict | None = None,
-              still=None, on_result=None, attended: bool = True, descriptions: dict | None = None) -> list[tuple[object, Outcome]]:
+              still=None, on_result=None, attended: bool = True, descriptions: dict | None = None,
+              places: dict | None = None) -> list[tuple[object, Outcome]]:
     """Apply until `target` jobs are submitted (or filled, in dry-run), with parallel browser workers.
     Failures are skipped and land on the manual-apply list; the queue is topped up by screening more jobs.
     `screening` is a background screen of older jobs (pipeline.BacklogScreen): while it runs, the queue is topped up
@@ -2188,16 +2200,18 @@ def run_apply(db: DB, mode: str, target: int | None = None, ids: list[str] | Non
     `held`: the caller's own claims on the jobs, by id (claim(row)). The caller releases them.
     `on_result(row, outcome)` hears about each job as soon as it is done, in the caller's thread.
     `attended=False`: a visible window with nobody at it. A CAPTCHA ends the job there as it does without a window.
-    `descriptions`: job id → its description, for the pay it states when the employer's page can't be read for it."""
+    `descriptions`: job id → its description, for the pay it states when the employer's page can't be read for it.
+    `places`: job id → where the job is; without it, what the job list said."""
     with _apply_lock(lane_of(mode)):
         return _run_apply(db, mode, target, ids, headless, allow_accounts, workers, llm, screening, reviewer, held, still,
-                          on_result, attended, descriptions)
+                          on_result, attended, descriptions, places)
 
 
 def _run_apply(db: DB, mode: str, target: int | None, ids: list[str] | None, headless: bool | None,
                allow_accounts: bool, workers: int | None, llm: LLM | None = None,
                screening: threading.Thread | None = None, reviewer=None, claims: dict | None = None, still=None,
-               on_result=None, attended: bool = True, descriptions: dict | None = None) -> list[tuple[object, Outcome]]:
+               on_result=None, attended: bool = True, descriptions: dict | None = None,
+               places: dict | None = None) -> list[tuple[object, Outcome]]:
     cfg = config.settings()["applying"]
     target = target or (len(ids) if ids else cfg.get("batch_size", 20))
     workers = max(1, min(workers or cfg.get("workers", 4), target))
@@ -2250,7 +2264,8 @@ def _run_apply(db: DB, mode: str, target: int | None, ids: list[str] | None, hea
     def worker(i: int) -> None:
         ctx = ApplyContext(llm=llm, profile=profile, mode=mode, mailbox=mailbox, credentials=credentials,
                            shots_dir=shots_dir, headed=not headless and attended, unwatched=not headless and not attended, db_path=db.path, reviewer=reviewer,
-                           accounts_in_dry_run=allow_accounts or bool(cfg.get("accounts_in_dry_run", False)), descriptions=descriptions or {})
+                           accounts_in_dry_run=allow_accounts or bool(cfg.get("accounts_in_dry_run", False)), descriptions=descriptions or {},
+                           places=places or {})
         try:
             with _browser_folder(lane_of(mode)) as folder, BrowserSession(folder, headless=headless, behind=not attended) as session:
                 while (row := dispatcher.take()) is not None:
