@@ -91,7 +91,7 @@ def pick(b: board.Board, plan: dict, n: int, today: str | None = None, trial: st
             and (not r["deadline"] or r["deadline"] >= today) and name_key(r["company"]) not in blocked
             and (not plan["分类"] or r["category"] in plan["分类"]) and (not plan["实习时间"] or r["term"] in plan["实习时间"])]
     rows.sort(key=lambda r: r["found_at"], reverse=True)
-    rows.sort(key=lambda r: (r["deadline"] if r["deadline"] and r["deadline"] <= soon else "9999", not rehearsed(r), r["ats"] == "oracle" and host(r) not in known, -value(r), r["ats"] not in TESTED))
+    rows.sort(key=lambda r: (r["deadline"] if r["deadline"] and r["deadline"] <= soon else "9999", not rehearsed(r), slow(r, known), -value(r), r["ats"] not in TESTED))
     same = same_jobs(b)
     out, per, had = [], Counter(name_key(r["company"]) for r in b.rows(board.QUEUED, board.APPLYING)), taken(b, same) | turned_down(b, same)
     for r in rows:
@@ -112,6 +112,11 @@ def doors(b: board.Board) -> tuple[set[str], set[str]]:
     投成过的先投，没去过的排后面（Oracle 上一家拒绝，整个系统就先停一小时）。"""
     rows = [dict(r) for r in b.rows() if r["ats"] in ONE_BY_ONE]
     return ({host(r) for r in rows if re.search("网站拒绝|选图片", f"{r['trial']} {r['reason']}")}, {host(r) for r in rows if r["status"] == board.DONE})
+
+
+def slow(r: dict, known: set[str]) -> bool:
+    """Oracle 上没去过的公司：多半一打开就拒绝，拒绝一家整个系统就歇一小时，一晚上也试不了几家。照样排着试，只是不能当成手头有货。"""
+    return r["ats"] == "oracle" and host(r) not in known
 
 
 _WHOLE_FIRM = re.compile(r"有约束力的条款|条款里写着|“我是真人”的勾选框|Last 4 digits SSN|bondable|Reference #1|来源题只剩|ALL documents of my own free will")  # 这家每个岗位的申请表上都有的坎
@@ -225,16 +230,18 @@ def open_systems(plan: dict | None = None) -> set[str]:
 def stock(b: board.Board, plan: dict | None = None) -> int:
     """真能自动投的还有几个：待投的，加上新找到里值得投、试填没卡住、公司还没投满的。刚找来、还没写标签的先算上。
     以前把投过的公司、试填没过的都算进去，写着 227，其实只有几十，所以一直不去找新的。
-    还没打通的招聘系统也不算，除非这个岗位已经填通过：写着 139，能直接投的其实只有 24（同一天）。"""
+    还没打通的招聘系统也不算：写着 139，能直接投的其实只有 24（同一天）。
+    写着 240，马上能投的 23，公开榜单那一步因此一直跳过，两百多个能拿的没拿。多出来的是三种，都不算了：
+    填到底、只差他点“我是真人”的；整家在等他答题的（stuck）；Oracle 上没去过的公司（slow）。"""
     plan = plan or load_plan()
     same = same_jobs(b)
-    most, sent, had, n, blocked, (shut, _) = most_per_company(plan), applied(b), taken(b, same), 0, set(plan.get("库存不算的系统") or []), doors(b)
+    most, sent, had, n, blocked, (shut, known), waits = most_per_company(plan), applied(b), taken(b, same), 0, set(plan.get("库存不算的系统") or []), doors(b), stuck(b)
     for r in map(dict, b.rows(board.NEW)):
-        if r["ats"] not in blocked and not (r["ats"] in ONE_BY_ONE and host(r) in shut) and board.how_to_apply(r["ats"], r["url"]) != "manual" and (r["ats"] in CAN_REHEARSE or rehearsed(r)) and "试填没完成" not in r["trial"] and (not r["advice"] or worth(r, plan)) and already(sent, r) < most and same(r) not in had:
+        if r["ats"] not in blocked and not (r["ats"] in ONE_BY_ONE and host(r) in shut) and not slow(r, known) and (rehearsed(r) or not employer(r) & waits) and board.how_to_apply(r["ats"], r["url"]) != "manual" and r["ats"] in CAN_REHEARSE and "试填没完成" not in r["trial"] and (not r["advice"] or worth(r, plan)) and already(sent, r) < most and same(r) not in had:
             sent |= dict.fromkeys(employer(r), already(sent, r) + 1)
             had.add(same(r))
             n += 1
-    return n + sum(r["ats"] not in blocked and board.how_to_apply(r["ats"], r["url"]) != "manual" for r in b.rows(board.QUEUED))
+    return n + sum(r["ats"] not in blocked and not slow(r, known) and board.how_to_apply(r["ats"], r["url"]) != "manual" for r in map(dict, b.rows(board.QUEUED)))
 
 
 def ready(b: board.Board, plan: dict | None = None) -> int:
@@ -243,7 +250,8 @@ def ready(b: board.Board, plan: dict | None = None) -> int:
     plan = plan or load_plan()
     # 试填到底、只差他点“我是真人”的不算：数出 117 个，六十来个是这种，自动投一个也投不了
     ids = {r["id"] for r in pick(b, plan, 10_000, trial="go") if r["ats"] in CAN_REHEARSE} | {r["id"] for r in together.waiting(b, plan, "workday") if r["status"] == board.NEW and not r["trial"]}
-    return len(ids | {r["id"] for r in b.rows(board.QUEUED)})
+    known = doors(b)[1]
+    return len({jid for jid in ids | {r["id"] for r in b.rows(board.QUEUED)} if not slow(dict(b.get(jid)), known)})
 
 
 def rehearsed(r: dict) -> bool:

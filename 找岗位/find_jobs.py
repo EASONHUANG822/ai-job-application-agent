@@ -575,8 +575,8 @@ def refill(b: board.Board, cfg: dict, workday: int) -> int:
     added = got[0]
     import manager  # 它要用到这个文件，所以用的时候才读
     import more_boards
-    ready, plan = manager.open_systems(), manager.load_plan()  # 没筛过的只拿现在就能自动投的网站：别的拿来也投不进去，只会占地方、费额度
-    can = lambda j: j["ats"] in ready or j["ats"] == "workday" and bool(plan.get("Workday进得去的机房")) and more_boards.worth_finding(j["url"], plan)  # Workday 进得去的机房照样拿：12 个一直被压着  # noqa: E731
+    ready, plan, known = manager.open_systems(), manager.load_plan(), manager.doors(b)[1]  # 没筛过的只拿现在就能自动投的网站：别的拿来也投不进去，只会占地方、费额度
+    can = lambda j: j["ats"] in ready and not manager.slow(j, known) or j["ats"] == "workday" and bool(plan.get("Workday进得去的机房")) and more_boards.worth_finding(j["url"], plan)  # Workday 进得去的机房照样拿：12 个一直被压着  # noqa: E731
     while b.ammo() < target:
         cands = {k: [j for j in v if can(j)] for k, v in pick(load_jobs(), cfg, {r["id"] for r in b.rows()}).items()}
         per = max(1, -(-(target - b.ammo()) // len(cands)))

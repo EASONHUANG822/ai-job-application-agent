@@ -226,6 +226,20 @@ def test_stock_counts_only_what_can_really_be_sent(b, monkeypatch):  # noqa: F81
     assert manager.stock(b, PLAN) == b.ammo() == 2 and done  # soft 一家，fresh 还没写标签
 
 
+def test_stock_leaves_out_what_waits_for_him_and_oracle_doors_not_tried(b):  # noqa: F811
+    """写着 240，马上能投的只有 23，公开榜单那一步一直被跳过。"""
+    done, at = "12-28 20:00 试填完成，没有提交", "https://{}.fa.us2.oraclecloud.com/hcmUI/job/{}"
+    gh = put(b, "gh")
+    put(b, "click", ats="bamboohr", trial=done)  # 只差他点一下
+    put(b, "asked", trial="12-28 试填没完成：表上有有约束力的条款"), put(b, "sister")  # 同一家的表，整家在等他
+    b.conn.execute("UPDATE jobs SET company = 'Bound', title = title || id WHERE company IN ('asked', 'sister')")
+    put(b, "let-in", ats="oracle", status=board.DONE, url=at.format("good", 1))
+    good, new = put(b, "good", ats="oracle", url=at.format("good", 2)), put(b, "new", ats="oracle", url=at.format("new", 3))
+    put(b, "good-queued", ats="oracle", status=board.QUEUED, url=at.format("good", 4)), put(b, "new-queued", ats="oracle", status=board.QUEUED, url=at.format("other", 5))
+    assert manager.stock(b, PLAN) == 3 == manager.ready(b, PLAN)  # gh、good、good-queued
+    assert [r["id"] for r in manager.pick(b, PLAN, 9, trial="go")][-1] == new and {gh, good} < {r["id"] for r in manager.pick(b, PLAN, 9, trial="go")}  # 没去过的照样去试，排最后
+
+
 def test_better_jobs_go_first_after_deadlines(b):  # noqa: F811
     weak, good, unknown, sponsor = put(b, "weak", fit=30), put(b, "good", fit=90, ats="other"), put(b, "unknown", fit=None), put(b, "sponsor", fit=80, sponsor="A")
     soon, later = put(b, "soon", fit=10, deadline="2026-12-28"), put(b, "later", fit=10, deadline="2027-01-05")
