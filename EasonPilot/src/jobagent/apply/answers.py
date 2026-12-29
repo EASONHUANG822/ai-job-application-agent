@@ -128,8 +128,13 @@ _MINOR = re.compile(r"(?i)\b(degree|academic|college|undergraduate|declared) min
 # Trinity: "… a citizen, permanent resident, or a foreign national with authorization to work in the country …?"
 _AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) to (legally |lawfully )?work|authori[sz]ation to work")
 # "Only U.S. Citizens or individuals who have a legal right to work in the U.S. are …" isn't about citizenship
-_RIGHT_TO_WORK = re.compile(r"(?i)\b(legal |lawful )?right to work\b")
-_CITIZEN_OR_RIGHT = re.compile(r"(?i)\bcitizens?,? or (individuals?|persons?|people|those|others?|candidates?|applicants?|anyone)\b[^?.]{0,40}\bright to work\b")
+_RIGHT_TO_WORK = re.compile(r"(?i)\b(legal |lawful )?right to (live and |reside and )?work\b")
+# "Do you have the right to live and work in the UK / Canada?": No is the truth there
+_WORK_ELSEWHERE = re.compile(r"(?i)^(?!.*(?:(?-i:\bU\.?S\b)|\bunited states\b)).*\bwork (?:\w+ ){0,2}?in (?:the )?(?:UK|U\.K|united kingdom|great britain|canada|EU|european union|europe|EEA|ireland|germany|france|netherlands|switzerland|spain|italy|poland|"
+                             r"israel|india|china|hong kong|singapore|japan|australia|new zealand|mexico|brazil)\b")
+_CITIZEN_OR_RIGHT = re.compile(r"(?i)\bcitizens?,? or (individuals?|persons?|people|those|others?|candidates?|applicants?|anyone)\b[^?.]{0,40}\bright to work\b|"
+                               # Allen Lund: "evidence of your U.S. citizenship or proof of your legal right to live and work in this country"
+                               r"\bcitizenship,? or (?:(?:proof|evidence|verification|documentation) of )?(?:your |the |a )?(?:legal |lawful )?right to (?:live and |reside and )?work\b")
 # an option that says the applicant holds a permit: an employer's "I have an active temporary work permit." was picked for an F-1 student
 # without CPT yet, in one run of two
 _HOLDS_PERMIT = re.compile(r"(?i)\b(work(ing)? (permit|visa)|employment visa|employment authori[sz]ation (document|card)|\bEAD\b|green card)\b")
@@ -1595,7 +1600,7 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
         ok = dated and first == _yn(not _needs_sponsorship(label, wa))
         return None if ok or first not in ("yes", "no") else f"{label[:300]} → {value}"
     matched = [(pat, _yn(_needs_sponsorship(label, wa)) if pat is _SPONSOR else want)
-               for pat, want in _sensitive_rules(p) if pat.search(label) and not (pat is _CITIZEN_OR_PR and _CITIZEN_OR_RIGHT.search(label))]
+               for pat, want in _sensitive_rules(p) if pat.search(_CITIZEN_OR_RIGHT.sub(" ", label) if pat is _CITIZEN_OR_PR else label)]  # "Are you a U.S. citizen? Proof of citizenship or right to work …" still asks it
     if _RIGHT_TO_WORK.search(label) and not matched:  # beside a question about citizenship or sponsorship, that one decides
         matched = [(_AUTHORIZED, _yn(wa["authorized_to_work_in_us"]))]
     if [pat for pat, _ in matched] == [_AUTHORIZED] and not wa.get("holds_work_permit") and f.get("kind") in CHOICE_KINDS:
@@ -1611,7 +1616,7 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
     if len(expect) != 1 or re.search(r"(?i)\bnot\b", label):
         return None  # compound or negated question: trust the planner
     if re.search(r"(?i)(outside|other than) (the )?(u\.?s\b|united states)|in (a|another|any) (other )?country|"
-                 r"countries (listed|below)|following countries|any of (these|the listed) countries", label):
+                 r"countries (listed|below)|following countries|any of (these|the listed) countries", label) or _WORK_ELSEWHERE.search(label):
         return None  # about some other country (e.g. permanent residency elsewhere), not U.S. status
     if re.search(r"(?i)department of homeland security|\bdhs\b|employment authorization document|\bead\b", label):
         return None  # "do you need DHS authorization (EAD)?": Yes for an F-1 student on OPT (answers.yaml)

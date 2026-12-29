@@ -241,6 +241,14 @@ def test_a_blocked_system_rests_until_its_time(b):  # noqa: F811
     assert [r["id"] for r in manager.pick(b, plan, 9)] == [gh]
 
 
+def test_what_only_waits_for_his_click_is_not_ready(b):  # noqa: F811
+    """试填到底的 BambooHR、Dayforce 要他本人点“我是真人”，自动投不碰，不能算进“马上能投”。"""
+    done = "12-28 20:00 试填完成，没有提交"
+    put(b, "gh"), put(b, "gh2", trial=done, company="Two"), put(b, "bam", ats="bamboohr", trial=done, company="Three"), put(b, "day", ats="dayforce", trial=done, company="Four")
+    put(b, "queued", ats="workday", company="Five", status=board.QUEUED)
+    assert len(manager.pick(b, PLAN, 9, trial="go")) == 4 and manager.ready(b, PLAN) == 3
+
+
 def test_three_jobs_per_company_counting_the_ones_already_sent(b):  # noqa: F811
     jobs = [put(b, f"j{i}", found_at=f"2026-12-{20 - i}") for i in range(4)]
     put(b, "sent", status=board.DONE), put(b, "mine", status=board.BY_HAND)

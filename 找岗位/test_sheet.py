@@ -49,6 +49,18 @@ from test_board import b, job  # noqa: F401
     ("Data Intern", "FLSA status: Part-time employees are not eligible.", [], "时间没写明"),
     ("Data Intern", "Worked a full-time or part-time job while attending college.", [], "时间没写明"),
     ("Data Intern", "With the flexibility to consider a part-time schedule.", [], "时间没写明"),
+    # 春季学期只是面试、修够学分的时间，开学后可能有兼职；真在春季学期上班的照旧
+    ("Data Intern", "INTERVIEWS WILL BEGIN EARLY SPRING 2027 SEMESTER. Duration: 8 weeks, in office, full-time, summer 2027", [], "夏季实习"),
+    ("Data Intern", "Full Time – Summer 2027. Must have completed 30 credit hours by the end of the spring 2027 semester.", [], "夏季实习"),
+    ("Data Intern", "Join us in Summer 2027. Part-time opportunities during the academic year may be available upon return.", [], "夏季实习"),
+    ("Data Intern", "This internship runs through the spring 2027 semester.", [], "日常实习"),
+    ("Data Intern", "Interviews for the Spring 2027 internship will be held in December.", [], "日常实习"),
+    ("Finance Intern", "Projects start in May 2027. There is potential for part-time work during the school year, with flexibility for remote work during the school year.", [], "夏季实习"),   # Menasha
+    ("Finance Intern", "This is a summer internship with the potential of being extended. Able to work 20 hours a week during the school year.", [], "夏季实习"),   # Oshkosh
+    ("Finance Intern", "This is an opportunity to work 20 hours a week during the school year.", [], "日常实习"),
+    ("Data Intern", "The internship concludes at the end of the Spring 2027 semester.", [], "日常实习"),
+    ("Data Intern", "Interns work during the school year. Interviews take place in the spring.", [], "日常实习"),
+    ("Data Intern", "This is a part-time opportunity during the academic year; housing may be available.", [], "日常实习"),
     # 临时工、季节工、写着做几个月的，没写暑期就和日常实习一样
     ("Temporary Intern - Information Technology - Buffalo Valley, FT Day", "Answer the help desk.", [], "日常实习"),
     ("IT Intern- 6 Month Temporary Role, No Benefits", "Answer the help desk.", [], "日常实习"),

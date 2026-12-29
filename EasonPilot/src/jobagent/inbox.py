@@ -17,11 +17,10 @@ import logging
 import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
-from email.header import decode_header, make_header
 from email.utils import parsedate_to_datetime, parseaddr
 
 from . import config
-from .apply.mail import Mailbox, _body_text
+from .apply.mail import Mailbox, _body_text, _decode
 from .db import DB
 
 log = logging.getLogger("jobagent")
@@ -136,15 +135,6 @@ def job_mailboxes() -> tuple[list[Mailbox], list[str]]:
         else:
             missing.append(address)
     return boxes, missing
-
-
-def _decode(v) -> str:
-    parts = decode_header(v or "")
-    try:
-        text = str(make_header(parts))
-    except (UnicodeError, LookupError):  # one advert whose subject wasn't the gb2312 it claimed stopped all reading
-        text = "".join(p if isinstance(p, str) else p.decode({"gb2312": "gb18030"}.get((c or "").lower(), "utf-8"), "replace") for p, c in parts)
-    return text.replace("\n", " ").strip()
 
 
 def _links(raw: str) -> list[str]:

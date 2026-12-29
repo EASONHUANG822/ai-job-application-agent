@@ -704,13 +704,14 @@ def test_highest_completed_degree_is_not_the_one_in_progress():
         assert audit.rule_problems([_f(0, "select", ok, "Master's Degree (ex. MA, MS, ME'd)", options=opts)], profile, ROW) == []
 
 
-def test_selected_placeholder_option_reads_as_empty():
-    # Zotec (JazzHR): "-- No answer --" is selected and has a value; "No" in it passed for the answer No
+@pytest.mark.parametrize("shown", ["-- No answer --", "No answer"])
+def test_selected_placeholder_option_reads_as_empty(shown):
+    # Zotec (JazzHR): "-- No answer --" is selected and has a value; "No" in it passed for the answer No. IRC's has no dashes
     from playwright.sync_api import sync_playwright
     from jobagent.apply import forms
     html = """<form id="f"><label for="q">Will you now or in the future require visa sponsorship?</label>
-      <select id="q" required><option value="x" selected>-- No answer --</option><option value="1">Yes</option>
-      <option value="2">No</option></select></form>"""
+      <select id="q" required><option value="x" selected>SHOWN</option><option value="1">Yes</option>
+      <option value="2">No</option></select></form>""".replace("SHOWN", shown)
     with sync_playwright() as p:
         b = p.chromium.launch()
         page = b.new_page()

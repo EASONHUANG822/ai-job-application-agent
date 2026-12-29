@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from email import policy
+from email.errors import HeaderParseError
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
@@ -61,12 +62,12 @@ class Mailbox:
                 _, msg_data = m.fetch(num, "(RFC822)")
                 msg = email.message_from_bytes(msg_data[0][1])
                 try:
-                    sent = parsedate_to_datetime(msg["Date"])
+                    sent = _sent(msg)
                 except (TypeError, ValueError):
                     continue
                 if sent < since - timedelta(seconds=10):  # only mail triggered by this attempt (small clock slack)
                     continue
-                subject = str(make_header(decode_header(msg["Subject"] or "")))
+                subject = _decode(msg["Subject"])
                 out.append((sent, subject, _body_text(msg)))
         return sorted(out, reverse=True)
 
@@ -263,14 +264,32 @@ def _confirmation_headers(mailbox: "Mailbox", since: datetime) -> list[tuple[dat
             _, d = m.fetch(num, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
             msg = email.message_from_bytes(d[0][1])
             try:
-                sent = parsedate_to_datetime(msg["Date"])
+                sent = _sent(msg)
             except (TypeError, ValueError):
                 continue
-            subject = str(make_header(decode_header(msg["Subject"] or ""))).replace("\n", " ")
-            sender = str(make_header(decode_header(msg["From"] or "")))
+            subject = _decode(msg["Subject"])
+            sender = _decode(msg["From"])
             if sent >= since and triage(subject, sender) == "applied":
                 out.append((sent, sender, subject))
     return sorted(out)
+
+
+def _sent(msg) -> datetime:
+    """The Date header. A few senders omit the zone or write -0000, and such a date can't be compared with ours."""
+    sent = parsedate_to_datetime(msg["Date"])
+    return sent if sent.tzinfo else sent.replace(tzinfo=timezone.utc)
+
+
+def _decode(v) -> str:
+    try:
+        parts = decode_header(v or "")
+    except HeaderParseError:  # base64 cut off in the middle: as it stands
+        return str(v).replace("\n", " ").strip()
+    try:
+        text = str(make_header(parts))
+    except (UnicodeError, LookupError):  # one advert whose subject wasn't the gb2312 it claimed stopped all reading
+        text = "".join(p if isinstance(p, str) else p.decode({"gb2312": "gb18030"}.get((c or "").lower(), "utf-8"), "replace") for p, c in parts)
+    return text.replace("\n", " ").strip()
 
 
 def _body_text(msg) -> str:

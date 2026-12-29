@@ -447,9 +447,11 @@
     if (/^info(Min|Max)imumDesiredSalary$/.test(el.getAttribute('data-automation-id') || '')) base.amount_only = true;
 
     if (tag === 'select') {
-      const placeholder = (t) => /^((please )?(select|choose)(?!(s|n|d|ed|ing)\b)|--)/i.test(t) && !DECLINED.test(t);
+      const unanswered = el.options.length > 1 && /^no answer$/i.test(clean(el.options[0].text)) ? clean(el.options[0].text) : null;
+      const placeholder = (t) => t === unanswered || /^((please )?(select|choose)(?!(s|n|d|ed|ing)\b)|--)/i.test(t) && !DECLINED.test(t);
       const opts = Array.from(el.options).map((o) => clean(o.text)).filter((t) => t && !placeholder(t));
-      // Zotec (JazzHR): the selected placeholder "-- No answer --" has a value, and "No" in it passed for an answer
+      // Zotec (JazzHR): the selected placeholder "-- No answer --" has a value, and "No" in it passed for an answer.
+      // Its older forms have a bare "No answer" in first place
       const picked = el.selectedIndex >= 0 && el.value ? clean(el.options[el.selectedIndex].text) : '';
       if (el.multiple) {  // Delta's "select all that apply" is one tall list; read as a drop-down it got a single answer
         const all = Array.from(el.options).filter((o) => opts.includes(clean(o.text)));

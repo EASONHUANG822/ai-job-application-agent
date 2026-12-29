@@ -711,6 +711,15 @@ def test_what_is_not_a_question_about_citizenship_or_sponsorship():
     either = "Only U.S. Citizens or individuals who have a legal right to work in the U.S. are eligible. Do you?"   # Halifax Health
     assert _sensitive_conflict({"label": either}, "Yes") is None
     assert _sensitive_conflict({"label": "Are you a U.S. citizen?"}, "Yes") and _sensitive_conflict({"label": "Do you have the legal right to work in the United States?"}, "No")
+    proof = "If hired can you present evidence of your U.S. citizenship or proof of your legal right to live and work in this country?"   # Allen Lund
+    assert _sensitive_conflict({"label": proof}, "Yes") is None and _sensitive_conflict({"label": proof}, "No")
+    assert _sensitive_conflict({"label": "Can you present evidence of your U.S. citizenship?"}, "Yes")
+    for asks in ("Are you a U.S. citizen? You will be asked for proof of your citizenship or right to work when hired.",   # still asks it
+                 "Are you a U.S. citizen? Only citizens or individuals with a right to work are hired."):
+        assert _sensitive_conflict({"label": asks}, "Yes") and _sensitive_conflict({"label": asks}, "No") is None, asks
+    for abroad in ("Do you have the right to live and work in the UK?", "Do you have the legal right to work in Canada?", "Are you authorized to work in Canada?"):
+        assert _sensitive_conflict({"label": abroad}, "No") is None, abroad
+    assert _sensitive_conflict({"label": "Do you have the right to live and work in the United States or Canada?"}, "No")
 
 
 def test_a_stopped_legal_question_is_shown_whole():
@@ -990,7 +999,7 @@ def test_confirmations_search_a_day_back_across_utc_midnight(monkeypatch):
             return "OK", [b"1 2"]
 
         def fetch(self, num, what):
-            date, subject = {b"1": ("Mon, 2 Nov 2026 01:00:00 +0000", "Daily digest"),
+            date, subject = {b"1": ("Mon, 2 Nov 2026 01:00:00 -0000", "Daily digest"),
                              b"2": ("Mon, 2 Nov 2026 01:41:36 +0000", "Thank You For Applying!")}[num]
             return "OK", [(b"", f"From: x@myworkday.com\r\nSubject: {subject}\r\nDate: {date}\r\n\r\n".encode())]
     monkeypatch.setattr(mail.imaplib, "IMAP4_SSL", FakeIMAP)
@@ -2095,7 +2104,11 @@ def test_a_subject_in_a_broken_encoding_is_read_all_the_same():
     from jobagent.inbox import _decode
     bad = "=?gb2312?B?" + base64.b64encode("你好".encode("gb2312") + b"\xa8 \xff").decode() + "?="
     assert _decode(bad).startswith("你好") and _decode("=?nonsense?B?aGk=?= there").startswith("hi")
+    assert "Acme" in _decode("=?utf-8?B?SGVsb?= Acme")  # base64 cut off in the middle
     assert _decode("=?utf-8?B?" + base64.b64encode("谢谢 Acme".encode()).decode() + "?=") == "谢谢 Acme" and _decode(None) == ""
+    import inspect
+    from jobagent.apply import mail
+    assert "make_header" not in inspect.getsource(mail.Mailbox) + inspect.getsource(mail._confirmation_headers)  # the code and confirmation readers too
 
 
 @pytest.mark.parametrize("word", ["", "legally ", "lawfully "])

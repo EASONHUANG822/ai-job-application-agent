@@ -43,6 +43,13 @@ JD_PART = re.compile(
 # 提到学期中、每周几小时，但说的不是这份实习的时间：某公司提醒 CPT 学生、NLR 讲保险、某公司的套话；全职兼职都招、暑假能全职的也不算只在学期中
 _ASIDE = re.compile(r"(?i)in some countries|(?:limited|restricted) to part[- ]time|not eligible for|full[- ]?time\W{1,3}(?:(?:and|or|to)\W{1,2})?part[- ]?time|part[- ]?time\W{1,3}(?:(?:and|or|to)\W{1,2})?full[- ]?time|maximum of (?:3\d|40) hours|co-?op (?:opportunities|positions|terms) (?:may|can)"
                     r"|\b(?:FT|full[- ]time) during (?:the |school )?(?:summer|breaks?)")
+# 这几句说的是面试、修够学分、开学后“可能有”的兼职，不是这份实习的时间：只把这一句盖掉，同一段里别的话照样看
+_NOT_THE_JOB = re.compile(r"(?i)\binterviews? (?:will |may |to )?(?:be (?:held|conducted) |begin |start |take place |are (?:held |conducted )?)(?:in |during )?(?:the )?(?:early |mid |late )?spring\b(?: 20\d\d)?(?: semester| term)?\b(?! (?:20\d\d )?(?:intern|co-?op))"
+                          r"|\b(?:credits?|credit hours|standing|sophomore|junior|senior|freshman|graduat\w+|coursework|degree)\b[^.;]{0,40}\b(?:by|before|at) the end of (?:the )?spring(?: 20\d\d)?(?: semester| term)?\b"
+                          r"|\bpart[- ]time (?:work|opportunities|employment)\b(?: (?:during|in|throughout) the (?:school|academic) (?:year|semester))? may be available"
+                          # 做完暑假“也许能”接着做：Menasha、Oshkosh、SLAC
+                          r"|\b(?:potential for|possibility of|flexibility for) (?:part[- ]time|remote) (?:work|hours|employment)\b(?: \([^)]{0,40}\))? during the (?:school|academic) (?:year|semester)|\bopportunity to continue (?:their|your|the) (?:\w+ ){0,2}during the (?:school|academic) (?:year|semester)")
+JD_IS_SUMMER = re.compile(r"(?i)\bthis is a summer internship\b")  # 岗位自己说了，后面的“也能延长到全年”不算
 # 圣路易斯和周边：日常实习只要这里的
 _LOCAL = re.compile(r"(?i)\b(?:st\.?|saint) ?louis\b(?! park)"
                     r"|\b(?:clayton|chesterfield|maryland heights|creve coeur|brentwood|o.?fallon|(?:st\.?|saint) (?:charles|peters)|hazelwood|earth city|fenton|kirkwood|webster groves|ballwin|bridgeton|town and country|des peres"
@@ -68,12 +75,13 @@ def _quote(text: str, m: re.Match) -> str:
 def classify(title: str, jd: str, listed: list[str] = ()) -> tuple[str, str]:
     """返回（哪一类，依据）。listed：岗位清单标的季节，例如 ["Summer 2027"]。"""
     text, daily = " ".join(jd.split()), TITLE_DAILY.search(title)
+    plain = _NOT_THE_JOB.sub(lambda m: " " * len(m[0]), text)  # 一样长，摘原句时位置不变
     if TITLE_SUMMER.search(title):
         return SUMMER, f"岗位名写着 Summer，也写了 {daily[0]}" if daily and daily[0].lower() in ("spring", "fall", "winter") else "岗位名写着 Summer"
     if daily:
         return DAILY, f"岗位名写着 {daily[0]}"
-    for term, pat in ((DAILY, JD_DAILY), (SUMMER, JD_SUMMER), (DAILY, JD_PART)):
-        for m in pat.finditer(text):
+    for term, pat in ((SUMMER, JD_IS_SUMMER), (DAILY, JD_DAILY), (SUMMER, JD_SUMMER), (DAILY, JD_PART)):
+        for m in pat.finditer(text if term == SUMMER else plain):
             if term == SUMMER or not (re.search(r"(?i)exten[ds]", text[max(0, m.start() - 80):m.start()]) or _ASIDE.search(text[max(0, m.start() - 60):m.end() + 60])):  # “表现好可以延长到学期中”还是暑假的
                 return term, _quote(text, m)
     seasons = [s for s in listed if s != "N/A"]

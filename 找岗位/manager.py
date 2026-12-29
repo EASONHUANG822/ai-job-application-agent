@@ -241,7 +241,8 @@ def ready(b: board.Board, plan: dict | None = None) -> int:
     """马上能投的有几个：自动投会挑的，加上排着的 Workday。"""
     import together
     plan = plan or load_plan()
-    ids = {r["id"] for r in pick(b, plan, 10_000, trial="go")} | {r["id"] for r in together.waiting(b, plan, "workday") if r["status"] == board.NEW and not r["trial"]}
+    # 试填到底、只差他点“我是真人”的不算：数出 117 个，六十来个是这种，自动投一个也投不了
+    ids = {r["id"] for r in pick(b, plan, 10_000, trial="go") if r["ats"] in CAN_REHEARSE} | {r["id"] for r in together.waiting(b, plan, "workday") if r["status"] == board.NEW and not r["trial"]}
     return len(ids | {r["id"] for r in b.rows(board.QUEUED)})
 
 
