@@ -235,6 +235,9 @@ class _Adapter:
     def finish_by_mail(self, page, snap, ctx, since):
         return False
 
+    def waits_for_yes(self, page):
+        return None
+
     def turned_away(self):
         return ""
 

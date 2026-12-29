@@ -100,6 +100,7 @@ Optional settings added in this version, described in `config/*.example.yaml`:
 - **A list that opens in part**: when the box already shows the very answer, it stays (`answers.plan`).
 - **Crelate** (`ats_crelate.py`; Clayco, Jarrett: four sent) and **ApplicantStack** (`ats_applicantstack.py`; Graycor, EnerNex: three sent): one page, no account.
 - **Oracle's emailed code** can come from a shared address and be signed by a daughter company. Such a letter counts only when it came within 25 s of asking and no other code did (`ats_oracle.identity_code`).
+- **Oracle can hold an application back after Submit** (Tradeweb, SCOR): "You're almost done" asks for the emailed code, which is given there (`Oracle.finish_by_mail`). One that was left waiting shows REMOVE / CONFIRM on the next visit: the program confirms it only when it filled that application in itself, the last check passed it and the day agrees (`runner._confirm_earlier`); any other is the person's.
 - **A file the site kept from an earlier visit** (Breezy) shows as a name beside an empty file box; `extract.js` reads that name as the box's value.
 - **Where the job is** is told to the planner (`answers.place_here`, from `run_apply(places=…)` or the job list). Before that "Location Preference 1" and "Do you live within 50 miles?" were guesses.
 - **Consent to being recorded, photographed or identified by face or voice** (interviews, "screenshots to verify your identity") stops the job until `answers.yaml` has the user's own answer (`answers._records_them`). Three went out agreed to before that.

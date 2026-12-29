@@ -729,6 +729,13 @@ class Adapter:
         m = _APPLIED.search(snap.text[:3000])
         return None if m is None else (m.group(1) or "")
 
+    def waits_for_yes(self, page: Page) -> tuple[dict, str] | None:
+        """An earlier application stands on the site and only wants a yes: the button, and the day it was made as the page writes it."""
+        return None
+
+    def say_yes(self) -> None:
+        """The button of `waits_for_yes` is about to be pressed."""
+
     def email_code_needed(self, page: Page, snap: Snapshot) -> bool:
         return False
 

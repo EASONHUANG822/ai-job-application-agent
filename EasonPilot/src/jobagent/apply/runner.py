@@ -15,10 +15,11 @@ import threading
 import time
 import traceback
 import webbrowser
+from calendar import monthrange
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -1165,6 +1166,32 @@ def _keep_broken(job_id: str, e: Exception) -> None:
         (folder / f"broken-{job_id}-{datetime.now():%m%d-%H%M%S}.txt").write_text("\n".join([*steps, "", *_said_by_the_browser(str(e))]), encoding="utf-8")
 
 
+def _confirm_earlier(page: Page, adapter: Adapter, button: dict, day: str, ctx: ApplyContext, qa: list, shots: list, shot) -> Outcome:
+    """The site holds an application back until somebody says yes. Only one that this program filled in, had checked and sent
+    itself, on the day the page names, is confirmed; whatever else lies there is the applicant's to look at."""
+    if ctx.mode != "submit" or ctx.db_path is None:
+        raise Blocked("网站上有一份点过提交、还没确认的申请；试填不点确认")
+    db = DB(ctx.db_path)
+    try:
+        ours = [a for a in db.conn.execute("SELECT at, answers FROM attempts WHERE job_id = ? AND mode = 'submit' AND status = ? ORDER BY id DESC",
+                                           (ctx.row["id"], SUBMITTING))]
+    finally:
+        db.close()
+    a, b, year = (int(x) for x in day.split("/"))
+    days = {date(year, m, d) for m, d in ((a, b), (b, a)) if m <= 12 and d <= monthrange(year, m)[1]}  # 12/25 or 25/12
+    # the site's clock may be in another time zone
+    ours = [x for x in ours if any(abs((date.fromisoformat(x["at"][:10]) - d).days) <= 1 for d in days)]  # a yes that came to nothing left a later mark
+    if not ours:
+        raise Blocked(f"网站上有一份 {day} 的申请等着确认，和程序的投递记录对不上：请本人看过再点 Confirm")
+    ours = [json.loads(x["answers"] or "[]") for x in ours]
+    if ctx.reviewer is not None and not all(any(q.get("label") == REVIEW_LABEL and q.get("value") == "通过" for q in sent) for sent in ours):
+        raise Blocked(f"网站上有一份 {day} 的申请等着确认，但当时没有总核对通过的记录：请本人看过再点 Confirm")
+    qa += ours[0]
+    log.info("   %s 填好、点过提交的那份申请还挂着，现在确认", day)
+    adapter.say_yes()
+    return _press_submit(page, adapter, button, ctx, qa, shots, shot)
+
+
 def _mark_submitting(db_path: Path, row, qa: list, shots: list, url: str) -> None:
     """Record that a real submit is about to be clicked. On a connection of its own: this runs in a worker thread,
     and the run's DB connection belongs to the main thread."""
@@ -1701,6 +1728,8 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
             adapter.open(page, row, ctx, forms.snapshot)
         elif adapter.name == "generic":
             adapter = adapter_for("other", page.url)  # a company's own page can lead to Dayforce too
+        if held := adapter.waits_for_yes(page):
+            return _confirm_earlier(page, adapter, *held, ctx, qa, shots, shot)
         if not ctx.profile.get("posted_pay") and (pay := answers.posted_pay((getattr(ctx, "descriptions", None) or {}).get(row["id"]) or "")):
             # Freeman's page is one big form, so nothing of its posting was kept: "Pay Rate: $25 per hour" is in the one on file
             ctx.profile = {**ctx.profile, "posted_pay": pay}

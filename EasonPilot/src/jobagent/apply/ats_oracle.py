@@ -24,8 +24,8 @@ from playwright.sync_api import Page
 from .. import config
 from ..resume import description, structured
 from . import resume_fill
-from .adapters import (_APPLIED, _CLOSED, Adapter, Blocked, Failed, Skip, already_applied_reason, click_through, dismiss_cookies,
-                       keep_posting)
+from .adapters import (_APPLIED, _CLOSED, Adapter, Blocked, Failed, Skip, Unconfirmed, already_applied_reason, click_through,
+                       dismiss_cookies, keep_posting)
 from .forms import _STATES, Snapshot, best_option, fill_field, is_empty, load_dropdown_options, norm, snapshot, visible_option_texts
 from .mail import Mailbox, _arrived, _close_name, _peek
 
@@ -37,6 +37,9 @@ _FORM_URL = re.compile(r"/apply/section/\d+")
 _MAINTENANCE = re.compile(r"(?i)currently undergoing (scheduled )?maintenance")
 _GONE = re.compile(r"(?i)job (posting )?(is )?no longer (available|posted)|this job (is|has been) (unavailable|closed|removed)|"
                    r"(position|requisition) (is )?(no longer|not) available|job (was )?not found")
+_HELD = re.compile(r"(?i)you previously applied for .{3,1500}? on (\d{1,2}/\d{1,2}/\d{4})\.? do you want to confirm your job application\?")
+_TROUBLE = re.compile(r"(?i)went wrong|\berrors?\b|try again|unable to|\bsorry\b|(could|can) ?no?.?t (be )?(confirm|complet|submit|process)")
+QUIET = 5  # seconds the page has to go on saying only "You already applied for this job"
 _MUST_TICK = "e => e.required || e.getAttribute('aria-required') === 'true' || !!(e.closest('label') && e.closest('label').querySelector('[class*=required]'))"
 _CONSENT = "#consent_prompt_submit:visible"   # Tealium's cookie banner: "Agree and Proceed"
 _REFUSED = "网站拒绝了这次操作（{status}），没有绕过，请手动投"
@@ -251,7 +254,7 @@ class Oracle(Adapter):
     SUBMIT = re.compile(r"(?i)^submit( application)?$")
 
     def open(self, page: Page, row, ctx, read) -> None:
-        refused = []
+        refused = self._refused
         page.on("response", lambda r: refused.append(r.status) if r.status in (401, 403, 429) and
                 re.search(r"recruitingCE(VerificationTokens|JobApplication|CandidateVerif)", r.url) else None)
         page.goto(row["url"], wait_until="domcontentloaded", timeout=45000)
@@ -294,8 +297,56 @@ class Oracle(Adapter):
                 self._wait(page, refused, left=PIN)
             else:
                 break
-        if not _FORM_URL.search(page.url):
+        # An employer says "You already applied for this job." at the form's own address, beside a chat window with a box to type in
+        told = _APPLIED.search(page.locator("body").inner_text()[:3000]) and not page.locator(".input-row:visible").count()
+        if told:  # its question may come after the heading, and so may the form
+            for _ in range(20):
+                if self.waits_for_yes(page) or page.locator(".input-row:visible").count():
+                    break
+                page.wait_for_timeout(250)
+            told = not page.locator(".input-row:visible").count()
+        if (told or not _FORM_URL.search(page.url)) and not self.waits_for_yes(page):
             self._explain(page)
+
+    # -------------------------------------------------------------- sent, but held back by the site
+
+    def finish_by_mail(self, page: Page, snap: Snapshot, ctx, since: datetime) -> bool:
+        """"You're almost done": an address the employer hasn't seen before is asked for its code only after Submit."""
+        if not page.locator(PIN).count():
+            return False
+        ctx.oracle_asked = since
+        self._refused.clear()
+        try:
+            self._give_code(page, ctx, self._refused)
+        except Failed as e:  # the page broke down after the code had been typed: it may have been taken
+            raise Unconfirmed(f"点了提交，填网站发来的验证码时页面出错，不确定申请交上没有，请查邮箱确认：{e}") from None
+        except Blocked as e:
+            raise Blocked(f"点了提交，但要填网站发来的验证码才算交上：{e}。申请没有交上，挂在网站上等确认") from None
+        self._confirming = True
+        return True
+
+    def waits_for_yes(self, page: Page) -> tuple[dict, str] | None:
+        """"You previously applied … on 12/25/2026. Do you want to confirm your job application?" REMOVE / CONFIRM → the button and the date."""
+        text = " ".join(page.locator("body").inner_text()[:3000].split())
+        if not (m := _HELD.search(text)):
+            return None
+        yes = [b for b in snapshot(page, None).buttons if re.fullmatch(r"(?i)confirm", b["text"].strip())]
+        return (yes[0], m.group(1)) if len(yes) == 1 else None
+
+    def say_yes(self) -> None:
+        self._confirming = True
+
+    def is_success(self, snap: Snapshot) -> bool:
+        if super().is_success(snap):
+            return not any(re.fullmatch(r"(?i)verify", b["text"].strip()) for b in snap.buttons)  # a thank-you over the boxes for the code
+        # the yes or the code given, the page may only stop asking. It also stops while it waits for the site's answer, and that can be a no
+        text = " ".join(snap.text.split())
+        asks = _HELD.search(text) or any(re.fullmatch(r"(?i)confirm|remove|verify", b["text"].strip()) for b in snap.buttons)
+        if not self._confirming or asks or self._refused or any(not _APPLIED.search(e) for e in snap.errors) or _TROUBLE.search(text[:3000]) or not _APPLIED.search(text[:3000]):
+            self._quiet_since = None
+            return False
+        self._quiet_since = self._quiet_since or time.monotonic()
+        return time.monotonic() - self._quiet_since >= QUIET
 
     # -------------------------------------------------------------- the form
 
@@ -304,6 +355,9 @@ class Oracle(Adapter):
         self._address_noted = False
         self._history: dict[str, int] = {}  # sections of past jobs / schools dealt with, and how many the resume has
         self._us = False                  # the applicant's phone is a U.S. one: "+1" is already right
+        self._refused: list[int] = []     # the server's own no to a code or an application
+        self._quiet_since: float | None = None  # since when the page has said nothing but "already applied"
+        self._confirming = False          # the yes to an application that was held back has been given
 
     def relevant(self, f: dict) -> bool:
         # reading a resume into the form adds and overwrites answers; the resume itself has its own box further down
@@ -512,6 +566,8 @@ class Oracle(Adapter):
                 page.keyboard.press("Tab")
                 page.wait_for_timeout(500)
                 changed = True
+        snapshot(page, None)  # the pick draws city, state and county anew, without the mark they are known by: County was then "corrected"
+        # to another one, which emptied the ZIP code or moved it to the next town's
         self._mine = {i for n in have if value(n) and (i := box(n).get_attribute("data-ja-id"))}
         if changed and not self._address_noted:
             self._address_noted = True
@@ -574,6 +630,8 @@ class Oracle(Adapter):
     def _explain(self, page: Page) -> None:
         text = page.locator("body").inner_text()[:4000]
         if (m := _APPLIED.search(text)):
+            if re.search(r"(?i)confirm your (job )?application", text) or page.get_by_role("button", name=re.compile(r"^\s*remove\s*$", re.I)).count():
+                raise Blocked("网站上有一份申请等着确认，程序没看懂它的问法：请本人看过再点 Confirm（不要点 Remove）")
             raise Skip(already_applied_reason(m.group(1) or ""))
         if _CLOSED.search(text):
             raise Skip("岗位已关闭或不再接受申请")
