@@ -29,7 +29,7 @@ import sponsor
 from jobagent import jd, rules
 
 DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
-SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "applicantpro", "clearcompany", "eightfold", "bamboohr", "greenhouse", "ashby")  # 程序会投的
+SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "applicantpro", "clearcompany", "eightfold", "bamboohr", "jazzhr", "dayforce", "greenhouse", "ashby")  # 程序会投的，其中三个最后要本人点一下（together.CLICK）
 LISTED = ("workday", "greenhouse", "ashby")  # 招聘页名单.json 里收的系统
 PARTIAL = ("cornerstone",)  # 数据集里的正文只有半截，“只收本科生”“要美国公民”常常不在里面
 STALE = 4  # 数据集几天没重新看过的，可能已经关了

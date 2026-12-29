@@ -30,7 +30,7 @@ from ..llm import LLM, Throttled
 from openai import RateLimitError
 from ..resume import default_kind
 from ..rules import blocked_company, csv_category, too_old
-from . import accounts, answers, audit, cover_letter, forms, pause, reuse, timing
+from . import accounts, answers, audit, cover_letter, forms, pause, person, reuse, timing
 from .adapters import (EDU_SCHOOL, OTHER_SCHOOL, Adapter, Blocked, Failed, Skip, Stalled, Unconfirmed, Walled, adapter_for, already_applied_reason, click_button,
                        close_cookie_window, home_page, looks_like_application, page_lines, press_through, settle)
 from .adapters import refused as _refused
@@ -89,6 +89,8 @@ class ApplyContext:
     guest_tried: bool = False                  # "Apply without an account" was pressed for this job
     resume_pdf: Path | None = None             # this job's resume file
     person_checks: int = 0                     # whole-page "are you human" checks a person passed for this job
+    person_turn: object = None                 # this window is the one the person may be called to (person.py)
+    started: float = 0                         # when this job was begun
     resume_step: bool = False                  # ... or on a first page that asks only for it
     posting: str = ""                          # the job description on the employer's own page, as shown today
     descriptions: dict = field(default_factory=dict)   # job id → the description the caller has on file
@@ -260,7 +262,7 @@ def _put(page: Page, f: dict, it, ctx: ApplyContext, row) -> str | None:
 
 
 def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: ApplyContext, resume_pdf: Path, qa: list) -> bool:
-    done, handled, typed = set(), set(), {}
+    done, handled, typed, stood = set(), set(), {}, {}
     refused = set()  # uploads the site didn't take: its "resume.pdf could not be processed" shows the file's name as well
     locked: dict[str, answers.Item] = {}  # boxes another answer switched off: asked again if they are ever open
     errors: dict[tuple, str] = {}  # question → what went wrong; answered right in a later pass, it is no error any more
@@ -346,6 +348,8 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         for it in plan.kept:
             if audit.correction(ctx, it.field) is None:
                 right_after_all(it.field)
+        stood |= {it.field["id"]: (it, next(n for n in range(len(qa) - 1, -1, -1) if (qa[n]["kind"], qa[n]["label"], qa[n].get("nth", 0)) == asks(it.field)))
+                  for it in plan.kept if it.field["kind"] != "file" and it.field.get("tags") is None and audit.correction(ctx, it.field) is None}
         retry, shut = [], []
         # "Did you graduate? No" hides the degree box and keeps what is in it, the site's own guess
         for it in sorted(plan.items, key=lambda it: (it.field["kind"] != "file", bool(_GRADUATED.search(it.field.get("label") or "")))):
@@ -469,7 +473,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                     q.update(value=said[-1]["value"], basis=said[-1]["basis"], error=None)
     if errors:
         raise Failed("必填项填写失败：" + "；".join([*errors.values()][:4]))
-    _refill_emptied(page, adapter, ctx, typed, qa)
+    _refill_emptied(page, adapter, ctx, typed, qa, stood)
     _note_switched_off(page, typed, qa)
     _match_education_to_schools(page, adapter, row, ctx, qa)
     return False
@@ -495,9 +499,11 @@ def _other_text(f: dict, shown) -> bool:
     return bool(meant) and meant not in now and now not in meant
 
 
-def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict, qa: list) -> None:
+def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict, qa: list, stood: dict | None = None) -> None:
     """What was entered is still on the page, and no other choice stands in its place. A suggested address picked in line 1 resets the boxes filled before it, some
-    of them a moment later. What stays empty is recorded so."""
+    of them a moment later. What stays empty is recorded so.
+    stood: what the page held already, and rightly: put back only when it is gone. ClearCompany keeps the address of the first application there but not
+    the country, and choosing that emptied the state."""
     asks = lambda f: (f.get("kind"), f.get("label"), f.get("nth", 0))  # noqa: E731
     for attempt in range(3):
         lost, now = [], forms.snapshot(page, adapter.root).fields
@@ -506,10 +512,12 @@ def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict
         # that shows above the school's once "Is current position?" is No got the school's
         asked = {asks(it.field): (it, n) for i, (it, n) in typed.items() if i not in here}
         for f in now:
-            it, n = typed.get(f["id"]) or asked.get(asks(f)) or (None, 0)
+            it, n = typed.get(f["id"]) or asked.get(asks(f)) or (stood or {}).get(f["id"]) or (None, 0)
             if it is None or it.value in ("", None, [], False) or f["label"] != it.field["label"]:
                 continue
             shown = qa[n].get("value", it.value)
+            if it is (stood or {}).get(f["id"], (None,))[0] and not forms.is_empty(f):
+                continue
             if forms.is_empty(f) or _other_choice(f, it, shown) or f["id"] not in typed and _other_text(f, shown):
                 lost.append((f, it, n))
         if not lost:
@@ -929,6 +937,8 @@ def _hand_over_code(page: Page, boxes: list[dict], since: datetime, ctx: ApplyCo
                 "看到确认页面之前不要关窗口", CODE_WAIT_SECONDS // 60)
     try:
         page.bring_to_front()
+        if sys.platform == "darwin":
+            bring_forward()  # else the thread that keeps the window hidden puts it away again at once
         if boxes:
             page.locator(f'[data-ja-id="{boxes[0]["id"]}"]').focus(timeout=1500)
     except PlaywrightError:
@@ -1193,6 +1203,31 @@ def _letters(v) -> str:
 
 def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list, shots: list, shot) -> Outcome | None:
     """None: that wasn't the last page after all (adapter.another_page): the next one wants filling."""
+    try:
+        # A check may come up after the click (Dayforce, SuccessFactors) and runs out in two minutes: this window's turn comes first.
+        # Where the box stood in the form and is ticked, another check is rare.
+        # Not at Greenhouse: there the unattended ones wait behind this one (_code_turn), and it asks for a code, not for a click.
+        if getattr(ctx, "headed", False) and not getattr(adapter, "emails_code", False) and forms.snapshot(page, None).captcha_box != "done":
+            person.take(page, ctx)
+        return _press_submit(page, adapter, sub, ctx, qa, shots, shot)
+    finally:
+        person.leave(ctx)
+
+
+_CHECKERS = re.compile(r"captcha|turnstile|challenges\.cloudflare|arkoselabs|google|gstatic|doubleclick|facebook|linkedin|bing\.|clarity|hotjar|analytics|sentry|newrelic|nr-data|datadog|segment\.|pendo|fullstory|qualtrics")
+
+
+def _check_is_up(snap: forms.Snapshot) -> bool:
+    """A check stands on the page and waits for the person. The form's own box, ticked, is still to be seen there while the site sends."""
+    return snap.captcha and not (snap.captcha_box == "done" and not any(re.search(r"captcha|cloudflare|arkose", f) and int(f.rsplit("x", 1)[1]) > 100 for f in snap.frames))
+
+
+def _went_out(sent: list[str]) -> list[str]:
+    """What the page has sent, the checks themselves and those who count visitors left out."""
+    return [s for s in sent if not _CHECKERS.search(urlsplit(s.split(" ", 1)[1]).netloc)]
+
+
+def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list, shots: list, shot) -> Outcome | None:
     timing.mark("点提交")
     ctx.code_active = False
     before = forms.snapshot(page, None)
@@ -1233,6 +1268,7 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
     deadline, code_done, waited_for_human, snap = time.time() + 30, False, False, None
     code_by_hand = False  # a person is typing the emailed code in the visible window
     mailed = False  # the link the site emailed has been opened
+    calls, asked_at = 0, sent  # how often the person was called, and how much the page had sent by then
     while time.time() < deadline:
         try:
             page.wait_for_timeout(2000)
@@ -1260,18 +1296,34 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
             shot("submitted")  # the proof; after an emailed code too, once the page no longer asks for or shows one
             ctx.code_active = coded
             return Outcome("submitted", "提交成功（看到确认页面）", qa, shots, before.url if ctx.code_active else page.url)
-        if snap.captcha:
+        if snap.captcha and (not ctx.headed or _check_is_up(snap)):
             if not ctx.headed:
                 shot("captcha")
                 if adapter.may_have_sent:
                     raise Unconfirmed("点了提交以后一直停在真人检查，不确定申请有没有发出去：先查邮箱，没有确认信再自己投")
                 raise Blocked("提交时出现人机验证（不会自动处理）：用 --headed 运行可以在窗口里自己完成，或手动投")
-            if not waited_for_human:
+            if not waited_for_human or getattr(ctx, "person_turn", None) is None and calls < 3:  # the site may ask once more
                 # never solved by the agent: a person completes it in the visible window, then we continue
                 shot("captcha")
+                try:
+                    person.take(page, ctx)
+                except Blocked:
+                    if adapter.is_success(forms.snapshot(page, None)):  # it went through while this window waited for its turn
+                        continue
+                    raise
                 timing.mark("等本人点")
                 _call_person(page, "出现人机验证：请在浏览器窗口里完成它（等待 5 分钟）")
+                calls, asked_at = calls + 1, len(net.sent)
                 waited_for_human, deadline = True, max(deadline, time.time() + 300)
+        elif waited_for_human and not needs_code and getattr(ctx, "person_turn", None):
+            # Passed, the form goes out at once. A check that is only gone has changed its pictures or run out by itself (two minutes)
+            own = accounts._registrable(urlsplit(page.url).netloc)
+            if any(accounts._registrable(urlsplit(s.split(" ", 1)[1]).netloc) == own for s in _went_out(net.sent[asked_at:])):
+                person.came()
+                person.leave(ctx)  # done with: the next window may come while this one waits for its confirmation
+        if not needs_code and not snap.captcha and (no := adapter.turned_away()):
+            shot("after-submit")
+            raise Failed(f"点了提交，网站没有收下，申请没有交上：{no}")
         if not code_by_hand and needs_code:
             if code_done:  # red text too: the page may still be sending
                 continue
@@ -1288,6 +1340,12 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
                         raise
                     raise Blocked(f"{e}。用 --headed 运行可在窗口里自己填写，或手动投") from None
                 log.warning("   %s", e)
+                try:
+                    person.take(page, ctx)
+                except Blocked:
+                    if isinstance(e, Unconfirmed):  # nobody is there to look, and it may be in: that must not be lost
+                        raise e from None
+                    raise
                 _hand_over_code(page, _code_boxes(snap, before_ids), since, ctx)
                 code_by_hand, deadline = True, time.time() + CODE_WAIT_SECONDS
     shot("after-submit")
@@ -1300,10 +1358,12 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
         _keep_code_page(page, ctx, snap, shots)
         said = f"（页面上的红字：{red}）" if (red := _red_text(snap)) else ""
         raise Unconfirmed(f"点了提交但填写验证码后没看到成功提示，请查邮箱确认{said}")
-    if waited_for_human and adapter.may_have_sent:
-        raise Unconfirmed("点了提交，真人检查 5 分钟内没有完成，不确定申请有没有发出去：先查邮箱，没有确认信再自己投")
-    if waited_for_human:
+    if waited_for_human and (snap and _check_is_up(snap) or not _went_out(net.sent[asked_at:])):
+        person.nobody_came()
+        if adapter.may_have_sent:
+            raise Unconfirmed("点了提交，真人检查 5 分钟内没有完成，不确定申请有没有发出去：先查邮箱，没有确认信再自己投")
         raise Blocked("人机验证 5 分钟内没有完成，申请没有提交，请手动投")
+    # passed, and the form went out: no "nothing was sent" from here on
     late, longest = time.time() + LATE_SECONDS, time.time() + COVER_SECONDS
     while snap and not [e for e in snap.errors if e not in before.errors] and time.time() < late:
         with contextlib.suppress(PlaywrightError):  # An employer's "Congratulations!" came in the 31st second
@@ -1330,13 +1390,23 @@ NEEDS_CLICK = ("表单里有“我是真人”的勾选框，只能你本人点�
 PERSON_WAIT = 300  # seconds a filled form waits for the person to tick the box
 
 
+_TO_THE_BOX = """() => {
+  const box = Array.from(document.querySelectorAll('iframe')).find((f) => /recaptcha|hcaptcha|turnstile|challenges\\.cloudflare/.test(f.src)
+    && f.getBoundingClientRect().height >= 60 && !f.closest('.grecaptcha-badge'));
+  if (box) box.scrollIntoView({block: 'center', behavior: 'instant'});
+}"""
+
+
 def _call_person(page: Page, what: str) -> None:
     """Bring the window forward and say so on the desktop (macOS): the person may be doing something else."""
     log.warning("   ⚠ %s", what)
     try:
+        page.evaluate(_TO_THE_BOX)  # always at the same place of the window: with many in a row the mouse can stay there
         page.bring_to_front()
         if sys.platform == "darwin":
             bring_forward()
+            if person.just_clicked():
+                return
             subprocess.run(["osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "投递：要你点一下" sound name "Ping"',
                             "-e", "end run", what], capture_output=True, timeout=10)
     except (PlaywrightError, OSError, subprocess.SubprocessError):
@@ -1350,15 +1420,18 @@ def _person_ticks_box(page: Page, adapter: Adapter, ctx: ApplyContext, shot) -> 
     if not ctx.headed:
         shot("captcha")
         raise Blocked(NEEDS_CLICK)
-    _call_person(page, f"{ctx.row['company']} 已填好，请在浏览器窗口里点“我是真人”（等 {PERSON_WAIT // 60} 分钟）。只点它，提交由程序来")
-    end = time.time() + PERSON_WAIT
-    while time.time() < end:
-        page.wait_for_timeout(1000)
-        try:
-            if forms.snapshot(page, adapter.root).captcha_box != "open":
-                return
-        except PlaywrightError:
-            break
+    with person.turn(page, ctx):
+        _call_person(page, f"{ctx.row['company']} 已填好，请在浏览器窗口里点“我是真人”（等 {PERSON_WAIT // 60} 分钟）。只点它，提交由程序来")
+        end = time.time() + PERSON_WAIT
+        while time.time() < end:
+            page.wait_for_timeout(400)
+            try:
+                if forms.snapshot(page, adapter.root).captcha_box != "open":
+                    person.came()
+                    return
+            except PlaywrightError:
+                break
+        person.nobody_came()
     raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有点“我是真人”，申请没有提交")
 
 
@@ -1375,18 +1448,23 @@ def _person_passes_check(page: Page, adapter: Adapter, ctx: ApplyContext, shot) 
         raise Walled("你过了验证，网站还是不让进，请手动投")
     ctx.person_checks += 1
     timing.mark("等本人点")
-    _call_person(page, f"{ctx.row['company']} 的网站要确认你是真人，请在浏览器窗口里过一下验证（等 {PERSON_WAIT // 60} 分钟）。过了以后程序接着填")
-    end = time.time() + PERSON_WAIT
-    while time.time() < end:
-        page.wait_for_timeout(1000)
-        try:
-            if not (snap := forms.snapshot(page, None)).captcha:
-                break
-            if _refused(page):
-                raise Blocked("网站拒绝访问（不会尝试绕过），请手动投")
-        except PlaywrightError:
-            continue  # the page is changing to the one behind the check
-    else:
+    with person.turn(page, ctx):
+        _call_person(page, f"{ctx.row['company']} 的网站要确认你是真人，请在浏览器窗口里过一下验证（等 {PERSON_WAIT // 60} 分钟）。过了以后程序接着填")
+        end, snap = time.time() + PERSON_WAIT, None
+        while time.time() < end:
+            page.wait_for_timeout(500)
+            try:
+                if not (snap := forms.snapshot(page, None)).captcha:
+                    person.came()
+                    break
+                if _refused(page):
+                    raise Blocked("网站拒绝访问（不会尝试绕过），请手动投")
+            except PlaywrightError:
+                continue  # the page is changing to the one behind the check
+        else:
+            person.nobody_came()
+            snap = None
+    if snap is None:
         raise Walled(f"{PERSON_WAIT // 60} 分钟内没有过真人验证，没有投")
     page.wait_for_timeout(2500)
     if _refused(page):
@@ -1440,7 +1518,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
     ctx.audit_settled, ctx.submit_clicked, ctx.code_active, ctx.guest_tried = {}, False, False, False
     ctx.part_sent, ctx.sections = False, set()
     resume_pdf = ctx.resume_pdf = resolve_file(ctx.profile, row, "resume", "")
-    ctx.dialog_upload, ctx.resume_step, ctx.posting, ctx.person_checks = False, False, "", 0
+    ctx.dialog_upload, ctx.resume_step, ctx.posting, ctx.person_checks, ctx.started = False, False, "", 0, time.time()
     ctx.checked, ctx.visited, ctx.binds, ctx.printed = reuse.load(ctx), [], [], {}
 
     def shot(tag: str) -> None:
@@ -1913,7 +1991,7 @@ class AlreadyRunning(RuntimeError):
 
 # Trial runs and submissions don't wait for each other: each has its own lock files (one per program that may run at the
 # same time) and browser folders.
-LANES = {"submit": (("apply.lock", "apply-2.lock", "apply-3.lock", "apply-4.lock", "apply-5.lock", "apply-6.lock"), "browser-profile"), "trial": (("apply-trial.lock",), "browser-profile-trial")}
+LANES = {"submit": (("apply.lock", *(f"apply-{n}.lock" for n in range(2, 11))), "browser-profile"), "trial": (("apply-trial.lock",), "browser-profile-trial")}
 
 
 def lane_of(mode: str) -> str:
@@ -1922,7 +2000,8 @@ def lane_of(mode: str) -> str:
 
 @contextmanager
 def _apply_lock(lane: str = "submit"):
-    """Four submitting programs at a time and one trial run. What they work on is kept apart by claim()."""
+    """Four submitting programs at a time, six more while the person is there to click, and one trial run. What they work on is
+    kept apart by claim()."""
     for name in LANES[lane][0]:
         f = (config.DATA_DIR / name).open("w")
         try:

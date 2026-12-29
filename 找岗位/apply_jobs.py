@@ -52,7 +52,7 @@ RESULT = {"submitted": board.DONE, "unconfirmed": board.UNSURE, runner.SUBMITTIN
 
 
 # 锁的名字，几把就是能同时跑几个。Workday 单独一路，它慢，不占别的网站那三路
-PLACES = {"投递": ("投递", "投递-2", "投递-3"), "Workday": ("投递-4",), "本人点": ("投递-5", "投递-6"), "试填": ("试填",)}  # 本人在时弹的窗口另有两路，不占自动投的
+PLACES = {"投递": ("投递", "投递-2", "投递-3"), "Workday": ("投递-4",), "本人点": tuple(f"投递-{n}" for n in range(5, 11)), "试填": ("试填",)}  # 本人在时弹的窗口另有六路，不占自动投的：六份同时在后台填，填好的一个一个弹
 
 
 def newest_code() -> float:

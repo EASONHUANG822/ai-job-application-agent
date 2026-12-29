@@ -159,6 +159,11 @@
       return { scope: ashbyGroup, members: Array.from(ashbyGroup.querySelectorAll('input[type="checkbox"]')),
                key: '|' + (ashbyGroup.dataset.jaId || tagId(ashbyGroup, 'g')) };
     }
+    // JazzHR does the same ("How did you hear about this position?" was seven required questions, Direct Agents); the question stands above them
+    const jazz = type === 'checkbox' && input.matches('.resumator-questionnaire-checkbox') && input.closest('.form-group');
+    if (jazz) {
+      return { scope: jazz, members: Array.from(jazz.querySelectorAll('.resumator-questionnaire-checkbox')), key: '|' + (jazz.dataset.jaId || tagId(jazz, 'g')) };
+    }
     // Oracle's boxes have no name: without their row, every box of the section was one question
     const row = !input.name && input.matches('.input-row__hidden-control') && input.closest('.input-row');
     if (row) {
@@ -678,7 +683,7 @@
     && !/size=invisible/.test(f.src);
   const captcha = frames.some((f) => (f.h > 100 && /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile|arkoselabs|funcaptcha/.test(f.src))
     || checkbox(f)) || fields.some((f) => /\bcaptcha\b/i.test(f.label)) ||
-    /just a moment|verify you are human|security check\b[\s\S]{0,200}\b(support id|client ip|ray id)|are you a robot|access (is temporarily restricted|denied)|unusual activity from your (device|network)|automated \(bot\) activity/i
+    /just a moment|verify you are human|security check\b[\s\S]{0,200}\b(support id|client ip|ray id)|additional security check is required|are you a robot|access (is temporarily restricted|denied)|unusual activity from your (device|network)|automated \(bot\) activity/i
       .test(document.title + ' ' + text(document.body).slice(0, 800));
 
   // An "I'm not a robot" box that belongs to the form: only a person may tick it. 'open' until it is

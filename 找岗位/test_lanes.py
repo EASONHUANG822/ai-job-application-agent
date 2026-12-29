@@ -1,4 +1,5 @@
 """试填和投递同时跑：不联网，不打开网页，用临时的总表。要紧的地方，另一边是真的另一个程序。"""
+import contextlib
 import fcntl
 import json
 import os
@@ -13,6 +14,7 @@ import pytest
 from test_board import apply_jobs, b, board, fake, job  # noqa: F401  先导入它：它把资料夹换成临时的
 from test_manager import PLAN, manager, put
 
+import together
 from jobagent import config, shared
 from jobagent.apply import runner
 
@@ -151,8 +153,11 @@ def test_submitting_goes_on_while_a_trial_run_is_open_and_the_other_way_round(b,
         with held(tmp_path, "投递-4"):  # 本人在，弹窗口投：另有两路，自动投开满了也进得去
             monkeypatch.setattr(sys, "argv", ["apply_jobs.py", "--submit", "--max", "9", "--headed", "--id", "nobody"])
             apply_jobs.main()
-            with held(tmp_path, "投递-5"), held(tmp_path, "投递-6"), pytest.raises(SystemExit, match="投递已经开满了"):
+            with contextlib.ExitStack() as all_six, pytest.raises(SystemExit, match="投递已经开满了"):
+                for place in apply_jobs.PLACES["本人点"]:
+                    all_six.enter_context(held(tmp_path, place))
                 apply_jobs.main()
+    assert len(apply_jobs.PLACES["本人点"]) == together.LANES and len(runner.LANES["submit"][0]) >= sum(len(p) for n, p in apply_jobs.PLACES.items() if n != "试填")
 
 
 def test_a_trial_result_is_on_the_board_before_the_batch_is_over(b, monkeypatch):  # noqa: F811

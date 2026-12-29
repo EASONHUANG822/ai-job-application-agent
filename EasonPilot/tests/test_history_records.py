@@ -133,6 +133,18 @@ def test_boxes_the_site_emptied_are_filled_again(site):  # noqa: F811
     assert page.input_value("#s") == "MI" and page.input_value("#k") == ""  # a tag box empties itself after every tag
 
 
+def test_what_the_page_held_is_put_back_when_it_goes(site):  # noqa: F811
+    """Ripken Baseball's second application: the state was there until the country was chosen."""
+    page = site("<form><label>State<select id=s><option></option><option>Michigan</option></select></label><label>City<input id=c></label></form>")
+    stood, qa = {}, []
+    for f in fields(page):
+        stood[f["id"]] = (SimpleNamespace(field=f, value="Michigan" if f["label"] == "State" else "Ann Arbor"), len(qa))
+        qa.append({"label": f["label"], "value": stood[f["id"]][0].value, "error": None})
+    page.fill("#c", "Ann Arbor, MI")  # the page's own way of writing it is left alone
+    runner._refill_emptied(page, Adapter(), job(), {}, qa, stood)
+    assert page.eval_on_selector("#s", "e => e.value") == "Michigan" and page.input_value("#c") == "Ann Arbor, MI" and not any(q["error"] for q in qa)
+
+
 def test_a_declined_answer_takes_the_lists_own_words(site):  # noqa: F811
     page = site("<form><label for=v>Veteran Status</label><button type=button id=v aria-haspopup=listbox onclick=\"l.hidden=false\">--</button></form>"
                 "<div role=listbox id=l hidden>" + "".join(f"<div role=option onclick=\"v.textContent='{t}';l.hidden=true\">{t}</div>" for t in

@@ -178,3 +178,73 @@ def test_closed_and_sign_in_first(page, monkeypatch):
     a, snap = at(page, '<h1>Sign in</h1><label for="m">Email</label><input id="m" type="email"><button>Continue</button><button>Sign in using Google</button><button>Create an account</button>')
     with pytest.raises(Blocked, match="登录或注册"):
         a.handle_auth(page, snap, SimpleNamespace(guest_tried=True))
+
+
+GUARD = """<title>www.careers.acme</title><h1>We'll be right back... Sorry for the inconvenience!</h1><p>www.careers.acme Additional security check is required</p>
+  <form><textarea name="h-captcha-response" style="display:none"></textarea><iframe title="widget" width="302" height="76"></iframe></form>"""
+
+
+def test_a_check_in_place_of_the_form_is_for_the_person(page, monkeypatch):
+    """It went down as "no form on the page" and would have been tried again."""
+    from jobagent.apply import runner
+    url, passed = "https://www.careers.acme/careers/job/446721365698", []
+    bodies = {"/careers/job/": "<h1>Data Intern</h1><p>Every hire passes a security check.</p><button>Apply now</button>", "/careers/apply": form(box("city", "City"))}
+    ctx = SimpleNamespace(qa=[], posting="", headed=False, person_checks=0, row={"url": f"{url}?ats=eightfold", "company": "Acme", "title": "Data Intern", "ats": "eightfold"})
+    page = page.context.browser.new_page()
+    page.route("**/*", lambda r: r.fulfill(content_type="text/html", body=next(b for k, b in bodies.items() if k in r.request.url) if passed or "/job/" in r.request.url else GUARD))
+    a = Eightfold()
+    a.open(page, ctx.row, ctx, forms.snapshot)
+    snap = forms.snapshot(page, None)
+    assert snap.captcha and not snap.captcha_box
+    with pytest.raises(adapters.Walled, match="本人"):  # nobody is watching: stop, and leave the job to the person
+        runner._person_passes_check(page, a, ctx, lambda tag: None)
+    ctx.headed = True
+    monkeypatch.setattr(runner, "_call_person", lambda page, what: (passed.append(1), page.goto(f"{url}?back")))
+    runner._person_passes_check(page, a, ctx, lambda tag: None)
+    assert [f["label"] for f in forms.snapshot(page, a.root).fields if f["kind"] == "text"] == ["City"] and "/careers/apply?pid=446721365698" in page.url
+    page.close()
+
+
+def answer(status, body):
+    return SimpleNamespace(status=status, ok=200 <= status < 300, json=lambda: body)
+
+
+@pytest.mark.parametrize("status, body, says", [
+    (200, {"data": {"success": True}}, ""), (200, {"success": True}, ""), (200, {"data": {}}, ""),  # neither yes nor no
+    (200, {"error": {"message": "You have already applied"}}, "already applied"), (400, {"message": "City is required"}, "City is required"),
+    (400, {}, "HTTP 400"), (502, {"message": "Bad gateway"}, ""),  # it may have been kept all the same
+    (403, {"error": {"message": "Recaptcha verification failed"}}, "请手动投")])
+def test_the_servers_own_answer_says_that_it_was_not_taken(status, body, says):
+    """A minute after the click its page looked as before, without a word, and nobody knew whether it was sent."""
+    a = Eightfold()
+    assert a.turned_away() == ""
+    a._answers = [answer(200, {"error": {"message": "an earlier one"}}), answer(status, body)]
+    assert says in a.turned_away() and bool(says) == bool(a.turned_away())
+
+
+def test_the_answer_is_picked_up_from_the_page(page):
+    ctx = SimpleNamespace(qa=[], posting="", headed=False, row={"url": "https://acme.eightfold.ai/careers/job/446721365698", "company": "Acme", "title": "Data Intern", "ats": "eightfold"})
+    page = page.context.browser.new_page()
+
+    def serve(r):
+        if "/submit" in r.request.url:
+            return r.fulfill(status=400, content_type="application/json", body='{"error": {"message": "City is required"}}')
+        r.fulfill(content_type="text/html", body="<h1>Data Intern</h1><button>Apply now</button>" if "/job/" in r.request.url else form(box("city", "City")))
+    page.route("**/*", serve)
+    a = Eightfold()
+    a.open(page, ctx.row, ctx, forms.snapshot)
+    assert not a.turned_away()
+    page.evaluate("fetch('/api/application/v2/submit?domain=acme.com', {method: 'POST', body: 'x'}).then((r) => r.text())")
+    assert a.turned_away() == "City is required"
+    page.close()
+
+
+def test_no_verdict_while_the_site_sends_the_form_again_after_the_code():
+    """Its first answer only asks for the emailed code. Once that is right the site sends the form again by itself: until then "not taken" would be wrong."""
+    a = Eightfold()
+    a._answers = [answer(400, {"error": {"emailVerificationRequired": True, "message": "Email verification required"}})]
+    assert a.turned_away() == ""
+    a._answers, a._asked = [answer(400, {"message": "City is required"})], 2
+    assert a.turned_away() == ""  # the second one is still on its way
+    a._answers.append(answer(400, {"message": "City is required"}))
+    assert a.turned_away() == "City is required"

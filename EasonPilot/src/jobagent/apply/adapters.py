@@ -658,6 +658,10 @@ class Adapter:
         """It is certain that the application is still here: nothing the page sent since the click can have been it."""
         return False
 
+    def turned_away(self) -> str:
+        """The site's server has answered that it did not take the application: what it said. "" when it took it or can't be told."""
+        return ""
+
     def another_page(self, page: Page) -> bool:
         """After the click that was taken for Submit: the form went on to one more page, so nothing has been sent yet."""
         return False

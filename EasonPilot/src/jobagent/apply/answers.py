@@ -1549,6 +1549,8 @@ _CLAIMS_VETERAN = re.compile(r"(?i)\bidentify as (a|one or more)\b.*veteran|\bi 
 def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | None:
     p = profile or config.profile()
     label = f.get("label", "")
+    if isinstance(value, list) and len(value) == 1:
+        value = value[0]  # JazzHR asks Yes / No with two boxes to tick: ["Yes"] went by every check here
     if re.search(r"(?i)veteran", label) and isinstance(value, str) and _CLAIMS_VETERAN.search(value) \
             and re.search(r"(?i)\bnot\b|\bnever\b|\bno\b", str(p["eeo"].get("veteran", ""))):
         return f"{label[:300]} → {value}"  # the applicant is not a veteran of any kind
@@ -2088,6 +2090,8 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                     out.items.append(Item(f, [], "default"))
                     continue
                 value = kept
+                if len(value) > 1 and {norm(v).split(" ")[0] for v in value} >= {"yes", "no"} and len(f.get("options") or []) <= 3:
+                    value = UNKNOWN  # both boxes of a Yes / No
             if value == UNKNOWN or (f.get("required") and value in ("", None, [], False)):
                 if f.get("required"):  # with the choices there are: the person asked can't see the form
                     real = [str(o)[:60] for o in f.get("options") or [] if not _PLACEHOLDER.match(str(o))]

@@ -1,3 +1,7 @@
+import threading
+import time
+from contextlib import closing
+
 from test_board import b  # noqa: F401  （先换成临时的资料夹，再导入别的）
 from test_manager import put
 
@@ -98,3 +102,62 @@ def test_nobody_at_the_window_is_known_by_every_wording():
     for said in ("人机验证 5 分钟内没有完成，申请没有提交", "5 分钟内没有过真人验证，没有投", "5 分钟内没有点“我是真人”，申请没有提交", "5 分钟内没有点登录页的“我是真人”"):
         assert together.AWAY.search(said)
     assert not together.AWAY.search("Acme 的验证邮件 3 分钟内没有收到")
+
+
+def settle(jid, status, reason=""):
+    with closing(board.Board()) as own:  # 每一路是另一个线程，各开各的
+        own.move(jid, status, "投递 agent", reason, only_from=(board.QUEUED,))
+
+
+def test_several_are_filled_at_once_but_never_two_of_one_company_or_of_a_site_that_takes_one(b):  # noqa: F811
+    """六路同时填：同一家公司、Workday 同一时间只有一份；全都投到，每个只投一次。"""
+    want = (("Acme", "bamboohr"), ("Acme", "bamboohr"), ("Globex", "jazzhr"), ("Initech", "workday"), ("Umbrella", "workday"), ("Hooli", "dayforce"))
+    jobs = [dict(b.get(put(b, f"job{n}", company=c, ats=a, url=f"https://{c}.wd5.myworkdayjobs.com/{n}"))) for n, (c, a) in enumerate(want)]
+    lock, busy, most, ran = threading.Lock(), [], [], []
+
+    def run(cmd):
+        r = next(j for j in jobs if j["id"] == cmd[-1])
+        with lock:
+            clash = [x["title"] for x in busy if x["company"] == r["company"] or x["ats"] == r["ats"] == "workday"]
+            busy.append(r), most.append(len(busy)), ran.append((r["id"], clash))
+        time.sleep(0.15)
+        with lock:
+            busy.remove(r)
+        settle(r["id"], board.DONE)
+    together.go(jobs, run, lanes=6)
+    assert sorted(ran) == sorted((j["id"], []) for j in jobs) and max(most) >= 3
+
+
+def test_no_lane_queues_for_a_system_that_is_full(b):  # noqa: F811
+    """网站限速同一个系统最多 4 份：第五路不去干等，投别的系统。"""
+    jobs = [dict(b.get(put(b, f"job{n}", company=f"Co{n}", ats="bamboohr" if n < 8 else "dayforce"))) for n in range(10)]
+    lock, busy, seen = threading.Lock(), [], []
+
+    def run(cmd):
+        r = next(j for j in jobs if j["id"] == cmd[-1])
+        with lock:
+            busy.append(r["ats"]), seen.append(tuple(busy))
+        time.sleep(0.15)
+        with lock:
+            busy.remove(r["ats"])
+        settle(r["id"], board.DONE)
+    together.go(jobs, run, lanes=6)
+    assert len(seen) == 10 and max(x.count("bamboohr") for x in seen) == 4 and "dayforce" in seen[5]
+
+
+def test_when_nobody_clicks_no_lane_takes_another_one(b):  # noqa: F811
+    jobs, ran = [dict(b.get(put(b, f"co{n}", ats="bamboohr"))) for n in range(8)], []
+
+    def run(cmd):
+        ran.append(cmd[-1])
+        time.sleep(0.1)
+        settle(cmd[-1], board.MANUAL, "5 分钟内没有点“我是真人”，申请没有提交")
+    together.go(jobs, run, lanes=3)
+    assert len(ran) == 3 and all(b.get(j)["status"] == board.MANUAL for j in ran)
+    assert {r["id"] for r in together.waiting(b, {**PLAN, "同一家公司一共最多": 5})} == {j["id"] for j in jobs}  # 都还在名单里
+
+
+def test_the_window_that_did_not_come_forward_counts_as_nobody_there(b):  # noqa: F811
+    import apply_jobs
+    from jobagent.apply import person
+    assert together.AWAY.search(person.AWAY) and apply_jobs.ONLY_PERSON.search(person.AWAY) and together.NEEDS_HIM.search(person.AWAY)

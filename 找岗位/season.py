@@ -33,11 +33,15 @@ JD_SUMMER = re.compile(
     r"(?i)\bsummer (?:of )?20\d\d|\b20\d\d summer|\bsummer (?:intern|analyst|associate|program|break|term|semester|month)|\b(?:this|the|over|next|a) summer\b"
     r"|\b(?:may|june)\b(?! 20(?:28|29))[^.]{0,45}\b(?:july|august|aug|september)\b|\b(?:start|begin)\w*[^.]{0,50}\b(?:may|june)\b[^.]{0,12}2027")
 # 每周不到 30 小时，又没提暑假
-JD_PART = re.compile(r"(?i)\bpart[- ]time,? (?:\w+ )?intern(?:ship)?\b|(?<![\d.–-])[12]\d(?:\s*(?:-|–|to)\s*[12]\d)?\+? hours (?:per|a|each) week")
+# 或者写明这份工作是兼职的
+JD_PART = re.compile(
+    r"(?i)(?<!not a )\bpart[- ]time,? (?:(?!(?:or|and|jobs?|work|roles?)\b)\w+ ){0,3}intern(?:ship)?\b|(?<=[.:] )part[- ]time schedule\b|(?<![\d.–-])[12]\d(?:\s*(?:-|–|to)\s*[12]\d)?\+? hours (?:per|a|each) week"
+    r"|(?<!there )\b(?:this|is) (?:is )?(?:an? )?(?:\w+,? )?part[- ]time\b,? (?:[\w-]+,? ){0,3}(?:position|role|job|opportunity|internship)\b"
+    r"|\b(?:type|schedule|status|arrangement)\W{1,4}part[- ]time\b(?! (?:employees|staff|workers|associates|team members))")
 
 
 # 提到学期中、每周几小时，但说的不是这份实习的时间：某公司提醒 CPT 学生、NLR 讲保险、某公司的套话；全职兼职都招、暑假能全职的也不算只在学期中
-_ASIDE = re.compile(r"(?i)in some countries|(?:limited|restricted) to part[- ]time|not eligible for|full[- ]time and part[- ]time|maximum of (?:3\d|40) hours|co-?op (?:opportunities|positions|terms) (?:may|can)"
+_ASIDE = re.compile(r"(?i)in some countries|(?:limited|restricted) to part[- ]time|not eligible for|full[- ]?time\W{1,3}(?:(?:and|or|to)\W{1,2})?part[- ]?time|part[- ]?time\W{1,3}(?:(?:and|or|to)\W{1,2})?full[- ]?time|maximum of (?:3\d|40) hours|co-?op (?:opportunities|positions|terms) (?:may|can)"
                     r"|\b(?:FT|full[- ]time) during (?:the |school )?(?:summer|breaks?)")
 # 圣路易斯和周边：日常实习只要这里的
 _LOCAL = re.compile(r"(?i)\b(?:st\.?|saint) ?louis\b(?! park)"

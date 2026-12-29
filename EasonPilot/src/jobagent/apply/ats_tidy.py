@@ -77,3 +77,7 @@ class TidyAdapter(Adapter):
         settle(page, 2000)
         dismiss_cookies(page, snapshot(page, None))
         self.tidy(page)
+
+    def after_check(self, page: Page, row, ctx, snapshot) -> None:
+        """The check stood in place of the posting or of the form: both are opened by address, as before it."""
+        self.open(page, row, ctx, snapshot)

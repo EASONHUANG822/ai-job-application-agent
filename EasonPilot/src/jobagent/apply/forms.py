@@ -1751,6 +1751,12 @@ def iso_date(value: str, kind: str) -> str | None:
     return f"{year}-{int(month):02d}" if kind == "month" else f"{year}-{int(month):02d}-{int(day or 15):02d}"
 
 
+def clock(v: str) -> str | None:
+    """"8:00 AM" as the browser's own time box wants it: "08:00". None for anything that isn't a time with AM or PM."""
+    m = re.fullmatch(r"(?i)(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap])\.?m\.?", v.strip())
+    return f"{int(m[1]) % 12 + 12 * (m[3].lower() == 'p'):02d}:{m[2] or '00'}" if m else None
+
+
 def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | None]) -> str | None:
     """Set one field. Returns an error message (instead of raising) when this field can't be set."""
     kind, loc = f["kind"], _loc(page, f["id"])
@@ -1769,6 +1775,8 @@ def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | 
                 return None
             if kind == "text":  # one line: the browser drops line breaks, and two bullets ran together (SuccessFactors)
                 value = " ".join(str(value).split("\n"))
+            if (t := clock(str(value))) and loc.get_attribute("type") == "time":  # hours for each weekday
+                value = t
             loc.fill(str(value), timeout=8000)
             if str(value) and not loc.input_value():
                 # Paylocity's "Available to Start" stayed empty and was recorded as filled: once the cursor is in it, it is

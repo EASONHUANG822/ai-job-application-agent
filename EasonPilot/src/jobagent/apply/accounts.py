@@ -29,7 +29,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from .. import config, shared
-from . import forms
+from . import forms, person
 
 log = logging.getLogger("jobagent")
 
@@ -406,12 +406,15 @@ def _leave_puzzle_to_person(page: Page, ctx, site: Site) -> None:
     if not ctx.headed:
         raise Blocked(f"{site.name} 弹出了拼图验证，程序不做，只能你本人来：用 --headed 运行，在窗口里做一下，剩下的程序接着做")
     from .runner import PERSON_WAIT, _call_person
-    _call_person(page, f"{site.name} 要你做一下拼图验证（等 {PERSON_WAIT // 60} 分钟）。只做它，别的由程序来")
-    end = time.time() + PERSON_WAIT
-    while _puzzled(page, site):
-        if time.time() > end:
-            raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有做完 {site.name} 的拼图验证，没有登录或注册，也没有提交")
-        page.wait_for_timeout(1000)
+    with person.turn(page, ctx):
+        _call_person(page, f"{site.name} 要你做一下拼图验证（等 {PERSON_WAIT // 60} 分钟）。只做它，别的由程序来")
+        end = time.time() + PERSON_WAIT
+        while _puzzled(page, site):
+            if time.time() > end:
+                person.nobody_came()
+                raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有做完 {site.name} 的拼图验证，没有登录或注册，也没有提交")
+            page.wait_for_timeout(500)
+        person.came()
     page.wait_for_timeout(3000)
 
 
@@ -430,15 +433,18 @@ def human_check(page: Page, ctx, site: Site) -> None:
         raise Blocked(f"{site.name} 的登录页有人机验证，只能你本人点：用 --headed 运行，在窗口里点一下，剩下的程序接着做" if snap.captcha_box == "open"
                       else "遇到人机验证或网站拒绝自动访问（不会尝试绕过），请手动投")
     from .runner import PERSON_WAIT, _call_person
-    _call_person(page, f"{ctx.row['company']} 的登录页要你点一下“我是真人”（等 {PERSON_WAIT // 60} 分钟）。只点它，登录由程序来")
-    end = time.time() + PERSON_WAIT
-    while time.time() < end:
-        page.wait_for_timeout(1000)
-        try:
-            if forms.snapshot(page, None).captcha_box == "done":
-                return
-        except PlaywrightError:
-            break
+    with person.turn(page, ctx):
+        _call_person(page, f"{ctx.row['company']} 的登录页要你点一下“我是真人”（等 {PERSON_WAIT // 60} 分钟）。只点它，登录由程序来")
+        end = time.time() + PERSON_WAIT
+        while time.time() < end:
+            page.wait_for_timeout(500)
+            try:
+                if forms.snapshot(page, None).captcha_box == "done":
+                    person.came()
+                    return
+            except PlaywrightError:
+                break
+        person.nobody_came()
     raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有点登录页的“我是真人”，没有登录，也没有提交")
 
 

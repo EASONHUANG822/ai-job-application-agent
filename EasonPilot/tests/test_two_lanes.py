@@ -98,8 +98,8 @@ def test_a_trial_run_does_not_hold_up_a_submission_nor_the_other_way_round(home,
     done = _fake(monkeypatch)
     with Other(home, "x = runner._apply_lock('submit'); x.__enter__()"):
         assert _go(home, [b]) and done == ["Beta"]
-        with contextlib.ExitStack() as held, pytest.raises(runner.AlreadyRunning, match="投递"):  # four at a time and two windows for him, no seventh
-            for _ in range(5):
+        with contextlib.ExitStack() as held, pytest.raises(runner.AlreadyRunning, match="投递"):  # four at a time and six windows for him, no eleventh
+            for _ in range(9):
                 held.enter_context(runner._apply_lock("submit"))
             _go(home, [b], "submit")
 

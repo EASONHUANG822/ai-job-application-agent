@@ -27,6 +27,7 @@ GONE = re.compile(r"(?i)didn.t find any relevant jobs|(?<!until the )(?<!until t
 CLOSES_IN = 15000  # ms the privacy window may take to go away once it was agreed to
 CHECK_MAIL = re.compile(r"check your e-?mail|one-time code|6-digit code", re.I)
 SENT = re.compile(r"(?i)\byour application is submitted\b")
+SUBMIT = re.compile(r"/api/(application/v2/submit|agencies/[^?]*/apply)\b")
 SIGN_IN = re.compile(r"(?i)^(sign in|log ?in|continue with (e-?mail|google|linkedin)|create (an )?account)$")
 
 
@@ -63,6 +64,39 @@ class Eightfold(TidyAdapter):
         if (told.length) did = set(box, 'data-ja-terms', told.join(' ')) || did;
       }
       return did;"""
+
+    def open(self, page: Page, row, ctx, snapshot) -> None:
+        if not hasattr(self, "_answers"):
+            self._answers: list = []
+            self._asked = 0
+            page.on("request", lambda r: setattr(self, "_asked", self._asked + (r.method == "POST" and bool(SUBMIT.search(r.url)))))
+            page.on("response", lambda r: self._answers.append(r) if r.request.method == "POST" and SUBMIT.search(r.url) else None)
+        super().open(page, row, ctx, snapshot)
+
+    def turned_away(self) -> str:
+        """Why the application wasn't taken stands on the page for five seconds and is gone: Plexus's page looked as before the
+        click, and nobody could tell what had happened. The server's own answer says it."""
+        if not (last := (getattr(self, "_answers", None) or [None])[-1]) or last.status >= 500:  # a server that broke down may have it all the same
+            return ""
+        if getattr(self, "_asked", 0) > len(self._answers):
+            return ""  # sent once more, by the site itself: that one has no answer yet
+        try:
+            said = last.json()
+        except (PlaywrightError, ValueError):
+            return ""
+        data = said.get("data") if isinstance(said, dict) else None
+        if not isinstance(said, dict) or said.get("success") or isinstance(data, dict) and data.get("success"):
+            return ""
+        error = said.get("error")
+        if isinstance(error, dict) and error.get("emailVerificationRequired"):
+            return ""  # it asks for the emailed code first and sends the form again by itself once that is right
+        why = (error.get("message") if isinstance(error, dict) else error) or said.get("message") or ""
+        log.info("   网站对提交的回答：HTTP %s，%s，%s", last.status, "、".join(sorted(said))[:120], str(why)[:200])
+        if not why and last.ok:
+            return ""  # neither yes nor no
+        if re.search(r"(?i)captcha|robot|\bbot\b|automated", str(why)):
+            return f"它的后台把这次提交当成了程序（{str(why)[:120]}），请手动投"
+        return str(why)[:200] or f"HTTP {last.status}"
 
     def relevant(self, f: dict) -> bool:
         """"Save my answers for future applications" is the site's own offer (ticked from the start), no question of the employer's."""

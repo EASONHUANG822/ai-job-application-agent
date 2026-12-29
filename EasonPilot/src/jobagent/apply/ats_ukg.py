@@ -13,7 +13,7 @@ import time
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
-from . import accounts
+from . import accounts, person
 from .adapters import Blocked, settle
 from .ats_ukg_form import UKGForm
 from .forms import Snapshot
@@ -63,23 +63,29 @@ class UKG(UKGForm):
         accounts.keep_picture(page, here)  # now: the person may press the button themselves
         from .runner import PERSON_WAIT, _call_person
         token = page.locator(_TOKEN).first
-        if token.count() and not token.input_value():
-            _call_person(page, f"{ctx.row['company']}：注册的最后一页要你点一下人机验证（等 {PERSON_WAIT // 60} 分钟）。只点它，别的由程序来")
-        end = time.time() + PERSON_WAIT
-        go = page.locator(_AUTO.format("submit-button")).first
-        while time.time() < end:
-            try:
-                if not re.search(r"(?i)/AuthCode/Register\b", page.url):
-                    break  # the person pressed the button too
-                if (not token.count() or token.input_value()) and "disabled" not in (go.get_attribute("class") or ""):
-                    go.click()
-                    settle(page, 4000)
-                    break
-                page.wait_for_timeout(1000)
-            except PlaywrightError:
-                settle(page, 2000)
-        else:
-            raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有点人机验证，{here.name} 的账号没有建好")
+        try:
+            if token.count() and not token.input_value():
+                person.take(page, ctx)
+                _call_person(page, f"{ctx.row['company']}：注册的最后一页要你点一下人机验证（等 {PERSON_WAIT // 60} 分钟）。只点它，别的由程序来")
+            end = time.time() + PERSON_WAIT
+            go = page.locator(_AUTO.format("submit-button")).first
+            while time.time() < end:
+                try:
+                    if not re.search(r"(?i)/AuthCode/Register\b", page.url):
+                        break  # the person pressed the button too
+                    if (not token.count() or token.input_value()) and "disabled" not in (go.get_attribute("class") or ""):
+                        person.came()
+                        go.click()
+                        settle(page, 4000)
+                        break
+                    page.wait_for_timeout(500)
+                except PlaywrightError:
+                    settle(page, 2000)
+            else:
+                person.nobody_came()
+                raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有点人机验证，{here.name} 的账号没有建好")
+        finally:
+            person.leave(ctx)
         if re.search(r"(?i)/AuthCode/Register\b", page.url):
             raise Blocked(f"{here.name} 的账号没有建好：" + "；".join(self._errors(page))[:200])
         accounts.remember(here, address, "程序注册，本人点了人机验证")

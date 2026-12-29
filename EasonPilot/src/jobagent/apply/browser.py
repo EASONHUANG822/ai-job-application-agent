@@ -149,9 +149,11 @@ class BrowserSession:
 
     def _stay_hidden(self) -> None:
         """A tab that a site opens by itself brings Chrome forward: hide it again at once."""
-        while not self._over.wait(0.1) and not self.called:
-            if front_pid() == self.pid:
+        while not self._over.wait(0.1):
+            if not self.called and front_pid() == self.pid and not self.called:
                 hide(self.pid)
+                if self.called:  # called for the person just now, while it was being hidden
+                    _in_front(self.pid)
 
     def new_page(self) -> Page:
         if not self.behind:
@@ -216,8 +218,20 @@ def bring_forward() -> None:
     """The window the person has to click in, in front of everything: Burford's stood behind the chat for its two minutes."""
     for window in shown:
         window.called = True
-        subprocess.run(["osascript", "-e", 'tell application "System Events" to set frontmost of '
-                        f"(first process whose unix id is {window.pid}) to true"], capture_output=True, timeout=5)
+        _in_front(window.pid)
+
+
+def _in_front(pid: int) -> None:
+    subprocess.run(["osascript", "-e", 'tell application "System Events" to set frontmost of '
+                    f"(first process whose unix id is {pid}) to true"], capture_output=True, timeout=5)
+
+
+def put_away() -> None:
+    """The click is made: the window goes back behind, and the program does the rest there."""
+    for window in shown:
+        if window.called:
+            window.called = False
+            hide(window.pid)
 
 
 def hide(pid: int) -> None:
