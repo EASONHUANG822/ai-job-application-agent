@@ -27,7 +27,7 @@ import manager  # noqa: E402
 
 NEEDS_HIM = re.compile(r"真人|人机验证|安全检查|Verify you are human")
 HOPELESS = {"jobvite", "lever", "oracle", "smartrecruiters", "icims", "workable"}  # workable：本人点了也过不去，一份没成过
-CLICK = {"dayforce", "bamboohr", "jazzhr"}  # 试填都能到底，只差提交时本人点一下
+CLICK = {"bamboohr", "jazzhr"}  # 表里有“我不是机器人”的框，要本人点；Dayforce 没有，自动投，弹了验证的才留给本人
 ONE = {"workday", "oracle"}  # 自己定了一家一家来的，几路同时排它只会空等
 LANES = 6  # apply_jobs.PLACES["本人点"] 有几路
 SAME = 4  # 同一个招聘系统同时最多几份：总管计划.yaml 的“网站限速”就是 4，多派的只会占着岗位干等，不如去投别的系统

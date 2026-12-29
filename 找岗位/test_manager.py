@@ -270,9 +270,9 @@ def test_a_blocked_system_rests_until_its_time(b):  # noqa: F811
 
 
 def test_what_only_waits_for_his_click_is_not_ready(b):  # noqa: F811
-    """试填到底的 BambooHR、Dayforce 要他本人点“我是真人”，自动投不碰，不能算进“马上能投”。"""
+    """试填到底的 BambooHR、JazzHR 要他本人点“我是真人”，自动投不碰，不能算进“马上能投”。"""
     done = "12-28 20:00 试填完成，没有提交"
-    put(b, "gh"), put(b, "gh2", trial=done, company="Two"), put(b, "bam", ats="bamboohr", trial=done, company="Three"), put(b, "day", ats="dayforce", trial=done, company="Four")
+    put(b, "gh"), put(b, "gh2", trial=done, company="Two"), put(b, "bam", ats="bamboohr", trial=done, company="Three"), put(b, "jazz", ats="jazzhr", trial=done, company="Four")
     put(b, "queued", ats="workday", company="Five", status=board.QUEUED)
     assert len(manager.pick(b, PLAN, 9, trial="go")) == 4 and manager.ready(b, PLAN) == 3
 
@@ -343,6 +343,9 @@ def test_one_careers_page_is_one_company(b):  # noqa: F811
     for url in ("https://job-boards.greenhouse.io/embed/job_app?for=acme&token=1", "https://job-boards.eu.greenhouse.io/acme/jobs/1", "https://jobs.ashbyhq.com/Acme/1-2"):
         assert manager.employer({"company": "X Inc", "url": url}) == {"x", "招聘页 acme"}
     assert manager.employer({"company": "X", "url": "https://x.wd1.myworkdayjobs.com/a"}) == manager.employer({"company": "X", "url": "https://wd5.myworkdaysite.com/recruiting/x/jobs/job/1"}) == {"x", "招聘页 workday x"}
+    # 几家公司 Group；网址只有招聘系统自己的，不算
+    assert manager.employer({"company": "X", "url": "https://jobs.dayforcehcm.com/en-US/ibx/candidateportal/jobs/1"}) == manager.employer({"company": "X", "url": "https://jobs.dayforcehcm.com/IBX/CANDIDATEPORTAL/jobs/2"}) == {"x", "招聘页 dayforce ibx"}
+    assert manager.employer({"company": "X", "url": "https://jobs.dayforcehcm.com/en-US"}) == {"x"}
     # 公司自己的招聘网站：几家公司是同一家；招聘系统自己的网址大家共用，不算
     assert manager.employer({"company": "X", "ats": "successfactors", "url": "https://careers.x.com/job/1/"}) == {"x", "网站 careers.x.com"}
     assert manager.employer({"company": "X", "ats": "icims", "url": "https://x.icims.com/jobs/1/job"}) == {"x"}

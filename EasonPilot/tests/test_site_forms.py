@@ -544,3 +544,28 @@ def test_an_island_state_is_no_island_of_the_united_states():
     assert forms.best_option("Rhode Island", ["US - Missouri", "US - Rhode Island"]) == "US - Rhode Island"
     assert forms.best_option("New York", ["US - Austin", "US - Long Island, New York"]) == "US - Long Island, New York"
     assert forms.best_option("Virgin Islands (U.S.)", ["Virgin Islands, British", "U.S. Virgin Islands"]) == "U.S. Virgin Islands"
+
+
+LINGERING = """<style>ul { position: absolute; left: 400px; margin: 0; list-style: none } .row { height: 60px }</style>
+<script>
+  // Eightfold: a list that was shut is drawn for another 0.2 s (here 0.4, for a busy computer), and the next one comes only after that
+  function box(e, words) {
+    const id = e.getAttribute('aria-controls'), old = document.getElementById(id);
+    if (e.getAttribute('aria-expanded') === 'true' || old) return;
+    setTimeout(() => { e.setAttribute('aria-expanded', 'true'); document.querySelectorAll('ul').forEach((u) => u.remove());
+      const ul = document.createElement('ul'); ul.id = id; ul.setAttribute('role', 'listbox'); ul.innerHTML = words.map((w) => `<li role=option>${w}</li>`).join('');
+      e.after(ul); }, 400);
+  }
+  addEventListener('keydown', (k) => { if (k.key !== 'Escape') return;
+    for (const ul of document.querySelectorAll('ul')) { setTimeout(() => ul.previousElementSibling?.setAttribute('aria-expanded', 'false'), 20); setTimeout(() => ul.remove(), 400); } });
+</script>""" + "".join(f"""<div class=row><label id=l{n}>{ask}*</label><br><input role=combobox aria-labelledby=l{n} aria-expanded=false aria-controls=list-{n}
+  aria-required=true readonly onclick='box(this, {words})'></div>""" for n, (ask, words) in enumerate([
+    ("Willing to be screened?", '["Yes", "No"]'), ("Sex", '["Male", "Female", "I do not wish to self-identify"]'), ("Clearance", '["None", "Secret"]'), ("Education", '["Bachelor", "Master"]')]))
+
+
+def test_a_list_still_fading_out_is_not_the_next_ones(site):
+    """Lockheed on Eightfold: "Sex" was read as "Yes / No", and every third box couldn't be opened at all."""
+    page = site(LINGERING)
+    fields = forms.snapshot(page, None).fields
+    forms.load_dropdown_options(page, fields)
+    assert [f.get("options") for f in fields] == [["Yes", "No"], ["Male", "Female", "I do not wish to self-identify"], ["None", "Secret"], ["Bachelor", "Master"]]

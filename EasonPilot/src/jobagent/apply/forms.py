@@ -148,6 +148,12 @@ def _close_left_open(page: Page) -> None:
         page.wait_for_timeout(100)
 
 
+# ja-stays: a list that some sites keep in the page while it's shut, only invisible, or always in view: waited for once, not at every Escape
+_STILL_DRAWN_JS = """() => { const boxes = [...document.querySelectorAll('[role="listbox"][id]:not([data-ja-stays])')].filter((l) => l.getClientRects().length)
+    .map((l) => document.querySelector(`[role="combobox"][aria-controls="${CSS.escape(l.id)}"]`)).filter(Boolean);
+  return !boxes.length ? '' : boxes.some((b) => b.getAttribute('aria-expanded') === 'false') ? 'shut' : 'open'; }"""
+
+
 def close_list(page: Page) -> None:
     """Escape, so that no dropdown stays open over the next field. In a closed box of the older react-select it clears the
     choice instead: an employer's University, Degree and Field of Study were empty again after every pick."""
@@ -155,6 +161,13 @@ def close_list(page: Page) -> None:
     if page.evaluate("() => { const box = document.activeElement && document.activeElement.closest('.Select');"
                      " return !box || box.classList.contains('is-open'); }"):
         page.keyboard.press("Escape")
+    # Eightfold draws its list for another 0.2 s: a pointer that comes over it by then keeps it open, on top of the next box
+    for n in range(10):
+        if not (drawn := page.evaluate(_STILL_DRAWN_JS)) or drawn == "open" and n > 1:  # one that Escape doesn't shut isn't waited for
+            break
+        page.wait_for_timeout(50)
+    else:
+        page.evaluate("() => document.querySelectorAll('[role=\"listbox\"][id]').forEach((l) => l.getClientRects().length && (l.dataset.jaStays = '1'))")
 
 
 _NAMES_A_FIELD = re.compile(r"(master|bachelor|associate|doctor|ms|msc|bs|bsc|ma|ba|m s|b s)s?( s)?\b( of [a-z]+| degree)*( (m|b) ?(s|sc|a)\b)?( degree)? in "
@@ -460,8 +473,28 @@ def holds(page: Page, f: dict) -> str:
         return ""
 
 
+# A box that is still shut, whose own list isn't there, beside a list that is: that list is another question's
+_LIST_OF_ANOTHER_JS = """(e) => { const own = (e.getAttribute('aria-controls') || '').trim();
+  return !!own && e.getAttribute('aria-expanded') === 'false' && !document.getElementById(own)
+    && [...document.querySelectorAll('[role="listbox"][id]:not([data-ja-stays])')].some((l) => l.getClientRects().length  // a list of picked items is nobody's
+      && document.querySelector(`[role="combobox"][aria-controls="${CSS.escape(l.id)}"]`)); }"""
+
+
 def _open_box(loc, timeout: int) -> None:
-    """Click a dropdown. When the widget draws its own value or placeholder over its input (Paylocity's "Select a
+    """Click a dropdown, and wait until the list of the one before it has gone: Eightfold takes 0.2 s to draw it away, and Lockheed's
+    "Sex" was read as "Yes / No", the answers of the question above it."""
+    _click_box(loc, timeout)
+    try:
+        for _ in range(20):
+            if not loc.evaluate(_LIST_OF_ANOTHER_JS, timeout=1000):
+                break
+            loc.page.wait_for_timeout(50)
+    except PlaywrightError:
+        pass
+
+
+def _click_box(loc, timeout: int) -> None:
+    """When the widget draws its own value or placeholder over its input (Paylocity's "Select a
     state"), the input can't be hit: click the widget around it. Anything else in the way still raises."""
     around = loc.locator('xpath=ancestor::*[@aria-haspopup="listbox" or contains(@class, "Select-control") or '
                          'contains(@class, "ant-select-selector")][1]')  # An employer's input is 5px wide, under the value

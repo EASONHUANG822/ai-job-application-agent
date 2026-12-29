@@ -188,7 +188,7 @@ def test_jobs_found_between_rounds_go_out_right_away(r, monkeypatch):
     monkeypatch.setattr(manager, "busy", lambda name: state["busy"]), monkeypatch.setattr(manager, "auto_block", lambda b, p: state["block"])
     monkeypatch.setattr(manager, "pick", lambda b, p, n, trial: state["new"]), monkeypatch.setattr(rounds, "waiting", lambda r: r.get("why", ""))
     monkeypatch.setattr(manager, "after_maintenance", lambda b: 0)
-    look, go = ["refill"], ["auto", "--only-ats", rounds.MAIN[0], "--chrome", "ashby"]
+    look, go = ["refill"], ["auto", "--only-ats", rounds.MAIN[0], "--chrome", "ashby", "dayforce"]
     rounds.save(workday_after=9e12)  # Workday 那一路单独测
     assert r.between(10_000) == "接着投" and [c[1:] for c in r] == [look, go]
     assert r.between(10_020) == "" and len(r) == 2  # 每 20 秒看一次：还是同样那几个就不重复叫
