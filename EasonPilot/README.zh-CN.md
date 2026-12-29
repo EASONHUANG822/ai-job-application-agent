@@ -335,6 +335,7 @@ sources/（公开岗位列表）─▶ rules.py（硬性过滤）─▶ screen.p
 | sponsorship 问法靠英文关键词识别，少见的措辞可能分错类。 | 每份试运行都核对这一题。 |
 | Greenhouse 的邮箱取码（包括“确认你是真人”的提示）2026-12-23 在 5 次真实提交里都填对了。验证码不明确、收不到信或页面有 CAPTCHA 时需要你接手。 | 加 `--headed` 运行，窗口会等 10 分钟，由你填码并提交。申请邮箱为 Gmail 时会在默认浏览器打开近期邮件搜索。设置 `applying.open_code_search: false` 可关闭此行为。 |
 | 较小的系统（Cornerstone、Pinpoint、Teamtailor、ApplicantPro、ClearCompany、eightfold、Avature）每家公司的表都不一样。 | 每家新公司的第一份都看一遍，尤其是推荐人那几格。 |
+| Knorr-Bremse（`careers.knorr-bremse.com`）程序能自动投一份；之后那个网站有了你的资料，会要求登录。 | 这家的其他岗位自己打开链接投。 |
 | 挡住按钮的 Cookie 提示会被关掉；同时要你同意条款、仲裁或营销的，程序不会点同意，可能就停在那里。 | 自己打开链接投。 |
 | 有些网站（Teamtailor）要点它发来的邮件里的链接，申请才算交上。程序读得到邮箱就会去点。 | 程序读不到邮箱时，自己点一下那封邮件里的链接。 |
 | 少数默认规则还是按计算机专业写的，例如 AI 专业找不到时会选 Computer Science。 | 设置 `field_alternatives`。 |
