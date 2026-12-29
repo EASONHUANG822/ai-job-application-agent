@@ -248,6 +248,27 @@ def test_refill_stops_at_target_or_when_nothing_is_left(b, monkeypatch):
     assert find_jobs.refill(b, {"低于多少个就去找": 50, "补到多少个": 60}, 0) == 40 and b.ammo() == 20  # 用完了，差 40 个
 
 
+def test_the_lists_are_pulled_although_applications_go_out_all_day(tmp_path, monkeypatch):
+    """每投一份，那个岗位的“最近看到”就更新一次，补货于是以为榜单是新的，两天没拉。"""
+    import find_jobs
+    from datetime import datetime, timedelta
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(find_jobs, "AUTOAPPLY", tmp_path)
+    ran, ago = [], lambda **k: (datetime.now() - timedelta(**k)).isoformat(timespec="seconds")
+    monkeypatch.setattr(find_jobs.subprocess, "run", lambda cmd, **k: ran.append(cmd[1:]) or type("R", (), {"returncode": 0})())
+    with closing(DB(tmp_path / "data/jobagent.db")) as db:
+        for n, (source, seen) in enumerate((("Manual", ago(minutes=1)), ("Simplify", ago(days=2)))):
+            jid = job_id(url := f"https://boards.greenhouse.io/acme/jobs/{n}")
+            db.upsert(Posting(source=source, company="Acme", title="Data Intern", url=url))
+            db.conn.execute("UPDATE jobs SET last_seen = ?, screened_at = ? WHERE id = ?", (seen, ago(minutes=1), jid))
+        db.commit()
+        assert find_jobs.pull_if_stale() == "已拉取新列表" and ran == [["fetch"]]  # 刚投过一份（一分钟前），照样拉；只下载
+        db.conn.execute("UPDATE jobs SET last_seen = ? WHERE source = 'Simplify'", (ago(minutes=20),)), db.commit()
+        assert "不用再拉" in find_jobs.pull_if_stale() and len(ran) == 1
+        db.conn.execute("UPDATE jobs SET last_seen = ?, screened_at = ?", (ago(hours=13),) * 2), db.commit()
+        assert find_jobs.pull_if_stale() == "已拉取新列表" and ran[-1] == ["run", "--limit", "60"]
+
+
 def test_refill_takes_workday_only_where_the_program_gets_in(b, monkeypatch):
     """补货不拿 Workday，进得去的 wd12 也一直被压着。"""
     import find_jobs

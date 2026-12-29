@@ -511,16 +511,16 @@ def finish(b: board.Board, source: Path | None = None, limit: int | None = None)
 # ------------------------------------------------------------------ 补货
 
 def pull_if_stale(hours: float = 1, screen: float = 12) -> str:
-    """公开榜单超过一小时没更新就拉一次（只下载，不用大模型）；超过半天没筛选过，连筛选一起做。都不投递。别人正在用它筛选时不去抢。
-    原来 12 小时才拉一次，新岗位最久要等半天才看得到。"""
+    """公开榜单超过一小时没更新就拉一次（只下载，不用大模型）；超过半天没筛选过，连筛选一起做。都不投递。
+    原来 12 小时才拉一次，新岗位最久要等半天才看得到。
+    新不新只看榜单里的岗位：我们自己放进去、每投一份就更新时间的（Manual）不算。算进去的话，一直在投就一直以为榜单是新的，
+ 起两天没拉过，补拉一次多出 1204 个。正在筛选、正在投也照拉：只下载，几秒钟。"""
     db = sqlite3.connect(f"file:{AUTOAPPLY / 'data/jobagent.db'}?mode=ro", uri=True, timeout=30)
-    seen, screened = db.execute("SELECT MAX(last_seen), MAX(screened_at) FROM jobs").fetchone()
+    seen, screened = db.execute("SELECT MAX(CASE WHEN source != 'Manual' THEN last_seen END), MAX(screened_at) FROM jobs").fetchone()
     db.close()
     age = lambda t: (datetime.now() - datetime.fromisoformat(t)).total_seconds() if t else 9e9  # noqa: E731
     if age(seen) < hours * 3600:
         return "列表是新的，不用再拉"
-    if age(screened) < 300:
-        return "另一个任务正在筛选，这次不拉列表"
     try:
         r = subprocess.run([str(AUTOAPPLY / ".venv/bin/jobagent"), *(["run", "--limit", "60"] if age(screened) >= screen * 3600 else ["fetch"])], cwd=AUTOAPPLY, timeout=1500,
                            capture_output=True, text=True)
@@ -562,6 +562,7 @@ def sync(b: board.Board, cfg: dict, workday: int) -> tuple[int, int]:
 def refill(b: board.Board, cfg: dict, workday: int) -> int:
     """弹药低于下限就补到上限。返回还差几个（0：够了）。"""
     low, target = cfg["低于多少个就去找"], cfg["补到多少个"]
+    print(f"公开榜单：{pull_if_stale()}")  # 够不够都先拉：新出来的早点看到，早点投
     looked, gone = recheck(b, workday)  # 先去掉已经关闭的，数出来的才是真的
     if looked:
         print(f"复查 {looked} 个旧岗位，其中关闭 {gone} 个")
@@ -570,8 +571,8 @@ def refill(b: board.Board, cfg: dict, workday: int) -> int:
     if (have := b.ammo()) >= low:
         print(f"弹药 {have} 个，不低于 {low}，不用找")
         return 0
-    print(f"弹药 {have} 个，低于 {low}，开始补到 {target} 个。{pull_if_stale()}")
-    added = sync(b, cfg, workday)[0]  # 刚拉回来、筛过的先进
+    print(f"弹药 {have} 个，低于 {low}，开始补到 {target} 个。")
+    added = got[0]
     import manager  # 它要用到这个文件，所以用的时候才读
     import more_boards
     ready, plan = manager.open_systems(), manager.load_plan()  # 没筛过的只拿现在就能自动投的网站：别的拿来也投不进去，只会占地方、费额度
