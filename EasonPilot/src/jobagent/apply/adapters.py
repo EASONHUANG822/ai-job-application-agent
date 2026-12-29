@@ -1067,6 +1067,28 @@ _ENTRIES_JS = """(deleteLast) => {
   return out;
 }""".replace("__WORK__", json.dumps(f"^{WORK_SECTION}$")).replace("__EDU__", json.dumps(f"^{EDU_SECTION}$"))
 
+# The later of two "Language N" entries that name the same language: Penn State takes neither. An entry reaches up to where a second entry's heading would come in; where that
+# is at once, no Delete can be told to be its own. Only the list called "Language" names it: two languages may well share a level.
+# Returns how many entries there were when Delete was pressed, 0 when there was nothing to press.
+_LANGUAGE_TWICE_JS = """() => {
+  const txt = (e) => (e.innerText || '').replace(/\\s+/g, ' ').trim(), heads = [...document.querySelectorAll('h1, h2, h3, h4, h5, [role="heading"]')].filter((h) => /^languages? \\d+$/i.test(txt(h)));
+  const called = (b, box) => { let p = b.parentElement; while (p !== box && !p.querySelector('label, legend')) p = p.parentElement; const l = p.querySelector('label, legend'); return l ? txt(l) : (b.getAttribute('aria-label') || '').split(' ')[0]; };
+  const seen = new Set();
+  for (const h of heads) {
+    const alone = (e) => !heads.some((o) => o !== h && e.contains(o));
+    let box = h.parentElement;
+    if (!alone(box)) continue;
+    const list = () => [...box.querySelectorAll('button[aria-haspopup="listbox"]')].find((b) => /^languages?\\W*$/i.test(called(b, box)));
+    const del = () => [...box.querySelectorAll('button')].find((b) => /^delete$/i.test(txt(b)));
+    while (box.parentElement && alone(box.parentElement) && !(list() && del())) box = box.parentElement;
+    const name = list() ? txt(list()).toLowerCase() : '';
+    if (!name || /^select one$/.test(name)) continue;
+    if (seen.has(name) && del()) { del().click(); return heads.length; }
+    seen.add(name);
+  }
+  return 0;
+}"""
+
 # Click the delete button next to every uploaded resume file (a name starting with `prefix`, the part all the
 # applicant's resume file names share) that isn't the current one.
 _REMOVE_OLD_RESUMES_JS = """([current, prefix]) => {
@@ -1297,6 +1319,15 @@ class Workday(Adapter):
                 break
             page.wait_for_timeout(1500)
             changed = True
+        for _ in range(3):
+            if not (were := page.evaluate(_LANGUAGE_TWICE_JS)):
+                break
+            page.wait_for_timeout(1500)
+            changed = True
+            if page.get_by_role("heading", name=re.compile(r"^\s*languages? \d+\s*$", re.I)).count() >= were:
+                log.info("   同一种语言有两条，后面那条没删掉")
+                break
+            log.info("   同一种语言有两条，删掉了后面那条")
         return changed
 
     def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
@@ -1538,6 +1569,10 @@ class Dayforce(Adapter):
     Update / Cancel; Next refuses while a section is open and unsaved. References open as an empty form with required
     boxes although none is asked for: Cancel folds it. Some employers ask about text messages in a dialog over it all."""
     HOST = "jobs.dayforcehcm.com"
+
+    def is_success(self, snap: Snapshot) -> bool:
+        """Oil-Dri prints "Thank you for your application!" under every page of its questions: not while the form's own buttons stand there."""
+        return super().is_success(snap) and not any(re.match(r"(?i)^(submit|next|previous)$", (b.get("text") or "").strip()) for b in snap.buttons)
 
     def prepare(self, page: Page, ctx) -> bool:
         changed = self._agree_to_policy(page, ctx)

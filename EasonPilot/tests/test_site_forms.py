@@ -493,3 +493,54 @@ def test_choose_not_to_disclose_is_an_answer(site, shown, value):
     page = site(f"""<div class="select__container"><label for=g>Gender</label><div class="select__control"><div class="select__value-container">
 <div class="select__single-value">{shown}</div><input class="select__input" id=g role=combobox aria-autocomplete=list></div></div></div>""")
     assert fields(page)[0]["value"] == value
+
+
+def test_a_language_listed_twice_goes_once(site, monkeypatch):
+    """"Duplicate language entries are not allowed." after its own reading of the resume left a third row."""
+    from jobagent.apply.adapters import Workday
+    row = lambda n, name: (f'<div role=group><div><h4>Language {n}</h4><button onclick="this.closest(\'[role=group]\').remove()">Delete</button></div>'  # noqa: E731
+                           f'<div><label>Language*</label><button aria-haspopup="listbox">{name}</button></div>'
+                           '<div><label>Overall*</label><button aria-haspopup="listbox">Native or Bilingual Proficiency</button></div></div>')
+    page = site("<h2>My Experience</h2><section><h3>Websites</h3><div role=group><h4>Websites 1</h4><button>Delete</button></div></section><section><h3>Languages</h3>"
+                + row(1, "Chinese") + row(2, "English") + row(3, "English") + row(4, "Select One") + row(5, "Select One") + "</section>")
+    monkeypatch.setattr(adapters, "resume_targets", lambda ctx: {"work": 0, "edu": 0})
+    monkeypatch.setattr(Workday, "_remove_old_resumes", lambda self, page, ctx: False)
+    ctx, left = SimpleNamespace(row={"resume": "DS", "id": "1"}, qa=[], profile={}), lambda: page.locator("h4").all_inner_texts()
+    assert Workday().prepare(page, ctx) and left() == ["Websites 1", "Language 1", "Language 2", "Language 4", "Language 5"]
+    assert not Workday().prepare(page, ctx)
+
+
+@pytest.mark.parametrize("country", ["USA", "U.S.A.", "US - United States", "United States of America (the)", "United States"])
+def test_the_islands_are_not_the_country(country):
+    """IBM's list begins its United States with the Minor Outlying Islands."""
+    islands = ["United States Minor Outlying Islands", "United States Virgin Islands", "U.S. Virgin Islands"]
+    assert forms.best_option("United States", ["Uganda", *islands, country, "Uruguay"]) == country
+    assert forms.best_option("United States", ["Uganda", *islands]) is None, "a list still loading: nothing yet"
+    assert forms.best_option("U.S. Virgin Islands", ["Uganda", *islands, country]) == islands[2]
+
+
+def test_thanks_under_the_questions_is_no_success(site):
+    """Oil-Dri: "Thank you for your application!" stands under each page of its questions."""
+    thanks, buttons = "<p>Thank you for your application!</p>", "<button>Cancel</button><button>Previous</button><button>{}</button>"
+    for last in ("Next", "Submit"):
+        assert not Dayforce().is_success(forms.snapshot(site(FORM + thanks + buttons.format(last)), None))
+    assert Dayforce().is_success(forms.snapshot(site(thanks + "<button>Search Jobs</button><a href=#>Sign In</a>"), None))
+
+
+def test_two_languages_of_one_level_both_stay(site):
+    """Only the list called "Language" names the entry, and only a Delete that is surely its own is pressed."""
+    drop = """<button onclick="this.closest('[data-n]').remove()">Delete</button>"""
+    level = '<div><label>Overall*</label><button aria-haspopup="listbox">Native</button></div>'
+    listed = '<div><label>Language*</label><button aria-haspopup="listbox">{}</button></div>'
+    typed = '<div><label>Language*</label><input role=combobox value={}></div>'
+    for one in (f"<div role=group data-n><div><h4>Language {{n}}</h4>{drop}</div>{level}{listed}</div>",  # the level stands first
+                f"<div role=group data-n><div><h4>Language {{n}}</h4>{drop}</div>{typed}{level}</div>",
+                f"<h4>Language {{n}}</h4><span data-n>{drop}</span>{listed}{level}"):  # no box around an entry
+        page = site("<h3>Languages</h3>" + "".join(one.replace("{n}", str(n)).replace("{}", name) for n, name in ((1, "Chinese"), (2, "English"))))
+        assert page.evaluate(adapters._LANGUAGE_TWICE_JS) == 0 and page.get_by_role("button", name="Delete").count() == 2
+
+
+def test_an_island_state_is_no_island_of_the_united_states():
+    assert forms.best_option("Rhode Island", ["US - Missouri", "US - Rhode Island"]) == "US - Rhode Island"
+    assert forms.best_option("New York", ["US - Austin", "US - Long Island, New York"]) == "US - Long Island, New York"
+    assert forms.best_option("Virgin Islands (U.S.)", ["Virgin Islands, British", "U.S. Virgin Islands"]) == "U.S. Virgin Islands"

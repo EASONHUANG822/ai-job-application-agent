@@ -63,7 +63,7 @@ def test_a_job_the_checks_turned_down_waits_until_somebody_says_what_was_fixed(b
     """否决两次，第三次放行就交了。两道核对都算；换个链接、重新试填、点名投，都不能绕过去。"""
     import apply_jobs
     url, no = "https://x.wd5.myworkdayjobs.com/", "提交前总核对没通过，没有提交：学校填错"
-    first, other = put(b, "first", ats="workday", url=url + "1"), put(b, "other", ats="workday", url=url + "2")
+    first, other = put(b, "first", ats="workday", url=url + "1"), put(b, "other", ats="workday", url="https://y.wd5.myworkdayjobs.com/2")
     twin = put(b, "twin", company=b.get(first)["company"], title=b.get(first)["title"], ats="workday", url=url + "3")
     b.veto(first, "页面打不开"), b.veto(first, no), b.veto(first, no)
     assert b.vetoed(first) == no and b.all_vetoed() == {first} and b.conn.execute("SELECT COUNT(*) FROM vetoes").fetchone()[0] == 1

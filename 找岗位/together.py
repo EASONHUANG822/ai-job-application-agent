@@ -47,7 +47,7 @@ def held_back(trial: str | None) -> bool:
 
 def waiting(b: board.Board, plan: dict, only: str = "") -> list[dict]:
     """要本人点一下才投得出去的岗位，填得快的在前，每家不超过上限。"""
-    sent, most, out, per = manager.applied(b), manager.most_per_company(plan), [], Counter()
+    sent, most, out = manager.applied(b), manager.most_per_company(plan), []
     rows = [dict(r) for r in b.rows(board.MANUAL) if NEEDS_HIM.search(r["reason"] or "") and r["ats"] not in HOPELESS]
     rows += [r for r in map(dict, b.rows(board.NEW)) if manager.worth(r, plan)
              and (r["ats"] in CLICK or r["ats"] == "workday" and not manager.let_in(r, plan)) and not held_back(r["trial"])]
@@ -60,9 +60,8 @@ def waiting(b: board.Board, plan: dict, only: str = "") -> list[dict]:
     # 试填到底过的在前：他坐在电脑前，不要拿停在题上的占他的时间
     rows.sort(key=lambda r: (not manager.rehearsed(r), ORDER.index(r["ats"]) if r["ats"] in ORDER else 6, -manager.value(r)))
     for r in rows:
-        key = manager.name_key(r["company"])
-        if (not only or r["ats"] == only) and manager.already(sent, r) + per[key] < most and same(r) not in had:
-            per[key] += 1
+        if (not only or r["ats"] == only) and manager.already(sent, r) < most and same(r) not in had:
+            sent.add(r, manager.already(sent, r))
             had.add(same(r))
             out.append(r)
     return out

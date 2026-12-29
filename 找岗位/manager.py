@@ -97,7 +97,7 @@ def pick(b: board.Board, plan: dict, n: int, today: str | None = None, trial: st
     for r in rows:
         if len(out) < n and same(r) not in had and per[name_key(r["company"])] < plan["同一家公司一次最多"] and already(sent, r) < most:
             per[name_key(r["company"])] += 1
-            sent |= dict.fromkeys(employer(r), already(sent, r) + 1)
+            sent.add(r, already(sent, r))
             had.add(same(r))
             out.append(r)
     return out
@@ -114,7 +114,9 @@ def doors(b: board.Board) -> tuple[set[str], set[str]]:
     """（拒绝过程序、或要选图片验证的网址，进去过的网址）。只对 ONE_BY_ONE 里的系统有用：拒绝过的公司不再去第二次，不绕过，留给本人自己投；
     进去过的先投，没去过的排后面（Oracle 上一家拒绝，整个系统就先停一小时）。"""
     rows = [(dict(r), f"{r['trial']} {r['reason']}") for r in b.rows() if r["ats"] in ONE_BY_ONE]
-    return ({host(r) for r, why in rows if re.search("网站拒绝|选图片", why)}, {host(r) for r, why in rows if r["status"] == board.DONE or _INSIDE.search(why)})
+    shut = {host(r) for r, why in rows if re.search("网站拒绝|选图片", why)}
+    # 两样都有的算拒绝过：密歇根蓝十字在门口按 Apply 就超时，也写着“浏览器操作出错”，找岗位只看第二个集合，会一直去拿投不了的
+    return shut, {host(r) for r, why in rows if r["status"] == board.DONE or _INSIDE.search(why)} - shut
 
 
 def slow(r: dict, known: set[str]) -> bool:
@@ -201,21 +203,58 @@ def most_per_company(plan: dict) -> int:
     return plan.get("同一家公司一共最多") or (999 if plan.get("投以前投过的公司") else 1)
 
 
-def applied(b: board.Board) -> Counter:
-    """每家公司已经投了几个：投出去的、没确认的、本人自己投的，和正排着的。"""
-    return Counter(key for r in b.rows(board.DONE, board.UNSURE, board.BY_HAND, board.QUEUED, board.APPLYING) for key in employer(r))
+class Sent(Counter):
+    """每家公司已经投了几个。一家可以有几个叫法（公司名、招聘页），合在一起只记一个数；这一轮刚挑的也用 add 记进来，不然换个叫法又能多挑。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.firm: dict[str, str] = {}
+
+    def keys_of(self, r: dict) -> set[str]:
+        out = set()
+        for key in employer(r):
+            while self.firm.get(key, key) != key:
+                key = self.firm[key]
+            out.add(key)
+        return out
+
+    def of(self, r: dict) -> int:
+        return sum(self[key] for key in self.keys_of(r))
+
+    def add(self, r: dict, had: int | None = None) -> None:
+        keys, had = self.keys_of(r), self.of(r) if had is None else had
+        one = min(keys)
+        for key in keys:
+            self.firm[key], self[key] = one, 0
+        self[one] = had + 1
+
+
+def applied(b: board.Board) -> Sent:
+    """每家公司已经投了几个：投出去的、没确认的、本人自己投的，和正排着的。
+    名字不同、招聘页相同的算同一家，合在一起数：美光写成 Micron 和 Micron Technology，投了 8 个。"""
+    sent = Sent()
+    for r in b.rows(board.DONE, board.UNSURE, board.BY_HAND, board.QUEUED, board.APPLYING):
+        sent.add(r)
+    return sent
+
+
+_OWN_CORNER = re.compile(r"^([\w-]+)\.(?:eightfold\.ai|avature\.net|csod\.com|breezy\.hr|pinpointhq\.com|teamtailor\.com|bamboohr\.com|applytojob\.com|applicantpro\.com)$")  # 每家一个自己的子网址
 
 
 def employer(r: dict) -> set[str]:
     """这是哪一家：公司名，和它的招聘页。名字写得不一样、招聘页是同一个的，也是同一家。"""
     page = re.search(r"(?:greenhouse\.io/(?:embed/job_app\?(?:.*&)?for=)?|ashbyhq\.com/)([\w.%-]+)", r["url"])
-    host = (urlsplit(r["url"]).hostname or "").lower()  # careers.acuitybrands.com：写成几家公司的是同一家
+    url = urlsplit(r["url"])
+    host = (url.hostname or "").lower()  # careers.acuitybrands.com：写成几家公司的是同一家
     own = "ats" in r.keys() and r["ats"] in ("successfactors", "icims", "avature") and not re.search(r"(successfactors|sapsf|icims|avature)\.", host)
-    return {name_key(r["company"])} | ({"招聘页 " + page[1].lower()} if page and page[1] not in ("embed", "jobs") else set()) | ({"网站 " + host.removeprefix("www.")} if own and host else set())
+    corner = re.match(r"([\w-]+)\.wd\d+\.myworkdayjobs\.com$", host) or (re.search(r"/recruiting/([\w-]+)/", url.path) if host.endswith("myworkdaysite.com") else None)
+    corner = f"workday {corner[1].lower()}" if corner else host if _OWN_CORNER.match(host) else ""
+    return {name_key(r["company"])} | ({"招聘页 " + page[1].lower()} if page and page[1] not in ("embed", "jobs") else set()) | ({"网站 " + host.removeprefix("www.")} if own and host else set()) \
+        | ({"招聘页 " + corner} if corner else set())
 
 
-def already(sent: Counter, r: dict) -> int:
-    return max(*(sent[key] for key in employer(r)), int(bool(r["applied_before"])))  # applied_before：本人名单里投过的公司，总表里不一定有那个岗位
+def already(sent: Sent, r: dict) -> int:
+    return max(sent.of(r), int(bool(r["applied_before"])))  # applied_before：本人名单里投过的公司，总表里不一定有那个岗位
 
 
 def worth(r: dict, plan: dict) -> bool:
@@ -241,7 +280,7 @@ def stock(b: board.Board, plan: dict | None = None) -> int:
     most, sent, had, n, blocked, (shut, known), waits = most_per_company(plan), applied(b), taken(b, same), 0, set(plan.get("库存不算的系统") or []), doors(b), stuck(b)
     for r in map(dict, b.rows(board.NEW)):
         if r["ats"] not in blocked and not (r["ats"] in ONE_BY_ONE and host(r) in shut) and not slow(r, known) and (rehearsed(r) or not employer(r) & waits) and board.how_to_apply(r["ats"], r["url"]) != "manual" and r["ats"] in CAN_REHEARSE and "试填没完成" not in r["trial"] and (not r["advice"] or worth(r, plan)) and already(sent, r) < most and same(r) not in had:
-            sent |= dict.fromkeys(employer(r), already(sent, r) + 1)
+            sent.add(r, already(sent, r))
             had.add(same(r))
             n += 1
     return n + sum(r["ats"] not in blocked and not slow(r, known) and board.how_to_apply(r["ats"], r["url"]) != "manual" for r in map(dict, b.rows(board.QUEUED)))

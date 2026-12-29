@@ -2192,6 +2192,11 @@ def test_a_question_that_counts_student_visas_as_sponsorship():
     q = "Will you now or in the future require sponsorship to obtain a US Work authorization for employment with Bose? This includes student visas and visa extensions."
     assert _names_own_status(q, {"f1_counts_when_named": True}) and not _names_own_status(q, {})
     assert not _names_own_status("Will you require sponsorship? This does not include student visas.", {"f1_counts_when_named": True})
+    listed = "Do you need or will you need sponsorship for a work visa ({}) now or in the future?"  # Snohomish PUD
+    assert _names_own_status(listed.format("H-1B, H4, TN, student visa, etc…"), {"f1_counts_when_named": True})
+    assert not _names_own_status(listed.format("H-1B, H4, TN, student visa, etc…"), {})
+    for other in ("H-1B, TN, etc.", "i.e. H-1B visa, expiring student visa, etc."):
+        assert not _names_own_status(listed.format(other), {"f1_counts_when_named": True}), other
 
 
 @pytest.mark.parametrize("label, named", [

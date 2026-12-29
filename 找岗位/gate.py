@@ -214,7 +214,7 @@ TOPICS = {  # 类 →（问本人的话，建议）
 }
 OTHER = "各不相同"
 _LICENCE = re.compile(r"(?i)eligible to (obtain|receive|access)|only u\.?s\.? persons|without (additional |sponsorship for an? )?export[- ]licen|without additional export|lawfully access|legally authorized to access|contingent (up)?on|"
-                      r"(obtain|require\w*|need)\b.{0,40}\b(export licen[cs]e|licen[cs]e approval)|decline to proceed")
+                      r"(obtain|require\w*|need)\b.{0,40}\b(export licen[cs]e|licen[cs]e approval)|decline to proceed|approved for an export licen|must (qualify as|be|meet the definition of) (an? )?\W?u\.?s\.? persons?\b")
 
 
 # 原句说死了的：不能跟“没说死”的放在一起，让本人一句“照投”就放过去
@@ -234,7 +234,7 @@ def topic(p: dict) -> str:
     if p["kind"] == "degree" and not SOFT.search(quote) and not _OPEN_TO_MORE.search(quote) and re.search(r"(?i)bachelor|undergrad|\bB\.?[AS]\b|\b(4|four)[- ]?\s?year|\bMBA\b|business administration from", quote):
         return OTHER
     if re.search(r"(?i)export|\bITAR\b|\bEAR\b|出口|foreign national|controlled (data|tech|info)", both):
-        return "出口许可" if _LICENCE.search(quote) and not re.search(r"(?i)\bmay require\b", quote) else "可能查国籍"
+        return "出口许可" if _US_PERSON.search(quote) or _LICENCE.search(quote) and not re.search(r"(?i)\bmay require\b", quote) else "可能查国籍"
     if re.search(r"(?i)church|christian|faith", quote):
         return "宗教"
     if p["kind"] == "degree":
@@ -313,6 +313,19 @@ def judge(jd: str, title: str, reply: dict, level: str) -> dict:
     return {"verdict": FAIL if found and found[0]["sure"] else NOJD if reply.get("complete") is False else ASK if found else PASS, "problems": found}
 
 
+_US_PERSON = re.compile(r"(?i)\bmust (?:qualify as|be|meet the definition of) (?:an? )?[“\"]?u\.?s\.? persons?\b")
+
+
+def us_person_line(jd: str) -> str:
+    """要求是 ITAR、EAR 说的“美国人士”（或者由公司替他办出口许可）的那句话。同一段话，模型有时说符合、有时说拿不准：某公司三份里投出去了两份。"""
+    text = " ".join(jd.split())
+    m = next((m for m in _US_PERSON.finditer(text) if re.search(r"\b(?:ITAR|EAR|EXPORT)\b|(?i:\bexport[- ])", text[max(0, m.start() - 300):m.end() + 200])), None)
+    if m is None:
+        return ""
+    end = re.search(r"[.;](?=\s+[A-Z“\"])", text[m.end():m.end() + 160])  # 只要这一句：后一句的 “may require access” 会把它变成“可能查国籍”，那类是照投的
+    return text[m.start():m.end() + (end.start() if end else 160)]
+
+
 def model() -> LLM:
     own = config.settings().get("llm") or {}
     return LLM(rps=2.0, model=own.get("gate_model") or own.get("review_model") or None)
@@ -322,7 +335,13 @@ def check(company: str, title: str, location: str, jd: str, llm=None) -> dict:
     """核对一份 JD：{"verdict": 符合/不符合/拿不准/没读到正文, "problems": [{kind, sure, quote, why}]}。总核对也可以拿页面上的正文来问。"""
     profile = config.profile()
     reply = (llm or model()).json_chat(SYSTEM.format(facts=facts(profile)), f"{company} — {title} ({location})\n\n<posting>\n{jd[:40000]}\n</posting>")
-    return judge(jd[:40000], title, reply, config.applicant_level(profile))
+    found = judge(jd[:40000], title, reply, config.applicant_level(profile))
+    # 看它最后归到哪一类，不看它提没提：同一段话，模型只摘“受 ITAR 管制”那半句，就成了“可能查国籍”，照投
+    if not profile["work_authorization"]["us_citizen_or_permanent_resident"] and found["verdict"] != FAIL and (line := us_person_line(jd[:40000])) \
+            and not any(_US_PERSON.search(p["quote"]) or topic(p) in ("出口许可", "不另办许可") for p in found["problems"]):
+        found["problems"].append({"kind": "status", "sure": False, "quote": line, "why": "要求是 ITAR、EAR 说的美国人士，或者由公司另外申请出口许可"})
+        found["verdict"] = ASK if found["verdict"] == PASS else found["verdict"]
+    return found
 
 
 def verdict(r) -> str:

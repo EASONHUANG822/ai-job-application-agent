@@ -349,3 +349,34 @@ def test_the_degree_is_given_as_the_reason_before_the_licence(b, monkeypatch):  
     gate.update(b, LLM(problems=[{"kind": "degree", "verdict": "fail", "quote": quote, "why": "只收在读本科"}]))
     assert b.get(both)["status"] == board.DROPPED and "驾照" not in b.get(both)["reason"]
 
+
+@pytest.mark.parametrize(("line", "citizen", "want"), [
+    ("In order to comply with the requirements of the ITAR and/or the EAR, applicants must qualify as a U.S. person under the ITAR and the EAR, or a person to be approved for an export license.", False, "拿不准"),
+    ("ITAR: interns must be a U.S. Person as defined by 22 CFR 120.", False, "拿不准"),
+    ("In order to comply with the ITAR, applicants must qualify as a U.S. person.", True, "符合"),
+    ("Our export team is growing. Interns must be 18.", False, "符合"), ("We serve U.S. persons abroad; candidates must be curious.", False, "符合")])
+def test_the_same_export_line_is_never_passed_one_day_and_stopped_the_next(monkeypatch, line, citizen, want):
+    """An employer prints one and the same paragraph under every posting; the model let two of them through."""
+    class Blind:
+        def json_chat(self, *a, **k):
+            return {"complete": True, "who_may_apply": "", "problems": []}
+    profile = {"education": [{"degree": "MS", "level": "master", "end": "2027-12", "expected": True}], "work_authorization": {"us_citizen_or_permanent_resident": citizen}}
+    monkeypatch.setattr(gate.config, "profile", lambda: profile)
+    found = gate.check("AeroVironment", "Intern", "Remote", f"Help the test team. {line} Pay is $30 an hour.", Blind())
+    assert found["verdict"] == want
+    assert want == "符合" or gate.topic(found["problems"][0]) == "出口许可"
+
+
+@pytest.mark.parametrize("quote", ["", "information that is subject to compliance with the ITAR", "not in the posting at all", "applicants must qualify as a U.S. person"])
+@pytest.mark.parametrize("after", ["Pay is $30 an hour.", "This position may require access to export-controlled data."])
+def test_whatever_half_of_the_line_the_model_quotes_it_stops(b, monkeypatch, quote, after):  # noqa: F811
+    """只摘“受 ITAR 管制”那半句的，归到“可能查国籍”，本人说过那类照投，于是同一段话又放行了。"""
+    monkeypatch.setattr(gate, "rulings", lambda: {"可能查国籍": gate.YES})
+    jd = f"Help the test team. This gives access to information that is subject to compliance with the ITAR. Applicants must qualify as a U.S. person. {after}"
+    reply = [{"kind": "status", "verdict": "unsure", "quote": quote, "why": "受 ITAR 出口管制"}] if quote else []
+    class Model:
+        def json_chat(self, *a, **k):
+            return {"complete": True, "who_may_apply": "", "problems": reply}
+    monkeypatch.setattr(gate.config, "profile", lambda: {"education": [{"degree": "MS", "level": "master", "end": "2027-12", "expected": True}], "work_authorization": {"us_citizen_or_permanent_resident": False}})
+    found = gate.check("AeroVironment", "Intern", "Remote", jd, Model())
+    assert gate.reread({"id": "x", "title": "Intern", "location": "Remote", "jd": jd, "term": ""}, found, set())["verdict"] == gate.ASK

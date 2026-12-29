@@ -197,8 +197,11 @@ _NAMES_F1 = re.compile(r"(?i)\bf[- ]?1\b")
 # an employer: "require sponsorship …? This includes student visas and visa extensions."
 _STUDENT_VISA_YES = re.compile(r"(?i)\bstudent visa\b[^.?]{0,60}\b(select|answer|choose|check|mark|enter)\W{1,3}yes\b|"
                                r"(?<!not )\b(includes?|including)\b(?! not)[^.?]{0,30}\bstudent visas?\b|"
-                               r"(?<!not )\b(for example|e\.g\.|such as)[^.?()]{0,40}\bstudent (visa|sponsorship)s?\b")  # Choice Bank: "(For example: H1-B, Student Sponsorship, etc.)"
+                               r"(?<!not )\b(for example|e\.g\.|such as)[^.?()]{0,40}\bstudent (visa|sponsorship)s?\b|"  # Choice Bank: "(For example: H1-B, Student Sponsorship, etc.)"
+                               # Snohomish PUD: "sponsorship for a work visa (H-1B, H4, TN, student visa, etc…)"; not "expiring student visa"
+                               r"\bvisas? \((?:[\w-]+(?: visas?)?, ){1,6}(?:or |and )?student visas?\b")
 _BUT_F1 = re.compile(r"(?i)(other than|exclud\w+|except\w*|besides|not includ\w+|aside from)[^?.]{0,40}\bf[- ]?1\b")
+_BUT_STUDENT_VISA = re.compile(r"(?i)(other than|exclud\w+|except\w*|besides|not includ\w+|aside from)[^?.]{0,60}\bstudent visa")
 
 
 def sponsorship_offer(posting: str) -> str:
@@ -410,7 +413,7 @@ def _names_own_status(label: str, wa: dict) -> bool:
         # Podium: "sponsor … your employment authorization (for example: H-1B, … OPT, CPT …)"
         wa.get("cpt_counts_when_named") and _NAMES_CPT.search(label) and not _BUT_CPT.search(label)
         # An employer: "sponsorship for employment visa status (e.g., H-1B visa status, current F-1 visa)"
-        or wa.get("f1_counts_when_named") and (_NAMES_F1.search(label) and not _BUT_F1.search(label) or _STUDENT_VISA_YES.search(label))
+        or wa.get("f1_counts_when_named") and (_NAMES_F1.search(label) and not _BUT_F1.search(label) or _STUDENT_VISA_YES.search(label) and not _BUT_STUDENT_VISA.search(label))
         or wa.get("work_permit_counts_when_named") and _NAMES_PERMIT.search(label)
         or wa.get("on_temporary_status") and _ON_TEMPORARY.search(label))
 

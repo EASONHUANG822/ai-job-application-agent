@@ -175,6 +175,9 @@ def names_a_field(option) -> bool:
 _US_DOLLAR = re.compile(r"^(?:usd )?(?:(?:us|u s|usa|united states(?: of america)?|american) )?(?:dollars?|usd)(?: (?:usd|us))?$|^usd (?:us|u s|usa|united states(?: of america)?)$")
 
 
+_US_ISLANDS = re.compile(r"^(?:united states|u ?s(?: ?a)?)\b.*\b(?:minor|outlying|virgin|pacific)\b.*\bislands?\b")  # not "US - Rhode Island"
+
+
 def best_option(want, options: list[str], fuzzy: bool = True) -> str | None:
     """Pick the option matching `want`: exact, then word-prefix, then whole-word containment, then fuzzy
     (never across degree levels or negations: "Master of Science" is not "Bachelor of Science")."""
@@ -192,6 +195,8 @@ def best_option(want, options: list[str], fuzzy: bool = True) -> str | None:
         pairs = [(o, n) for o, n in pairs if not _other_field(n)]
         if " in " not in w and not names_a_field(want):  # nor any field at all, when none was asked for: "... in Systems Engineering" beside "MS"
             pairs = [(o, n) for o, n in pairs if not names_a_field(o)]
+    if "island" not in w:  # "United States" is the start of "United States Minor Outlying Islands", in a list that calls the country "USA"
+        pairs = [(o, n) for o, n in pairs if not _US_ISLANDS.search(n)]
     exact = [o for o, n in pairs if n == w]
     if exact:
         return exact[0]

@@ -248,6 +248,7 @@ def test_a_firm_whose_form_was_reached_is_a_known_door(b):  # noqa: F811
     fixed = put(b, "fixed", ats="oracle", url=at.format("dell", 2), fit=1)
     put(b, "no", ats="oracle", trial="12-29 试填没完成：网站拒绝了这次操作（403）", url=at.format("no", 1))
     put(b, "code", ats="oracle", trial="12-29 试填没完成：没有收到能唯一对上这家公司的验证码", url=at.format("code", 1))
+    put(b, "both", ats="oracle", trial="12-29 试填没完成：浏览器操作出错：Locator.click: Timeout 6000ms exceeded.", url=at.format("no", 2))
     shut, known = manager.doors(b)
     assert shut == {"no.fa.us2.oraclecloud.com"} and known == {"dell.fa.us2.oraclecloud.com"}
     assert [r["id"] for r in manager.pick(b, PLAN, 9, trial="go")][0] == fixed and manager.ready(b, PLAN) == 1
@@ -341,10 +342,41 @@ def test_one_careers_page_is_one_company(b):  # noqa: F811
     assert [r["id"] for r in manager.pick(b, {**plan, "同一家公司一共最多": 4}, 9)] == [ids[3]]
     for url in ("https://job-boards.greenhouse.io/embed/job_app?for=acme&token=1", "https://job-boards.eu.greenhouse.io/acme/jobs/1", "https://jobs.ashbyhq.com/Acme/1-2"):
         assert manager.employer({"company": "X Inc", "url": url}) == {"x", "招聘页 acme"}
-    assert manager.employer({"company": "X", "url": "https://x.wd1.myworkdayjobs.com/a"}) == {"x"}
+    assert manager.employer({"company": "X", "url": "https://x.wd1.myworkdayjobs.com/a"}) == manager.employer({"company": "X", "url": "https://wd5.myworkdaysite.com/recruiting/x/jobs/job/1"}) == {"x", "招聘页 workday x"}
     # 公司自己的招聘网站：几家公司是同一家；招聘系统自己的网址大家共用，不算
     assert manager.employer({"company": "X", "ats": "successfactors", "url": "https://careers.x.com/job/1/"}) == {"x", "网站 careers.x.com"}
     assert manager.employer({"company": "X", "ats": "icims", "url": "https://x.icims.com/jobs/1/job"}) == {"x"}
+    assert manager.employer({"company": "X", "ats": "clearcompany", "url": "https://apply.clearcompany.com/x?jobId=1"}) == {"x"}
+
+
+def test_one_employer_under_two_names_counts_once(b):  # noqa: F811
+    """美光写成 Micron 和 Micron Technology，Workday 上投了 8 个；另一个网站上的 Micron 也要算在一起。"""
+    at = {"Micron": "https://micron.wd1.myworkdayjobs.com/external/job/A/One_JR1{}", "Micron Technology": "https://micron.wd1.myworkdayjobs.com/External/job/B/Two_JR2{}"}
+    for n, name in enumerate(["Micron", "Micron Technology", "Micron Technology"]):
+        jid = put(b, f"m{n}", status=board.DONE)
+        b.conn.execute("UPDATE jobs SET company = ?, title = title || id, url = ? WHERE id = ?", (name, at[name].format(n), jid))
+    left = put(b, "m9")
+    plan = {**PLAN, "同一家公司一次最多": 9}
+    for name, url in (("Micron", "https://micron.eightfold.ai/careers/job/77"), ("micron.wd1", at["Micron"].format(9)), ("Micron Technology", "https://jobs.example.com/77")):
+        b.conn.execute("UPDATE jobs SET company = ?, title = 'Pricing Intern', url = ? WHERE id = ?", (name, url, left))
+        assert manager.pick(b, {**plan, "同一家公司一共最多": 3}, 9) == [], name
+        assert [r["id"] for r in manager.pick(b, {**plan, "同一家公司一共最多": 4}, 9)] == [left], name
+    b.conn.execute("UPDATE jobs SET company = 'Macro', url = 'https://macro.wd1.myworkdayjobs.com/e/job/A/Three_JR3' WHERE id = ?", (left,))
+    assert [r["id"] for r in manager.pick(b, {**plan, "同一家公司一共最多": 3}, 9)] == [left]
+
+
+MICRON, OTHER = "https://micron.wd1.myworkdayjobs.com/e/job/A/One_JR1{}", "https://sunoco.wd1.myworkdayjobs.com/e/job/A/One_JR2{}"
+
+
+@pytest.mark.parametrize(("sent", "new", "picked"), [
+    ([("Micron", MICRON), ("Micron Technology", MICRON)], [("Micron", "https://micron.eightfold.ai/careers/job/7{}"), ("Micron Technology", "https://boards.greenhouse.io/mt/jobs/7{}")], 1),
+    ([("Micron", MICRON), ("Micron", MICRON), ("Sunoco", OTHER)], [("Sunoco", MICRON)], 0)])
+def test_one_round_counts_the_employer_not_the_name(b, sent, new, picked):  # noqa: F811
+    """同一轮里换个叫法、换个网站也不能多挑；新岗位把两家连起来的，两家投过的加在一起。"""
+    for n, (name, url) in enumerate([*sent, *new]):
+        jid = put(b, f"r{n}", **({"status": board.DONE} if n < len(sent) else {}))
+        b.conn.execute("UPDATE jobs SET company = ?, title = title || id, url = ? WHERE id = ?", (name, url.format(n), jid))
+    assert len(manager.pick(b, {**PLAN, "同一家公司一次最多": 9, "同一家公司一共最多": 3}, 9)) == picked
 
 
 def test_lever_waits_for_the_person():
