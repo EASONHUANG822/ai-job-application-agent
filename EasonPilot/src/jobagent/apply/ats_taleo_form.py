@@ -32,6 +32,9 @@ _STEPS_JS = r"""() => [...document.querySelectorAll('ul.datatrain-t li')].map((l
   here: !!li.querySelector('.datatrain-focus'), link: (li.querySelector('a[id$="dtGotoPageLink"]') || {}).id || ''}))"""
 # D.R. Horton: "You must specify 1 reference entry."
 WANTS_PEOPLE = re.compile(r"(?i)must (specify|provide|enter|add)( at least)? [\w() ]{1,12} references?( entr(y|ies))?\b")
+# the posting's own button: Kaiser calls it "Submit", which is not read as the way in
+_WAY_IN_JS = r"""() => { for (const e of document.querySelectorAll('input[type="button"][id^="requisitionDescriptionInterface."][id*="APPLY_ON_REQ"]'))
+  if (/^\s*submit\s*$/i.test(e.value)) e.value = 'Apply Online'; }"""
 TOO_LONG = re.compile(r'field "([^"]{2,120})" exceeds the maximum length allowed \((\d+)\)')
 
 
@@ -39,6 +42,11 @@ class TaleoForm(TidyAdapter):
     redraws_steps = True
     open = Adapter.open  # by its Apply button: the form has no address of its own
     after_check = Adapter.after_check
+
+    def enter(self, page: Page, snapshot) -> None:
+        page.evaluate(_WAY_IN_JS)
+        super().enter(page, snapshot)
+
     TIDY = r"""
       let did = false;
       const call = (e, said) => {

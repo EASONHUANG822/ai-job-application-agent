@@ -240,6 +240,8 @@ def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, min
         site_pace.rest(job["url"], out.reason)
     elif out.wall and IS_WORKDAY in (site_pace.system(out.url or ""), site_pace.system(job["url"])):  # 礼来弹了整页检查，一分钟后又去了某公司：一次就停
         site_pace.rest_after_check("https://x." + IS_WORKDAY, out.reason)
+    elif out.reason.startswith("提交时出现人机验证") and site_pace.system(job["url"]) in site_pace.LIMITS:
+        site_pace.rest(job["url"], out.reason)
     if results:
         report_path = runner.write_review(results, mode)
         logging.info("每题答案和截图：%s", report_path)

@@ -26,7 +26,7 @@ from ..resume import description, structured
 from . import resume_fill
 from .adapters import (_APPLIED, _CLOSED, Adapter, Blocked, Failed, Skip, already_applied_reason, click_through, dismiss_cookies,
                        keep_posting)
-from .forms import Snapshot, best_option, click_option, fill_field, is_empty, load_dropdown_options, norm, snapshot, visible_option_texts
+from .forms import _STATES, Snapshot, best_option, fill_field, is_empty, load_dropdown_options, norm, snapshot, visible_option_texts
 from .mail import Mailbox, _arrived, _close_name, _peek
 
 log = logging.getLogger("jobagent")
@@ -55,12 +55,28 @@ def best_zip(options: list[str], address: dict) -> str | None:
     """Among "63101, St. Louis, Saint Louis (Ind City), MO" / "63101, University City, St Louis, MO": the applicant's own
     city and county, never just any place that shares the ZIP code."""
     rows = [(o, [p.strip() for p in o.split(",")]) for o in options]
+    alone = next((o for o, p in rows if len(p) == 1 and re.fullmatch(rf"{str(address['zip'])[:5]}", p[0])), None)  # a list of nothing but ZIP codes
     rows = [(o, p) for o, p in rows if len(p) >= 3 and p[0][:5] == str(address["zip"])[:5] and _place(p[1]) == _place(address["city"])]
     county = _place(address.get("county") or "")
     if county and any(county <= _place(p[2]) for _, p in rows):
         rows = [(o, p) for o, p in rows if county <= _place(p[2])]
     rows.sort(key=lambda r: (r[1][1] != address["city"], len(r[0])))  # spelled as the applicant spells it first
-    return rows[0][0] if rows else None
+    return rows[0][0] if rows else alone
+
+
+def best_place(options: list[str], want: str, address: dict) -> str | None:
+    """The applicant's city, state or county in a list of such: never the one of that name in another state, and "Saint Louis" before "Saint Louis Park"."""
+    codes = {c for o in options for c in re.findall(r"\b[A-Z]{2}\b", o)} & set(_STATES)
+    own = {c for c, name in _STATES.items() if norm(address["state"]) in (norm(c), norm(name))}
+    others = {norm(name) for c, name in _STATES.items()} - {norm(_STATES[c]) for c in own}  # "Saint Louis, Michigan"
+    rows = [o for o in options if _place(o) >= _place(want) and not (codes & set(re.findall(r"\b[A-Z]{2}\b", o)) - own)
+            and not others & {norm(x) for x in re.split(r"\s*[,(]\s*|\s+[-–]\s+", o)[1:]}]
+    return min(rows, key=lambda o: len(_place(o.split(",")[0])), default=None)
+
+
+def _spellings(place: str) -> list[str]:
+    """Yanfeng's list finds nothing for "St. Louis"."""
+    return list(dict.fromkeys([place, re.sub(r"(?i)^st\.?\s+", "Saint ", place), re.sub(r"(?i)^(saint|st\.?)\s+", "St ", place)]))
 
 
 def pod(url: str) -> str:
@@ -73,7 +89,7 @@ def pod(url: str) -> str:
 _COMMON = re.compile(r"(?i)(the )?(global|american?|first|united|national|general|international|us|usa|north|south|west|east|new|our|your|universal|allied|advanced)")
 
 
-def identity_code(msg, address: str, site: str, company: str, since: datetime) -> str | None:
+def identity_code(msg, address: str, site: str, company: str, since: datetime, by_time: bool = True) -> str | None:
     """The code in this message, if it is Oracle's "Confirm your identity" for this employer, sent to the applicant
     after the click. Never one from another employer, from an unverified sender, or taken from a link."""
     try:
@@ -93,7 +109,10 @@ def identity_code(msg, address: str, site: str, company: str, since: datetime) -
         body = part.get_content()
         text += "\n" + (BeautifulSoup(body, "html.parser").get_text("\n", strip=True) if part.get_content_type() == "text/html" else body)
     text = " ".join(re.sub(r"https?://\S+", "", text).split())
-    from_oracle = sender.domain.lower().endswith(".oraclecloud.com") and sender.username.lower().startswith(site + ".")
+    from_oracle = sender.domain.lower().endswith((".oraclecloud.com", ".cloud.oracle.com")) and sender.username.lower().startswith(site + ".")  # the second: BCBSM
+    # Oracle's one address for everybody, signed by a daughter: "Holland America Group" for an employer's Princess. Known by its time then;
+    # two such mails with different codes are still two codes, and neither is used.
+    from_oracle = from_oracle or by_time and (sender.addr_spec.lower() == "no-reply@oracle.com" and sent <= since + timedelta(seconds=25))
     # an employer may send Oracle's mails from its own address: then it must sign with its name
     named = re.findall(r"(?i)\b(?:sincerely|regards|thank you|thanks),?\s+(.{2,60}?)(?:(?: global)? (?:recruiting|careers|talent)|\s+team|[.,]|$)", text)
     if not from_oracle and not (company and any(_close_name(n, company) and not _COMMON.fullmatch(n.strip()) for n in named)):
@@ -105,7 +124,7 @@ def identity_code(msg, address: str, site: str, company: str, since: datetime) -
 def wait_for_code(box: Mailbox, site: str, company: str, since: datetime, timeout: int = CODE_WAIT) -> str | None:
     """Poll the mailbox (read-only) for the one code this click asked for. Two different ones: neither is used."""
     since = since.replace(microsecond=0) - timedelta(seconds=2)
-    deadline, checked, found = time.monotonic() + timeout, set(), {}
+    deadline, checked, found, guessed = time.monotonic() + timeout, set(), {}, set()
     day = (since - timedelta(days=1)).strftime("%d-%b-%Y")
     with imaplib.IMAP4_SSL("imap.gmail.com", ssl_context=ssl.create_default_context(), timeout=15) as m:
         m.login(box.address, box.app_password)
@@ -120,12 +139,18 @@ def wait_for_code(box: Mailbox, site: str, company: str, since: datetime, timeou
                 if not header["Date"] or not header["Date"].datetime or header["Date"].datetime < since \
                         or not re.search(r"(?i)identity|verif|code", str(header["Subject"] or "")):
                     continue  # other people's mail: its body is never opened
-                if (code := identity_code(_peek(m, uid, ""), box.address, site, company, since)):
+                msg = _peek(m, uid, "")
+                if (code := identity_code(msg, box.address, site, company, since, by_time=False)):
                     found[code] = sender
+                elif (code := identity_code(msg, box.address, site, company, since)):
+                    guessed.add(code)
             if len(found) > 1:
                 return None
             if found:
                 return next(iter(found))
+            # known by its time only: not before that time is over, another employer's late mail may have come first
+            if guessed and time.monotonic() > deadline - timeout + 27:
+                return guessed.pop() if len(guessed) == 1 else None
             time.sleep(1.5)
     return None
 
@@ -425,7 +450,7 @@ class Oracle(Adapter):
             form.first.wait_for(timeout=5000)
             page.evaluate("() => document.querySelectorAll('[data-entry]').forEach((e) => e.removeAttribute('data-entry'))")
             form.first.evaluate("e => e.setAttribute('data-entry', '')")
-            given = {}
+            given, said = {}, {}
             for again in range(2):
                 for f in snapshot(page, "[data-entry]").fields:
                     value = given.get(f["label"], answer(f, entry)) if again else answer(f, entry)
@@ -436,11 +461,11 @@ class Oracle(Adapter):
                         why = f"必填的「{f['label']}」答不了"
                     elif value is not None and is_empty(f):
                         given[f["label"]] = value
-                        fill_field(page, f, value, lambda v: None)
+                        said[f["label"]] = fill_field(page, f, value, lambda v: None)
                 if why:
                     break
             empty = [f["label"] for f in snapshot(page, "[data-entry]").fields if f["label"] in given and is_empty(f)]
-            why = why or ("这几格填不上：" + "、".join(empty) if empty else "")
+            why = why or ("这几格填不上：" + "、".join(f"{x}（要填 {str(given[x])[:60]!r}，{said.get(x) or '填了又空了'}）" for x in empty) if empty else "")
             if not why:
                 box.locator("button:visible", has_text=re.compile(r"^\s*(add|save|update)\b", re.I)).last.click(timeout=5000)
                 form.first.wait_for(state="hidden", timeout=8000)
@@ -473,8 +498,10 @@ class Oracle(Adapter):
             page.wait_for_timeout(1500)
         for name, want in (("city", a["city"]), ("region2", a["state"]), ("region1", a.get("county") or "")):
             if name in have and want and not value(name):
-                changed = self._pick(page, box(name), want, lambda ts, w=want: best_zip(ts, a) or next((t for t in ts if _place(t) >= _place(w)), None)) or changed
+                changed = any(self._pick(page, box(name), w, lambda ts: best_zip(ts, a) or best_place(ts, want, a)) for w in _spellings(want)) or changed
                 page.wait_for_timeout(800)
+        if "postalCode" in have and not value("postalCode"):  # Yanfeng asks for it last, and lists it once the city is known
+            changed = self._pick(page, box("postalCode"), str(a["zip"]), lambda ts: best_zip(ts, a)) or changed
         for name, want in (("addressLine1", a["street"]), ("addressLine2", a.get("line2") or "")):
             if name in have and want and norm(value(name)) != norm(want):
                 box(name).click(timeout=5000)
@@ -493,17 +520,25 @@ class Oracle(Adapter):
         return changed
 
     def _pick(self, page: Page, box, typed: str, choose) -> bool:
-        """Type into one of Oracle's search-and-pick boxes and click the option `choose` returns. False: nothing suitable."""
+        """Type into one of Oracle's search-and-pick boxes and click the option `choose` returns. False: nothing suitable. The list that
+        stood there before the search answers can go under the click."""
         box.scroll_into_view_if_needed(timeout=5000)
         box.click(timeout=5000)
         box.fill("")
         page.keyboard.type(typed, delay=50)
+        before = None
         for _ in range(12):
             page.wait_for_timeout(500)
-            if (opt := choose(texts := visible_option_texts(page))):
-                click_option(page, texts.index(opt))
+            texts = visible_option_texts(page)
+            if texts == before and (opt := choose(texts)):
+                try:
+                    page.locator(f'[data-ja-opt="{texts.index(opt)}"]').first.click(timeout=2000)
+                except PlaywrightError:
+                    before = None
+                    continue
                 page.wait_for_timeout(500)
                 return True
+            before = texts
         page.keyboard.press("Escape")
         return False
 

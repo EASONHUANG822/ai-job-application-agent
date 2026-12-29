@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 from jobagent import config
 from jobagent.apply import ats_oracle, forms
 from jobagent.apply.adapters import Adapter, Blocked, Skip, adapter_for
-from jobagent.apply.ats_oracle import Oracle, best_zip, identity_code, pod
+from jobagent.apply.ats_oracle import Oracle, _spellings, best_place, best_zip, identity_code, pod
 from jobagent.apply.mail import Mailbox
 
 ME, POD = "alex@example.com", "abcd.fa"
@@ -56,6 +56,45 @@ def test_code_only_from_this_employer():
     assert code(mail(body="code https://acme.com/123456\nSincerely,\nAcme Recruiting")) is None  # never out of a link
 
 
+def test_code_signed_by_a_daughter_company():
+    """An employer's Princess signs as "Holland America Group", from the address Oracle uses for everybody."""
+    signed = {"sender": "no-reply@oracle.com", "body": "pass code : 654321\nSincerely,\nHolland America Group Recruiting Team."}
+    assert code(mail(**signed), company="Carnival Corporation") == "654321"
+    assert code(mail(**signed, sent=CLICK + timedelta(seconds=40)), company="Carnival Corporation") is None  # too late to be known by its time
+    assert code(mail(**signed, auth="dmarc=fail"), company="Carnival Corporation") is None
+    assert code(mail(**{**signed, "sender": "no-reply@oracle.com.example"}), company="Carnival Corporation") is None
+    # Blue Cross Blue Shield of Michigan signs as "BCBSM Career Section", from its own place on Oracle's older servers
+    assert code(mail(sender="abcd.fa.sender.3@workflow.mail.us2.cloud.oracle.com", body="pass code : 654321\nSincerely,\nBCBSM Career Section Recruiting Team."), company="Blue Cross") == "654321"
+    assert code(mail(sender="wxyz.fa.sender.3@workflow.mail.us2.cloud.oracle.com", body="pass code : 654321\nSincerely,\nBCBSM Career Section Recruiting Team."), company="Blue Cross") is None
+
+
+def test_a_code_known_by_its_time_waits_for_a_better_one(monkeypatch):
+    """Another employer's late mail from Oracle's one address may come first."""
+    other = mail(sender="no-reply@oracle.com", body="pass code : 111111\nSincerely,\nMarriott Recruiting Team.")
+    daughter = mail(sender="no-reply@oracle.com", body="pass code : 654321\nSincerely,\nHolland America Group Recruiting Team.")
+    clock = {"t": 0.0}
+
+    def ask(polls):
+        box, looks = {}, iter(polls)
+
+        class Inbox:
+            __init__ = login = __exit__ = lambda self, *a, **kw: None
+            __enter__ = lambda self: self
+            select = lambda self, *a, **kw: ("OK", [b""])
+
+            def uid(self, *a):
+                box.update(next(looks, {}))
+                return "OK", [b" ".join(box)]
+        monkeypatch.setattr(ats_oracle.imaplib, "IMAP4_SSL", Inbox)
+        monkeypatch.setattr(ats_oracle, "_peek", lambda m, uid, part: box[uid])
+        monkeypatch.setattr(ats_oracle, "_arrived", lambda m, uids, since: list(uids))
+        monkeypatch.setattr(ats_oracle, "time", SimpleNamespace(monotonic=lambda: clock["t"], sleep=lambda s: clock.update(t=clock["t"] + s)))
+        return ats_oracle.wait_for_code(Mailbox(ME, "x"), POD, "Acme", CLICK, timeout=60)
+    assert ask([{b"1": daughter}]) == "654321"
+    assert ask([{b"1": other}, {b"2": daughter}]) is None
+    assert ask([{b"1": other}, {b"2": mail()}]) == "123456"
+
+
 def test_two_different_codes_are_never_guessed(monkeypatch):
     box = {b"1": mail(), b"2": mail(body="pass code : 222222\nSincerely,\nAcme Recruiting Team")}
 
@@ -83,6 +122,15 @@ def test_the_applicants_own_city_and_county():
     rows = ["63101, University City, St Louis, MO", "63101, Saint Louis, St Louis, MO", "63101, St. Louis, Saint Louis (Ind City), MO"]
     assert best_zip(rows, a) == rows[2]
     assert best_zip(rows[:1], a) is None
+
+
+def test_a_list_of_plain_zip_codes_and_of_cities():
+    a = PROFILE["contact"]["address"]
+    assert best_zip(["63129", "63101"], a) == "63101" and best_zip(["63101-1234, University City"], a) is None
+    assert best_place(["Saint Louis Park, MN", "Saint Louis, MO"], "St. Louis", a) == "Saint Louis, MO"
+    assert best_place(["Saint Louis Park", "Saint Louis"], "St. Louis", a) == "Saint Louis" and best_place(["St Louis, MI"], "St. Louis", a) is None
+    assert best_place(["Saint Louis, Michigan", "Saint Louis, Missouri"], "St. Louis", a) == "Saint Louis, Missouri"
+    assert _spellings("St. Louis") == ["St. Louis", "Saint Louis", "St Louis"] and _spellings("Boston") == ["Boston"]
 
 
 @pytest.fixture(scope="module")
@@ -163,6 +211,28 @@ def test_a_picture_check_stops_the_job(page):
 def test_an_earlier_application_is_not_sent_again(page):
     with pytest.raises(Skip):
         visit(page, "document.body.innerHTML = '<h1>You have already applied for this job.</h1>'")
+
+
+# The list of the first letters stands there and goes when the search has answered; "St. Louis" finds nothing,
+# the ZIP codes are listed once the city is known
+YANFENG = """<div class="address-form-element"><input name="country" value="United States"><input name="addressLine1"><input name="city"><input name="region2"><input name="postalCode"></div>
+<div id="list" role="listbox"></div><script>
+  const has = {city: ['Saint Louis Park, MN', 'Saint Louis, MO'], region2: ['Missouri', 'Mississippi'], postalCode: ['63129', '63101']}, box = (n) => document.querySelector(`[name=${n}]`);
+  const show = (n, texts) => { list.innerHTML = texts.map((t) => `<div role="option">${t}</div>`).join('');
+    for (const o of list.children) o.onclick = () => { box(n).value = o.textContent; list.innerHTML = ''; }; };
+  let wait;
+  for (const n in has) box(n).addEventListener('input', () => { clearTimeout(wait); if (n === 'postalCode' && !box('city').value) return;
+    if (n === 'city') { show(n, ['Saint Louis, MO']); list.style.pointerEvents = 'none'; }
+    wait = setTimeout(() => { list.style.pointerEvents = ''; show(n, has[n].filter((t) => t.toLowerCase().startsWith(box(n).value.toLowerCase()))); }, 900); });
+</script>"""
+
+
+def test_a_city_spelled_another_way_and_a_zip_that_comes_last(page):
+    page.route("**/*", lambda r: r.fulfill(content_type="text/html", body=YANFENG))
+    page.goto(JOB)
+    ctx = SimpleNamespace(profile=PROFILE, qa=[], row={"url": JOB})
+    assert Oracle()._fill_address(page, ctx)
+    assert [page.locator(f"[name={n}]").input_value() for n in ("addressLine1", "city", "region2", "postalCode")] == ["1 Oak St", "Saint Louis, MO", "Missouri", "63101"]
 
 
 ROW = '<div class="input-row"><input type="checkbox" class="input-row__hidden-control" id="{0}"><label for="{0}">{1}</label></div>'

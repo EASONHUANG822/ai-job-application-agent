@@ -74,6 +74,7 @@ _ATS = [
     ("oracle", r"\.oraclecloud\.com/hcmUI"),
     ("icims", r"\.icims\.com"),
     ("jobvite", r"\.jobvite\.com"),
+    ("taleobe", r"\.tbe\.taleo\.net/"),  # Taleo Business Edition: another system under Taleo's name
     ("tiktok", r"lifeattiktok\.com|jobs\.bytedance\.com"),
     ("amazon", r"amazon\.jobs"),
     ("google", r"google\.com/about/careers"),

@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
-from . import accounts
+from . import accounts, answers
 from .adapters import Blocked, caption, click_button, settle
 from .ats_taleo_form import TaleoForm
 from .forms import Snapshot, snapshot
@@ -49,6 +49,9 @@ class Taleo(TaleoForm):
             click_button(page, accept)
             settle(page, 3000)
             return True
+        if accept and re.search(r"(?i)\backnowledge?ment\b|\bi certify\b", snap.text) and not self._steps(page):
+            self._acknowledge(page, accept, snap.text, ctx, here)
+            return True
         if any(re.match(r"(?i)^register$", caption(b)) for b in snap.buttons) and any(re.match(r"(?i)^re-?enter (e-?mail|password)", f["label"]) for f in snap.fields):
             self._new_user(page, snap, ctx, here)
             return True
@@ -71,6 +74,18 @@ class Taleo(TaleoForm):
             if _security_questions(page):  # signed in, but its answer boxes look like password boxes
                 raise Blocked(NEEDS_QUESTIONS.format(here.name)) from None
             raise
+
+    def _acknowledge(self, page: Page, accept: dict, text: str, ctx, here: accounts.Site) -> None:
+        """Before the sign-in Kaiser has the applicant certify that the answers are true and names its checks after an offer
+. A page that also takes a right away is the person's to accept."""
+        said = [s for s in answers.binding_sentences(text) if not answers.in_agreed_terms(s)]
+        if said and not answers.agreed_with(ctx.row["company"]):
+            answers._keep_terms({"label": f"Acknowledgement ({ctx.row['company']})", "terms": text})
+            raise Blocked(f"申请前要接受的声明里有约束条款，要你本人决定：{said[0][:200]}")
+        accounts.login(ctx, here)  # only on the way to an account
+        accounts.note_terms(ctx, f"{here.name} Acknowledgement: {' '.join(text.split())[:150]}")
+        click_button(page, accept)
+        settle(page, 3000)
 
     def _password_again(self, page: Page, box, ctx, here: accounts.Site) -> None:
         """"You have changed your email address": a new account's first step isn't saved before the password is given once more (HDR)."""
@@ -190,7 +205,8 @@ def _temporary_password(ctx, here: accounts.Site, since: datetime, page: Page) -
     while time.monotonic() < end:
         for _, body in accounts._site_mail(box, since, here.domains, words):
             text = BeautifulSoup(body, "html.parser").get_text("\n", strip=True)
-            if (m := re.search(r"(?i)temporary password\s*:?\s*(\S{6,40})", text)) and here.domains[0] in body:
+            # Equitable's mail calls it "Access Code:"
+            if (m := re.search(r"(?i)(?:temporary password\s*:?|\baccess code\s*:)\s*(\S{6,40})", text)) and here.domains[0] in body:
                 return m.group(1)
         page.wait_for_timeout(8000)
     raise Blocked(f"{here.name} 的临时密码邮件几分钟内没有收到，请本人处理后再投")

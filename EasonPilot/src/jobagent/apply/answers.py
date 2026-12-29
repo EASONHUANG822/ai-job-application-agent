@@ -2258,8 +2258,10 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                     # An employer's Lever list: 'Please select "Other (School Not Listed)" if your school is not listed'
                     names = [n for e in profile["education"] if _is_own_school(value, {**profile, "education": [e]}) for n in (e["school"], *(e.get("aliases") or []))]
                     resolved = next((o for n in names for o in opts if norm(o) == norm(n)), None) or unlisted_school_option(opts)
-                if resolved is None and _shows_degree(label, value, f.get("value")):
-                    # the list came back in part, but the box already shows the right degree
+                if resolved is None and (_shows_degree(label, value, f.get("value")) or
+                                         f["kind"] == "combobox" and isinstance(value, str) and norm(value) and norm(f.get("value") or "") == norm(value)):
+                    # the list came back in part, but the box already shows the right degree, or this very
+                    # answer
                     out.kept.append(Item(f, f["value"], basis))
                     continue
                 if resolved is None and not searched:

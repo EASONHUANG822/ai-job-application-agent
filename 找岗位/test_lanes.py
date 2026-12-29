@@ -347,4 +347,10 @@ def test_a_site_that_refuses_the_program_is_left_alone_for_a_while(b, monkeypatc
         assert len(rests) == 1  # 别的系统的整页检查：连着两家才停（pause.py）
         b.conn.execute("UPDATE jobs SET url = 'https://lilly.wd115.myworkdayjobs.com/x', ats = 'workday' WHERE id = ?", (jid,))  # 礼来弹了一次整页检查，一分钟后又去了某公司：一次就停，不等第二家
         apply_jobs.apply_one(b, adb, b.get(jid), "trial")
-    assert len(rests) == 2
+        out.reason, out.wall = "提交时出现人机验证（不会自动处理）：…", False
+        b.conn.execute("UPDATE jobs SET url = 'https://jobs.dayforcehcm.com/x', ats = 'dayforce' WHERE id = ?", (jid,))
+        apply_jobs.apply_one(b, adb, b.get(jid), "trial")
+        assert len(rests) == 2  # 没点名的系统照旧
+        monkeypatch.setitem(apply_jobs.site_pace.LIMITS, "dayforcehcm.com", apply_jobs.site_pace.Limit(1, 60, 60))
+        apply_jobs.apply_one(b, adb, b.get(jid), "trial")
+    assert len(rests) == 3

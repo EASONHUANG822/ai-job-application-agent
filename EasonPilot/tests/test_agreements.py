@@ -41,6 +41,14 @@ def test_the_right_degree_already_in_the_box_stays(monkeypatch):
         assert [it.value for it in out.kept] == kept and bool(out.unknown) is not bool(kept)
 
 
+def test_the_very_answer_already_in_the_box_stays(monkeypatch):
+    # "United States" stood in the box, the list opened with the eight countries that have "us" in them
+    label, part = "Mobile Phone - Country", ["Australia", "Austria", "Mauritius", "Russian Federation"]
+    for shown, kept in (("United States", ["United States"]), ("Austria", []), ("United States Minor Outlying Islands", []), ("", [])):
+        out = plan(monkeypatch, [field(label, options=part, value=shown)], {label: "United States"})
+        assert [it.value for it in out.kept] == kept and bool(out.unknown) is not bool(kept)
+
+
 @pytest.mark.parametrize("label, want, shown, same", [
     ("Education 1 — Degree", "Bachelor of Science", "B.S.", True), ("Degree", "Master of Science", "MSc", True), ("Degree Type", "Master's Degree", "MS", True),
     ("Degree", "Bachelor of Science", "BA", False), ("Degree", "Bachelor's Degree", "Degree", False), ("Degree", "Master's Degree", "MBA", False), ("Degree", "Master's Degree", "", False),

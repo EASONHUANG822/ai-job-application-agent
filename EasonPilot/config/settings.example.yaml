@@ -85,6 +85,8 @@ applying:
   open_code_search: true  # --headed 人工接手时，在默认浏览器打开 Gmail 搜索 / open Gmail search on manual handoff
   timezone: America/Chicago     # the browser's time zone (IANA name) / 浏览器时区
   accounts_in_dry_run: false    # may a dry run sign in / sign up on Workday (submit runs always may, with credentials.txt)
+  dayforce_account: false       # may the program make the one Dayforce account some employers ask for? Its terms of use have you
+                                # answer for claims others bring against Dayforce / 条款里有赔偿条款，本人同意才改成 true
   # Sites that need an account / emailed code, or refuse automation: listed for manual applying, no browser opened.
   # 需要账号、邮箱验证码或明确拒绝自动化访问的招聘系统：直接列为"需手动投"。
   unsupported: [oracle, icims, tiktok, amazon, google, smartrecruiters, successfactors]

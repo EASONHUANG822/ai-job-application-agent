@@ -457,7 +457,10 @@
       }
       // An employer draws the box anew after the upload: the input is empty again, the file's name stands inside its label
       const wrap = el.closest('label');
-      const named = wrap && (text(wrap).match(/[^\s\/][^\/\n]*\.(pdf|docx?|rtf|txt)$/i) || [''])[0];
+      // Breezy kept the file of a broken-off visit: the box is empty, and the file's name is the only caption it has
+      const named = (wrap && (text(wrap).match(/[^\s\/][^\/\n]*\.(pdf|docx?|rtf|txt)$/i) || [''])[0]) || (/^[^\/,:]*[\w)\]-]\.(pdf|docx?|rtf|txt)$/i.test(stripMarks(label))
+        // "Please name your file LastName_FirstName.pdf", "Download Consent-Form.pdf": what to send, not what is there
+        && !/\b(e\.?g|examples?|please|name[ds]?|save[ds]?|upload|attach|download|fill|sign(ed)?|max|only|accept(ed|s)?|formats?|types?|template|form|\d+ ?mb)\b/i.test(stripMarks(label)) ? stripMarks(label) : '');
       fields.push({ id: tagId(el), kind: 'file', label: stripMarks(label), required: isRequired(opener || el, label, null), value: el.files && el.files.length ? el.files[0].name : named || '', accept: el.accept || '' });
       continue;
     }
@@ -478,7 +481,10 @@
     // the resume, so every skill was added again (Paylocity)
     const tagBox = el.closest('.react-tagsinput');
     if (tagBox) asked = clean(containerLabel(tagBox) || el.getAttribute('placeholder') || asked);
-    const label = ashbyLastLine(el) ? `${asked} — ${ashbyLastLine(el)}` : asked;
+    let label = ashbyLastLine(el) ? `${asked} — ${ashbyLastLine(el)}` : asked;
+    // Recruiterflow: one "Full Name" over two boxes, "First name" and "Last name" only inside them. Both got the whole name.
+    const part = clean(el.getAttribute('placeholder') || '');
+    if (/^(first|given|middle|last|family) ?name$/i.test(part) && /^(your |legal |full )*name$/i.test(stripMarks(label))) label = part + (isRequired(el, label, null) ? ' *' : '');
     const base = { id: tagId(el), label: stripMarks(label), required: isRequired(el, label, null), placeholder: el.getAttribute('placeholder') || '' };
     if (/^info(Min|Max)imumDesiredSalary$/.test(el.getAttribute('data-automation-id') || '')) base.amount_only = true;
 

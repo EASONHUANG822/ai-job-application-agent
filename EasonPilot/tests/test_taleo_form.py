@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from playwright.sync_api import sync_playwright
 
-from jobagent.apply import accounts, answers, forms, resume_fill
+from jobagent.apply import accounts, answers, ats_taleo, forms, resume_fill
 from jobagent.apply.adapters import Blocked
 from jobagent.apply.ats_taleo import Taleo
 
@@ -230,3 +230,58 @@ def test_a_step_nobody_opened_stops_it(page, link, went):
     assert not a.from_the_start(page)
     said = " ".join(a.check_before_submit(page, ctx))
     assert "没有打开看过：Additional Attachments、Personal Information、eSignature" in said and "Review" not in said
+
+
+def test_the_posting_s_own_submit_is_the_way_in(page):
+    """Kaiser's posting says "Submit" where others say "Apply Online"; the form's own Submit keeps its name."""
+    way = '<input type="button" id="requisitionDescriptionInterface.UP_APPLY_ON_REQ.row1" value="Submit" onclick="document.body.innerHTML = ' \
+          "'<input type=password>'" + '">'
+    a, _ = at(page, "<h1>Consulting Intern</h1>" + way + '<input type="button" id="et-ef-content-ftf-submitCmdBottom" value="Submit">')
+    a.enter(page, forms.snapshot)
+    assert page.locator('input[type="password"]').count() == 1
+
+
+def test_the_forms_own_submit_is_never_the_way_in(page):
+    a, _ = at(page, '<h1>Review</h1><input type="button" id="et-ef-content-ftf-submitCmdBottom" value="Submit" onclick="document.title = \'sent\'">')
+    page.evaluate("document.title = ''")
+    a.enter(page, forms.snapshot)
+    assert page.title() == "" and page.locator("#et-ef-content-ftf-submitCmdBottom").input_value() == "Submit"
+
+
+@pytest.mark.parametrize("said, word", [("Temporary Password: 8xK2_qPz", "8xK2_qPz"), ("Access Code:<br>8xK2_qPz<br>You will need your user name and access code, to access the page", "8xK2_qPz")])
+def test_the_first_password_in_the_mail(page, monkeypatch, said, word):
+    """Equitable's mail calls it "Access Code"."""
+    monkeypatch.setattr(accounts, "_mailbox", lambda ctx: object())
+    monkeypatch.setattr(accounts, "_site_mail", lambda *a: [("Registration Confirmation", f"<p>User Name:<br>a@b.co</p><p>{said}</p><a href='https://acme.taleo.net/x'>login page</a>")])
+    from datetime import datetime, timezone
+    assert ats_taleo._temporary_password(SimpleNamespace(row={"company": "Acme"}), ats_taleo.site(URL), datetime.now(timezone.utc), page) == word
+
+
+KAISER = "I certify that the answers I provide are true. I understand that, as a condition of employment, Kaiser Permanente conducts post-offer drug screens, " \
+         "background checks, and verification of eligibility to work in the United States using E-Verify."
+
+
+@pytest.mark.parametrize("more, stops", [("", False), (" I agree to resolve any dispute by binding arbitration and waive my right to a jury trial.", True)])
+def test_what_has_to_be_accepted_before_the_sign_in(page, monkeypatch, more, stops):
+    monkeypatch.setattr(accounts, "login", lambda ctx, here: ("a@b.co", "x"))
+    monkeypatch.setattr(answers, "_keep_terms", lambda f: None)
+    a, snap = at(page, f"<div>ACKNOWLEDGEMENT<p>{KAISER}{more}</p></div><input type='button' value='I Accept' onclick=\"document.title='yes'\"><input type='button' value='I Decline'>")
+    ctx = SimpleNamespace(row={"company": "Acme", "url": URL}, qa=[])
+    page.evaluate("document.title = ''")
+    if stops:
+        with pytest.raises(Blocked, match="本人决定"):
+            a.handle_auth(page, snap, ctx)
+    else:
+        assert a.handle_auth(page, snap, ctx) and "Acknowledgement" in ctx.qa[0]["label"]
+    assert page.title() == ("" if stops else "yes")
+
+
+def test_a_plain_dry_run_accepts_nothing(page, monkeypatch):
+    def no(ctx, here):
+        raise Blocked("试运行停在登录/注册页")
+    monkeypatch.setattr(accounts, "login", no)
+    a, snap = at(page, f"<div>ACKNOWLEDGEMENT<p>{KAISER}</p></div><input type='button' value='I Accept' onclick=\"document.title='yes'\">")
+    page.evaluate("document.title = ''")
+    with pytest.raises(Blocked):
+        a.handle_auth(page, snap, SimpleNamespace(row={"company": "Acme", "url": URL}, qa=[]))
+    assert page.title() == ""

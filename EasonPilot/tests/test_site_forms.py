@@ -179,6 +179,24 @@ def test_each_box_is_named_after_the_heading_right_above_it(site):
     assert labels(page) == ["Full Name", "Email Address"]
 
 
+def test_a_file_the_site_kept_from_an_earlier_visit_is_there(site):
+    """Breezy: the box itself is empty again, and its only caption is the name of the file."""
+    page = site("<div><p>Resume_Alex_Rivera.pdf</p><input type=file required></div>")
+    f, = forms.snapshot(page, None).fields
+    assert f["value"] == "Resume_Alex_Rivera.pdf" and not forms.missing_required([f])
+    page = site("<div><p>Upload your resume as .pdf</p><input type=file required></div><div><p>Resume (doc/pdf)</p><input type=file required></div><div><p>Resume: .doc,.pdf</p><input type=file required></div>")
+    assert [f["value"] for f in forms.snapshot(page, None).fields] == ["", "", ""]
+    page = site("".join(f"<div><p>{x}</p><input type=file required></div>" for x in ("Please name your file LastName_FirstName.pdf", "e.g. resume.pdf", "Download Consent-Form.pdf")))
+    assert [f["value"] for f in forms.snapshot(page, None).fields] == ["", "", ""]
+
+
+def test_one_full_name_over_two_boxes_is_two_questions(site):
+    """Recruiterflow: only the words inside the boxes tell them apart, and each got the whole name."""
+    page = site("<div><h3>Full Name *</h3><input placeholder='First name'><input placeholder='Last name'></div><div><h3>Full Name</h3><input placeholder='Jane Doe'></div>"
+                "<div><h3>Emergency contact</h3><input placeholder='First name'></div>")
+    assert labels(page) == ["First name", "Last name", "Full Name", "Emergency contact"]
+
+
 def test_a_box_outside_the_page_is_not_a_question(site):
     assert labels(site("<label>City<input></label><div style='position:absolute;left:-9999px'><label>Trap<input></label></div>")) == ["City"]
 

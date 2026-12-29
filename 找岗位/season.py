@@ -37,7 +37,8 @@ JD_SUMMER = re.compile(
 JD_PART = re.compile(
     r"(?i)(?<!not a )\bpart[- ]time,? (?:(?!(?:or|and|jobs?|work|roles?)\b)\w+ ){0,3}intern(?:ship)?\b|(?<=[.:] )part[- ]time schedule\b|(?<![\d.–-])[12]\d(?:\s*(?:-|–|to)\s*[12]\d)?\+? hours (?:per|a|each) week"
     r"|(?<!there )\b(?:this|is) (?:is )?(?:an? )?(?:\w+,? )?part[- ]time\b,? (?:[\w-]+,? ){0,3}(?:position|role|job|opportunity|internship)\b"
-    r"|\b(?:type|schedule|status|arrangement)\W{1,4}part[- ]time\b(?! (?:employees|staff|workers|associates|team members))")
+    r"|\b(?:type|schedule|status|arrangement)\W{1,4}part[- ]time\b(?! (?:employees|staff|workers|associates|team members))"
+    r"|(?:^|(?-i:, ?[A-Z]{2}) )part[- ]time (?:position|role|job)\b")  # PRC 的抬头“San Antonio, TX Part-Time Position”，正文是咖啡吧接待
 
 
 # 提到学期中、每周几小时，但说的不是这份实习的时间：某公司提醒 CPT 学生、NLR 讲保险、某公司的套话；全职兼职都招、暑假能全职的也不算只在学期中

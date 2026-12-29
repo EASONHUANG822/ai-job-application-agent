@@ -17,7 +17,7 @@ import requests
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
-from .. import site_pace
+from .. import config, site_pace
 from ..rules import detect_ats, normalize_url
 from . import timing, ui5
 from .answers import posted_pay
@@ -1585,6 +1585,60 @@ class Dayforce(Adapter):
     Update / Cancel; Next refuses while a section is open and unsaved. References open as an empty form with required
     boxes although none is asked for: Cancel folds it. Some employers ask about text messages in a dialog over it all."""
     HOST = "jobs.dayforcehcm.com"
+
+    def handle_auth(self, page: Page, snap: Snapshot, ctx) -> bool:
+        """Security Benefit and ten others want a Dayforce account first, one for every employer there: a page with only
+        "Sign In" and "Create one now.", then a site of its own whose buttons are drawn where no page program looks."""
+        from . import accounts
+        here = accounts.Site("Dayforce", "dayforce", ("dayforcehcm.com",), create_link=re.compile(r"(?i)^\W*create one now\W*$"), accept_terms=self._account_terms,
+                             kept_later=True)  # its button says "Next": whether that made the account is known when the way back to the job is open
+        if (urlsplit(page.url).hostname or "") == "dfid.dayforcehcm.com":
+            self._may_have_account(ctx, here)
+            for _ in range(4):
+                page.evaluate("""() => document.querySelectorAll('evr-button[label]').forEach((e) => { e.setAttribute('role', 'button'); e.setAttribute('aria-label', e.getAttribute('label')); })""")
+                if accounts.handle(page, ctx, here):
+                    return True
+                page.wait_for_timeout(2000)  # still being drawn, or on its way back
+                if (urlsplit(page.url).hostname or "") != "dfid.dayforcehcm.com":
+                    return True
+            raise Blocked("Dayforce 的账号页多了程序没见过的一步，没有往下填，请本人在网站上做完再投")  # never filled in as if it were the application
+        if self._account_only(snap):
+            page.wait_for_timeout(1500)
+            if (sign_in := self._account_only(snapshot(page, self.root))) is None:
+                return True  # it was still being drawn: look again
+            self._may_have_account(ctx, here)
+            accounts._click(page, page.locator(f'[data-ja-id="{sign_in["id"]}"]').first)
+            return True
+        if accounts._state(ctx, here).created:
+            accounts.remember(here, ctx.credentials[0], "程序注册")
+        return super().handle_auth(page, snap, ctx)
+
+    def _account_only(self, snap: Snapshot) -> dict | None:
+        """The "Sign In" button of a page that leaves nothing but an account. Where the same page also lets one apply without, that is the way."""
+        if any(self.relevant(f) for f in snap.fields) or any(_GUEST.match(caption(b)) for b in snap.buttons):
+            return None
+        said = {(b.get("text") or "").strip().lower(): b for b in reversed(snap.buttons)}
+        return said.get("sign in") if "create one now." in said else None
+
+    @staticmethod
+    def _may_have_account(ctx, here) -> None:
+        """Its terms of use have the applicant answer for claims others bring against Dayforce, so the first registration is the person's to allow."""
+        from . import accounts
+        address, _ = accounts.login(ctx, here)
+        if not accounts.known(here, address) and (config.settings().get("applying") or {}).get("dayforce_account") is not True:  # "false" in quotes is no yes
+            raise Blocked("这家要先注册 Dayforce 账号，它的使用条款里有一条赔偿条款（别人因为你告 Dayforce 时由你赔），要你同意才注册；同意后把 settings.yaml 的 applying.dayforce_account 改成 true")
+
+    @staticmethod
+    def _account_terms(page: Page) -> list[str]:
+        box = page.locator("evr-checkbox input[type=checkbox]")
+        if box.count() != 1:
+            return []
+        said = " ".join((box.get_attribute("aria-label") or "").split())
+        if not re.search(r"(?i)\bagree\b.*\b(terms|privacy)\b", said) or _FOR_ADS.search(said):
+            return []
+        if not box.is_checked():  # the second password comes by here once more
+            box.click(timeout=5000)
+        return [f"Dayforce: {said[:200]}"]
 
     def is_success(self, snap: Snapshot) -> bool:
         """Oil-Dri prints "Thank you for your application!" under every page of its questions: not while the form's own buttons stand there."""

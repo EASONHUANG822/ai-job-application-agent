@@ -47,6 +47,7 @@ def test_detect_ats_on_the_employers_own_domain():
                      ("https://jobs.omterra.com/en_US/jobs/FolderDetail/Finance-Intern-Summer-2027/309613", "avature"),
                      ("https://careers.twosigma.com/careers/JobDetail/AI-Research-Scientist-Intern/14096", "avature"),
                      ("https://massanf.taleo.net/careersection/ex/jobdetail.ftl?job=1095013&lang=en", "taleo"),
+                     ("https://phf.tbe.taleo.net/phf01/ats/careers/v2/viewRequisition?org=ACME&cws=37&rid=1", "taleobe"),  # Business Edition: another system
                      ("https://recruiting2.ultipro.com/CAL1001CALA/JobBoard/46b9/OpportunityDetail?opportunityId=b082", "ukg"),
                      ("https://btcpa.rec.pro.ukg.net/BEN1022BTLL/JobBoard/702a/OpportunityDetail?opportunityId=4d51", "ukg"),
                      ("https://secure7.saashr.com/ta/6213629.careers?ShowJob=654819014", "ukgready"),

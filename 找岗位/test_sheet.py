@@ -32,6 +32,10 @@ from test_board import b, job  # noqa: F401
     # 写明这份工作是兼职的；说以前兼过职、全职兼职都招、可以商量的不算
     ("Program Intern", "This is a part-time, in-person position at three schools.", [], "日常实习"),
     ("Marketing Intern", "Arrangement: Onsite Type: Part-Time Internship (Unpaid)", [], "日常实习"),
+    ("Business Intern", "Foster’s & Co. | San Antonio, TX Part-Time Position ABOUT FOSTER’S: we offer shared workspace", [], "日常实习"),
+    ("Business Intern", "Our staff hold a full-time job or OK part-time jobs too.", [], "时间没写明"),
+    ("Business Intern", "This is a full-time internship. There is NO part-time position available.", [], "时间没写明"),
+    ("Business Intern", "FULL-TIME OR part-time position", [], "时间没写明"),
     ("Data Intern", "*Employment Type* Part time *Shift* Day", [], "日常实习"),
     ("Data Intern", "We are searching for an unpaid part-time Information Systems Department Intern.", [], "日常实习"),
     ("Data Intern", "Paid internship. Part-time schedule with flexibility for classes.", [], "日常实习"),
