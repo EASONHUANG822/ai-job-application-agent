@@ -2313,6 +2313,8 @@ def test_a_question_that_mentions_skills_does_not_ask_for_them():
     box = lambda label, *options: {"id": "s", "label": label, "kind": "combobox", "options": list(options)}  # noqa: E731
     assert resolve([box(asked)], data) == {} and resolve([box("Were you referred by a skills program?", "Yes", "No")], data) == {}
     assert resolve([box("Skills")], data) == {"s": "Python, SQL"}
+    # Fluor: how skilled a job was, not at what. The application stopped over a box that may stay empty
+    assert resolve([box("Work Experience 1 — Skill Level", "Helper", "Journeyman", "Foreman")], data) == {} and not any(map(asks_for_skills, ("Skills Level *", "Skill Level (optional)", "Skill Level 2")))
 
 
 def test_workday_says_thank_you_in_a_window_over_the_list_of_jobs():

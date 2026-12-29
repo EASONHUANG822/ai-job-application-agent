@@ -63,7 +63,7 @@ def asks_for_skills(label: str) -> bool:
     """A box for the skills themselves; not "Are you currently enrolled in an accredited college, ... skills program, or
     apprenticeship program?", which got "Python, R, SQL"."""
     label = norm(label)
-    if re.search(r"(^| )all skills$", label):
+    if re.search(r"(^| )(all skills|skills? (level|rating|grade)( (optional|required|\d+))*)$", label):  # Fluor's "Skill Level" of a job: Helper, Journeyman, Foreman
         return False  # how well a language is known, overall: "1 - Beginner" … "5 - Business Fluent"
     return bool(_SKILLS.search(label)) and len(label.split()) <= 12 and not re.match(r"(are|is|am|i|do|does|did|have|has|can|could|will|would|if)\b", label)
 _DEGREE_WORDS = {

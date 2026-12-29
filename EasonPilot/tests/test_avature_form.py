@@ -832,3 +832,40 @@ def test_a_job_link_that_leads_to_another_site_gets_no_password(site):
     ("You cannot create an account with this email because it is taken.", True), ("Create an account with this email", False), ("You don't have an account with this email", False), ("If you have an account with this email, sign in", False), ("You have already created an account with this email", True)])
 def test_what_says_that_there_is_an_account(said, there):
     assert bool(accounts._EXISTS.search(said)) is there
+
+
+def test_a_page_named_after_a_survey_is_no_survey_over_the_page(browser):
+    """Koch: <body class="... body--tax_survey"> around the employer's questions. Every button counted as a survey's, Continue too."""
+    page, a = browser.new_page(), ats_avature_form.AvatureForm()
+    try:
+        page.set_content(f"<body class='body body--tax_survey'>{wizard(NAME)}<div class=qualtrics-survey><button>Next</button></div></body>")
+        page.evaluate("document.body.className = 'body body--tax_survey'")
+        snap = forms.snapshot(page, None)
+        assert [(b["text"], b["overlay"]) for b in snap.buttons] == [("Continue", False), ("Next", True)]
+        assert adapters.Adapter.next_button(a, snap)["text"] == "Continue"
+    finally:
+        page.close()
+
+
+def test_the_words_of_an_accessibility_widget_are_not_the_forms(browser):
+    """Koch again: the widget writes "Checkbox field" into the empty label of "I Agree", if it is quicker than we are."""
+    said = "<span data-uw-reader-element style='position:absolute;height:1px;width:1px;overflow:hidden'>Checkbox field</span>"
+    page = browser.new_page()
+    try:
+        for widget, more in (("", ""), (said, "aria-label=hidden-control-element data-uw-hidden-control=hidden-control-element")):
+            page.set_content(f"""<form><fieldset><legend>I Agree<span aria-hidden=true> *</span></legend><label for=a>{widget}</label><input id=a type=checkbox required {more}></fieldset>
+              <label for=c>{widget}City</label><input id=c></form>""")
+            assert [f["label"] for f in forms.snapshot(page, None).fields] == ["I Agree", "City"], widget
+        # a label around its box, and a name the site gave the box itself
+        page.set_content(f"""<form><label>City {said}<input></label><input type=checkbox aria-label="I accept the terms" data-uw-hidden-control="hidden-control-element"></form>""")
+        assert [f["label"] for f in forms.snapshot(page, None).fields] == ["City", "I accept the terms"]
+    finally:
+        page.close()
+
+
+def test_kochs_last_page_is_part_of_the_form():
+    """A name, a date and "I Agree" are no application by themselves: the program left the page for the posting."""
+    a, asks = ats_avature_form.AvatureForm(), [{"kind": "checkbox_single", "label": "I Agree", "value": False}]
+    at = lambda name: SimpleNamespace(url=f"{K}{name}?jobId=7", fields=asks, buttons=[], text="", errors=[])  # noqa: E731
+    assert all(a.has_form(at(n)) for n in ("CompleteApplication", "YourInformationApply", "Register", "ApplicationForm2"))
+    assert not any(a.has_form(at(n)) for n in ("JobDetail/Data-Intern/7", "Profile", "SearchJobs"))

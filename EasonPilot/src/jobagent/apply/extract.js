@@ -21,7 +21,14 @@
     : k === 'forms' ? r.querySelectorAll('form') : k === 'getElementsByTagName' ? (n) => r.querySelectorAll(n) : typeof r[k] === 'function' ? r[k].bind(r) : r[k]) });
   W.__jaSeq = W.__jaSeq || 0;
   const clean = (t) => (t || '').replace(/\s+/g, ' ').trim();
-  const text = (el) => (el ? clean(el.innerText || el.textContent || '') : '');
+  // what an accessibility widget (UserWay) writes into the page for screen readers is no word of the form's: Koch's "I Agree" became
+  // "Checkbox field" whenever the widget was quicker than we were
+  const WIDGET = '[data-uw-reader-element]';
+  const text = (el) => {
+    let t = el && !(el.matches && el.matches(WIDGET)) ? el.innerText || el.textContent || '' : '';  // by itself in a label around its box as well (labelText)
+    if (t && el.querySelectorAll) for (const w of el.querySelectorAll(WIDGET)) t = t.replace(w.innerText || w.textContent, ' ');
+    return clean(t);
+  };
   const byId = (id) => (id ? document.getElementById(id) : null);
   const tagId = (el, prefix = 'f') => {
     if (!el.dataset.jaId) el.dataset.jaId = prefix + ++W.__jaSeq;
@@ -60,7 +67,7 @@
     }
     const wrap = el.closest('label');
     if (wrap && text(wrap)) return labelText(wrap, el);
-    if (el.getAttribute('aria-label')) return clean(el.getAttribute('aria-label'));
+    if (el.getAttribute('aria-label') && el.getAttribute('aria-label') !== el.dataset.uwHiddenControl) return clean(el.getAttribute('aria-label'));
     // a box followed by its words in a plain <span> (Breezy's text-message consent)
     const next = (el.type === 'checkbox' || el.type === 'radio') && el.nextElementSibling;
     return next && !next.matches(CONTROL) && !next.querySelector(CONTROL) && text(next).length < 600 ? text(next) : '';
@@ -679,6 +686,7 @@
   // UKG's <ukg-button>, ADP's <sdf-button>: buttons of the site's own making
   const custom = [...new Set(Array.from(document.getElementsByTagName('*'), (e) => e.localName).filter((n) => /-button$/.test(n)))];
   // a guided tour or a survey laid over the page: its Next is not the form's
+  // never the whole page: Koch's questions stand in a <body class="... body--tax_survey">
   const OVERLAY = '[class^="tour-"], [class*=" tour-"], [class*="introjs" i], [class*="shepherd" i], [class*="joyride" i], ' +
     '[class*="driver-popover" i], [class*="walkthrough" i], [id*="survey" i], [class*="survey" i]';
   const buttons = [];
@@ -689,7 +697,7 @@
     const t = clean(own || b.innerText || b.value || b.getAttribute('aria-label') || '');
     if (!t || t.length > 60) continue;
     buttons.push({ id: tagId(b, 'b'), text: t, tag: b.tagName.toLowerCase(), auto: b.getAttribute('data-automation-id') || '',
-                   href: b.localName === 'a' ? b.href || '' : '', dom: b.id || '', overlay: !!b.closest(OVERLAY) });
+                   href: b.localName === 'a' ? b.href || '' : '', dom: b.id || '', overlay: !['', 'body', 'html'].includes((b.closest(OVERLAY) || {}).localName || '') });
   }
 
   const errors = [];

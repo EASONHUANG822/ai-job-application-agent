@@ -20,7 +20,7 @@ from .forms import Snapshot
 
 log = logging.getLogger("jobagent")
 
-_INSIDE = re.compile(r"(?i)/(ApplicationMethods|Register|Login|ApplicationForm\d*)\b")
+_INSIDE = re.compile(r"(?i)/(ApplicationMethods|Register|Login|ApplicationForm\d*|YourInformation\w*|CompleteApplication)\b")  # the last two: Koch
 _SENT = re.compile(r"(?i)thank(s| you) for (applying|submitting|your (application|submission)\b(?! so far))|application (has been |was |is )?(successfully )?(received|submitted|complete)\b|"
                    r"received your application\b|submission (was |is )?successful|taking the time to apply\b|successfully (submitted|applied)")  # "Thank you for your interest in Acme." is on the employer's first page as well
 _LAST = re.compile(r"(?i)^(next|continue|save( (and|&) (continue|submit))?|apply( now)?|submit.*|send.*|finish|done|confirm|complete.*)$")
