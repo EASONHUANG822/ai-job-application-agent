@@ -424,6 +424,24 @@ def _names_own_status(label: str, wa: dict) -> bool:
         or wa.get("on_temporary_status") and _ON_TEMPORARY.search(label))
 
 
+_REQUIRES_IT = re.compile(r"(?i)^\W*yes\b\W*(i )?((will|do|would|may|currently|now) )*(need|require)s?\b(?![^(]*\b(after|once|when|expir\w*|in the future|later)\b)[^(]*\bsponsor")
+# what stands behind it is a list of statuses and nothing else: "(eg: J-1, F-1 CPT/OPT, H-1B, TN, etc.)". "(currently on F-1 OPT, will need an H-1B)",
+# "to transfer from F-1 to H-1B", "beyond my F-1 OPT" tell where somebody stands today
+_LIST_OF_STATUSES = re.compile(r"(?i)^[^(]*?(?:\(|\be\.?g\b|\bi\.?e\b|\bsuch as\b|\bfor example\b|\bincluding\b)"
+                               r"((?:[\s,;:./()&]|\b(?:[a-z]{1,2}-?\d-?[a-z]?\d?|cpt|opt|tn|ead|stem|e\.?g|i\.?e|such as|for example|including|like|etc|and|or|with|an?|any|other|students?|visas?|status|"
+                               r"extensions?|temporary|non-?immigrant|work|employment|authori[sz]ations?|permits?)\b)*)$")
+
+
+def _yes_counts_own_status(f: dict, wa: dict) -> bool:
+    """The only "Yes" of the list counts the applicant's status as needing sponsorship: "Yes, I require sponsorship or a visa transfer
+    (eg: J-1, F-1 CPT/OPT, H-1B, TN, etc.)". Several of them ("Yes, I currently hold an F-1 OPT", "Yes, I'm on
+    CPT/OPT") say what the applicant holds, and a "No" that names it as well leaves it open: not this."""
+    options = [str(o) for o in f.get("options") or []]
+    yes = [o for o in options if norm(o).split(" ")[0] == "yes"]
+    return f.get("kind") in CHOICE_KINDS and len(yes) == 1 and bool(_REQUIRES_IT.match(yes[0])) and bool(m := _LIST_OF_STATUSES.match(yes[0])) and _names_own_status(m[1], wa) \
+        and not any(_NAMES_F1.search(o) or _NAMES_CPT.search(o) for o in options if o not in yes)
+
+
 def _needs_sponsorship(label: str, wa: dict) -> bool:
     later = wa["requires_sponsorship_now_or_future"]
     if _names_own_status(label, wa):
@@ -1702,6 +1720,9 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
             _SPONSOR.search(label) and note and not _WITHOUT_SPONSOR.search(label) and not _names_own_status(label, wa) and _names_own_status(f"{label} {note}", wa):
         # the small print counts F-1 or CPT: "(e.g., H-1B, TN, E-3, F-1 visa status)" (Matic Robots), "Candidates currently authorized to work on an
         # F-1 visa's optional practical training … should answer Yes": "Yes" was stopped as a contradiction, "No" went through
+        return f"{label[:300]} → {value}" if first == "no" else None
+    if first in ("yes", "no") and not against and _SPONSOR.search(label) and not _WITHOUT_SPONSOR.search(label) and not _names_own_status(label, wa) \
+            and _yes_counts_own_status(f, wa):
         return f"{label[:300]} → {value}" if first == "no" else None
     if _SPONSOR.search(label) and re.search(r"(?i)\binclud|\bf-?1\b(?:(?!\b(?:not|no|unless|only)\b)[^.])*\byes\b", note):
         label = f"{label} {note}"  # An employer: "Includes CPT/OPT and H1B adjacent work authorization." under the question
