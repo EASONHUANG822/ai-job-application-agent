@@ -240,6 +240,19 @@ def test_stock_leaves_out_what_waits_for_him_and_oracle_doors_not_tried(b):  # n
     assert [r["id"] for r in manager.pick(b, PLAN, 9, trial="go")][-1] == new and {gh, good} < {r["id"] for r in manager.pick(b, PLAN, 9, trial="go")}  # 没去过的照样去试，排最后
 
 
+def test_a_firm_whose_form_was_reached_is_a_known_door(b):  # noqa: F811
+    """几家公司让程序进去了，只是没填完：先投它们，再去试没去过的公司。"""
+    at = "https://{}.fa.us2.oraclecloud.com/hcmUI/job/{}"
+    put(b, "new", ats="oracle", url=at.format("new", 1), fit=99)
+    put(b, "broke", ats="oracle", trial="12-29 01:33 试填没完成：浏览器操作出错：Locator.click", url=at.format("dell", 1))
+    fixed = put(b, "fixed", ats="oracle", url=at.format("dell", 2), fit=1)
+    put(b, "no", ats="oracle", trial="12-29 试填没完成：网站拒绝了这次操作（403）", url=at.format("no", 1))
+    put(b, "code", ats="oracle", trial="12-29 试填没完成：没有收到能唯一对上这家公司的验证码", url=at.format("code", 1))
+    shut, known = manager.doors(b)
+    assert shut == {"no.fa.us2.oraclecloud.com"} and known == {"dell.fa.us2.oraclecloud.com"}
+    assert [r["id"] for r in manager.pick(b, PLAN, 9, trial="go")][0] == fixed and manager.ready(b, PLAN) == 1
+
+
 def test_better_jobs_go_first_after_deadlines(b):  # noqa: F811
     weak, good, unknown, sponsor = put(b, "weak", fit=30), put(b, "good", fit=90, ats="other"), put(b, "unknown", fit=None), put(b, "sponsor", fit=80, sponsor="A")
     soon, later = put(b, "soon", fit=10, deadline="2026-12-28"), put(b, "later", fit=10, deadline="2027-01-05")

@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import boards  # 它先把 EasonPilot/src 放进 sys.path
 import board
 import find_jobs
+import gate
 import manager
 import more_boards
 import sponsor
@@ -94,11 +95,14 @@ def opening(url: str) -> str:
     return f"{p.hostname.split('.')[0]} {m[1]}" if m else ""
 
 
-def cap(new: list[dict], had: list[dict], most: int) -> list[dict]:
-    """一家公司最多 most 个，总表里还没投的、投过的都算。先要标题写明 2027 的。"""
+def cap(new: list[dict], had: list[dict], most: int, plan: dict | None = None) -> list[dict]:
+    """一家公司最多 most 个，总表里还没投的、投过的都算；核对过、条件拿不准或不建议投的不占名额，自动投不会挑它们
+。先要标题写明 2027 的。"""
     room, seen = Counter(), {opening(r["url"]) for r in had} - {""}
     for r in had:
-        if r["status"] in TAKEN:
+        # 没读到正文的还没核对，照旧占着
+        checked = plan is not None and r["status"] == board.NEW and gate.verdict(r) in (gate.PASS, gate.ASK, gate.FAIL)
+        if r["status"] in TAKEN and not (checked and r["advice"] and not manager.worth(r, plan)):
             room.update(manager.employer(r))
     out = []
     for j in sorted(new, key=lambda j: ("2027" not in j["title"], "portal" in j["company"].lower())):
@@ -158,7 +162,7 @@ def main() -> None:
         found = (j for s in SYSTEMS for r in rows(folder / f"{s}.parquet") if (j := posting(s, r, oldest)))
         every, pages, why = more_boards.sift(found, wants, plan, reader=with_text)
         every = [{**j, "company": _NAMES.get(urlsplit(j["url"]).hostname or "") or j["company"]} for j in every]  # 总表里以前就写错的，sift 会照着写回来
-        new = without_half(cap(every, wants.rows, wants.most))
+        new = without_half(cap(every, wants.rows, wants.most, plan))
         texts = fill_in(b, (r for s in SYSTEMS if s not in PARTIAL for r in rows(folder / f"{s}.parquet") if str(r["fetched_at"] or "9") >= oldest), a.dry)
         print("，".join(f"{k} {n}" for k, n in why.most_common()) + f"；每家最多 {wants.most} 个，留下 {len(new)} 个；补上正文 {len(texts)} 个")
         for j in new if a.dry else ():

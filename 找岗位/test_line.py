@@ -256,3 +256,15 @@ def test_a_site_that_says_too_fast_is_left_alone(b, home, monkeypatch):  # noqa:
     assert asked == [("greenhouse", "a")] and boards.last()["held"]["greenhouse"] > time.time() + 3500
     asked.clear(), boards.scan(b, get)
     assert asked == [("ashby", "c")] and "greenhouse" in boards.last()["held"]
+
+
+@pytest.mark.parametrize("title, other", [
+    ("Data Intern - Summer/Fall 2027", False), ("Data Intern (Summer or Fall 2027)", False), ("Spring/Summer 2027 Data Intern", False), ("Data Intern - Summer/Fall", False),
+    ("Data Intern - Fall 2027", True), ("Data Intern Summer/Fall 2026", True), ("Summer 2026 / Fall 2026 Intern", True),
+    ("2026 Summer/Fall Data Intern", True), ("Data Intern Summer/Fall Semester 2026", True), ("Summer/Fall Data Internship (2026)", True), ("Data Intern Summer/Fall 24", True), ("2028 Summer & Fall Intern", True),
+    ("2027 Summer/Fall Data Intern", False), ("Data Intern, Summer–Fall 2027 (2028 graduates)", False),
+])
+def test_summer_or_fall_is_summer_too(title, other):
+    """“Summer/Fall 2027”夏天也招：Henkel 那个因为有个 Fall 没进来。到底哪几个月，读 JD 的时候再核对。"""
+    import boards
+    assert boards.other_time(title) == other

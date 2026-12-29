@@ -135,7 +135,9 @@ def turn(todo: dict, good: set, asked: dict, n: int | None = None) -> dict:
     return {w: todo[w] for w in mine[:k] + rest[:n - k]}
 
 
-_THIS_SUMMER = re.compile(r"(?i)\bsummer\W{0,3}(20)?27\b")
+# “Summer/Fall 2027”夏天也招。没写年份的也算；标题别处写了别的年份的不算（“2026 Summer/Fall”“Summer/Fall Intern 2026”）
+_OR_FALL = r"\bsummer\s*(?:/|&|[-–—]|,|\bor\b|\band\b)\s*(?:fall|autumn|winter|spring)\b"
+_THIS_SUMMER = re.compile(rf"(?i)\bsummer\W{{0,3}}(20)?27\b|{_OR_FALL}\W{{0,3}}(20)?27\b|^(?!.*\b20(?!27)\d\d\b)(?!.*\b(?:summer|fall|autumn|winter|spring)\W{{0,3}}(?!27\b|20)\d\d\b).*{_OR_FALL}")
 _NEVER = re.compile(r"(?i)new grad|recruiter|part[- ]time")
 
 

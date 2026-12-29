@@ -304,7 +304,24 @@ class Oracle(Adapter):
         return super().check(page, snap, ctx) + late + [f"「{x[:60]}」填过，但页面上是空的" for x in lost] + self._marked(page) + self._too_many(page)
 
     def check_before_submit(self, page: Page, ctx) -> list[str]:
-        return self._marked(page) + self._too_many(page)
+        return self._marked(page) + self._not_looked_at(page) + self._too_many(page)
+
+    def only_adds(self, page: Page) -> bool:
+        return any(self._section(page, part).is_visible() for part in _SECTIONS)
+
+    def _not_looked_at(self, page: Page) -> list[str]:
+        """Entries on a page where nothing was done about them, most likely left by an earlier visit: they would go in with this
+        application. A list that is empty may stay so, the resume has it all."""
+        out = []
+        for part, (_, called, _) in _SECTIONS.items():
+            box = self._section(page, part)
+            if part in self._history or not box.count():
+                continue
+            if (n := box.locator(_TILE).count()):
+                out.append(f"表上有 {n} 条{called}没有核对过，多半是上次留下的")
+            else:
+                log.info("   %s：这一栏一直没有显示出来，没有填，留给简历", called)
+        return out
 
     def page_says_empty(self, page: Page) -> list[str]:
         said = page.locator(".input-row:visible:not(.input-row--filled):has(.input-row__label--required)").evaluate_all(_EMPTY_ROWS)
@@ -344,7 +361,8 @@ class Oracle(Adapter):
         changed = False
         for part, name, answer in (("experience", "company", _job_answer), ("education", "school", _school_answer)):
             box, (_, called, label) = self._section(page, part), _SECTIONS[part]
-            if part in self._history or not box.count():
+            # Tradeweb and an employer ask on four pages and have all of them drawn, the later ones hidden: each when its page is shown
+            if part in self._history or not box.count() or not box.is_visible():
                 continue
             entries, tiles, site = (structured(ctx.row["resume"]) or {}).get(part) or [], box.locator(_TILE), pod(page.url)
             self._history[part] = len(entries)  # tried once, whatever comes of it

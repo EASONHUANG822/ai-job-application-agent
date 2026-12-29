@@ -415,3 +415,25 @@ def test_workday_jd_retries_the_underscore_tenant(monkeypatch):
     d = jd._workday("https://osv-edf.wd5.myworkdayjobs.com/Confidential/job/Remote---US-Home/Intern_REQ-1", "EDF")
     assert d is not None and "Summer 2027" in d.text
     assert [u.split("/cxs/")[1].split("/")[0] for u in asked] == ["osv-edf", "osv_edf"]
+
+
+def test_american_towns_named_after_a_foreign_city():
+    """Melbourne, FL and Dublin, OH passed for abroad: 40-odd postings."""
+    for loc in ["Melbourne, FL", "Dublin, OH", "OH-Dublin-Cardinal Place", "Upper Dublin Township, PA", "New Berlin, WI", "Berlin, CT", "Melbourne, Florida", "Dublin, CA", "London; New York, NY", "London, GB; New York, NY", "Dublin, OH 43017", "Paris, Texas"]:
+        assert is_us_location(loc), loc
+    for loc in ["Berlin, DE", "DE-Berlin", "Bangalore, IN", "IN-Bangalore", "Tel Aviv, IL", "Dublin, IE", "London, ON", "Melbourne, VIC", "Dublin", "Sydney, NS", "Dublin, Ireland", "Paris, France",
+                # Canada writes itself like California, Noord-Holland like New Hampshire, County Dublin like Colorado, Western Australia like Washington
+                "London, ON, CA", "London, Ontario, CA", "London, CA", "Sydney, NS, CA", "Amsterdam, NH, NL", "Amsterdam, NH", "Dublin, CO, IE", "Sydney, NSW; Perth, WA", "PARIS, LA DEFENSE"]:
+        assert not is_us_location(loc), loc
+
+
+def test_titles_that_also_name_graduates_or_summer_stay():
+    """Thrown out by one word of the title: "Undergraduate and Master's" (Dimensional), "Summer/Fall 2027" (Henkel)."""
+    why = lambda t: hard_filter(P(t), "Summer 2027", "master")  # noqa: E731
+    for t in ["Global Client Group Intern - Data and Tools - Undergraduate and Master's", "Undergraduate/Graduate Intern - Quantum Embedding", "Undergraduate / Graduate Research Assistant Intern",
+              "Business Analytics Intern, Hair Professional – Summer/Fall 2027", "Data Intern (Summer or Fall 2027)",
+              "Undergrad/Grad Data Intern", "Undergraduate, MS Data Intern", "Data Intern, Summer–Fall 2027"]:
+        assert why(t) is None, (t, why(t))
+    for t in ["Undergrad Software Engineering Intern - Grad Year: Spring 2028", "Undergraduate Intern - Technical", "2027 Undergraduate Data Internships", "Software Intern - Fall 2027", "Data Intern - Summer/Fall 2026",
+              "Undergraduate Data Intern - 2028 Graduates", "Undergraduate Intern (May 2028 graduates)", "Mastercard Undergraduate Internship", "Undergraduate Intern - Graduate School of Business"]:
+        assert why(t), t

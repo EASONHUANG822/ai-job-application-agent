@@ -86,13 +86,41 @@ def _resume(page: Page, snap: Snapshot, ctx, root: str) -> bool:
     return True
 
 
+_STEP_WORDS = {"work", "employment", "experience", "job", "jobs", "career", "history", "professional", "previous", "prior", "past", "current", "recent", "relevant"}
+
+
+def _names_the_employer(step: str, company: str) -> bool:
+    """The step's title begins with the employer's own name: "Work Experience" and "Previous Employment" don't, nor do they at Work & Co or Current."""
+    names = [w for w in re.findall(r"[a-z0-9]+", (company or "").lower()) if w not in ("the", "inc", "llc", "corp", "corporation", "company", "co")][:2]
+    words = [w for w in re.findall(r"[a-z0-9]+", (step or "").lower()) if w != "the"]
+    return not set(names) <= _STEP_WORDS and words[:len(names)] == names and len(words) > len(names)
+
+
+def _only_this_employer(page: Page, snap: Snapshot, ctx) -> bool:
+    """"Snohomish County PUD Work Experience" asks for the jobs one has had at this very employer; the others go into a step of their
+    own, "Previous Employment". Without such a step the title is only the employer's way of naming its one list, and the jobs belong there."""
+    from ..resume import structured
+    company = ctx.row["company"]
+    if not _names_the_employer(snap.wizard.get("title"), company):
+        return False
+    steps = page.evaluate("() => [...document.querySelectorAll('[ui5-wizard-step]')].map((s) => s.titleText || '')")
+    if not any(re.search(r"(?i)employment|work|experience", s) and not _names_the_employer(s, company) for s in steps):
+        return False
+    jobs = (structured(ctx.row["resume"]) or {}).get("experience") or []
+    if any(_names_the_employer(f"{j.get('company') or ''} job", company) for j in jobs):
+        raise Failed(f"「{snap.wizard['title']}」问的是在本公司干过的经历，简历上有，请自己填这一步")
+    return True
+
+
 def _rows(page: Page, snap: Snapshot, ctx) -> bool:
     """As many jobs and schools as the resume has. Of the site's own reading nothing stays: an employer's had a school with the
     major "Business Communication; Machine Learning"."""
     if (got := ui5.rows(page)) is None:
         return False
     kind, n = got
-    if not (want := resume_targets(ctx)[kind]) or n == want and not _once(ctx, f"{kind} {snap.wizard['at']}"):
+    own = kind == "work" and _only_this_employer(page, snap, ctx)
+    want = 0 if own else resume_targets(ctx)[kind]
+    if not want and not (own and n) or n == want and not _once(ctx, f"{kind} {snap.wizard['at']}"):
         return False
     _once(ctx, f"{kind} {snap.wizard['at']}")
     for _ in range(20):

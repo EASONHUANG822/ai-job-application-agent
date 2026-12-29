@@ -532,6 +532,10 @@ class Adapter:
         changed = accept_privacy_notice(page) or self._upload_in_dialog(page, ctx) or self._resume_step(page, ctx)
         return (self.name == "generic" and self._employer_countries(page, ctx)) or changed
 
+    def only_adds(self, page: Page) -> bool:
+        """This page may have no box at all, only a button that adds entries: prepare() has work there too."""
+        return False
+
     def _people_wanted(self, page: Page, ctx) -> None:
         """Paylocity's own data says on the first page whether a reference is required further on: 23 of the 52 forms waiting. There "Reference 1" may be a bare "Name" (Naples Soap, Prolific): the applicant's own went in, and only the
         last check refused it."""

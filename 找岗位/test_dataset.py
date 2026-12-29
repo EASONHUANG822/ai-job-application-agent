@@ -1,7 +1,10 @@
 """dataset.py：公开数据集里挑岗位。都是编的数据，不联网。"""
+import json
+
 import board
 import dataset as d
 import find_jobs
+import gate
 import more_boards
 import pytest
 from jobagent import rules
@@ -89,3 +92,14 @@ def test_a_job_without_its_text_gets_it_from_the_dataset(b):  # noqa: F811
     assert d.fill_in(b, found) == ["a"]
     assert b.get("a")["jd"].startswith("Master students welcome.") and b.get("a")["problem"] == d.FROM_DATA
     assert [b.get(x)["jd"] for x in "bcde"] == ["", "had one", "", ""]
+
+
+def test_a_job_nobody_will_pick_takes_no_place():
+    """五个名额里两个条件拿不准，能投的新岗位进不来。"""
+    job = lambda n, verdict, status=board.NEW, advice="建议投": {"id": str(n), "company": "Acme", "url": f"https://a.com/{n}", "ats": "paycor", "status": status, "advice": advice, "hard": json.dumps({"verdict": verdict})}  # noqa: E731
+    new, plan = [{"company": "Acme", "title": f"Intern {n}", "url": f"https://a.com/n{n}"} for n in range(5)], {}
+    had = [job(1, gate.PASS, board.DONE), job(2, gate.PASS), job(3, gate.ASK, advice="先确认"), job(4, gate.PASS, advice="不建议投"), job(5, "", advice="")]
+    assert len(d.cap(new, had, 5, plan)) == 2  # 投过的、能投的、还没核对的占着
+    assert len(d.cap(new, had, 5)) == 0
+    # 没读到 JD 的也还没核对；拿不准、但本人说了也投的，自动投会挑：都占着
+    assert len(d.cap(new, [job(1, "", advice="没读到 JD"), job(2, gate.NOJD, advice="没读到 JD"), job(3, gate.ASK, advice="先确认")], 5, {"拿不准也投的岗位": ["3"]})) == 2

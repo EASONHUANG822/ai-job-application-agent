@@ -301,6 +301,21 @@ def test_what_an_earlier_visit_left_is_cleared(page, monkeypatch):
     assert [q["label"] for q in qa] == ["Work Experience 1", "Work Experience 2"]
 
 
+def test_a_section_on_a_later_page_waits_for_its_page(page, monkeypatch):
+    """Four pages, all drawn, the later ones hidden. Each entry's button was pressed for 5 s in vain on the
+    first page, and what an earlier visit had left could not be deleted there: the application broke off."""
+    monkeypatch.setattr(ats_oracle, "structured", lambda kind: JOBS)
+    (config.DATA_DIR / "oracle_history.json").unlink(missing_ok=True)
+    page.set_content('<div id="second" style="display:none">' + HISTORY.replace("EXTRA", "") + "</div>")
+    page.evaluate("() => tile('Cook', 'Diner 06/2020 - 09/2020')")
+    ctx, a, tiles = SimpleNamespace(qa=[], row={"resume": "DS"}), Oracle(), page.locator(".apply-flow-profile-item-tile")
+    assert not a._add_history(page, ctx) and not ctx.qa and tiles.count() == 1 and a._too_many(page) == []
+    page.evaluate("() => { second.style.display = '' }")
+    assert a._add_history(page, ctx) and tiles.count() == 2 and not any("Diner" in t for t in tiles.all_inner_texts())
+    page.evaluate("() => { second.style.display = 'none' }")  # on to the third page
+    assert not a._add_history(page, ctx) and a._too_many(page) == []
+
+
 # Its small form has no dates, and its lists have neither the school nor the major
 SCHOOLS = {"education": [{"school": "Lincoln University", "degree": "M.S.", "level": "master", "field": "Business Analytics", "start": "2026-09", "end": "2028-05"},
                          {"school": "Nanjing University", "degree": "B.S.", "level": "bachelor", "field": "Mathematics and Applied Mathematics", "start": "2021-09", "end": "2025-06"}]}

@@ -135,10 +135,32 @@ _US_STATE_NAMES = re.compile(
 )
 
 
+# Dublin, OH and Melbourne, FL: American towns named after a foreign city, 40-odd postings thrown out as abroad. The state has to
+# stand with it, and not be a code of that city's own country: "Bangalore, IN" is India, "Berlin, DE" Germany, "London, CA" Canada,
+# "Amsterdam, NH" Noord-Holland, "Dublin, CO" the county
+_NAMESAKE = re.compile(r"(?i)\b(London|Dublin|Beijing|Shanghai|Shenzhen|Paris|Amsterdam|Tokyo|Seoul|Taipei|Sydney|Melbourne|Zurich|Dubai|"
+                       r"Bangalore|Bengaluru|Hyderabad|Berlin|Munich|Tel Aviv)\b")
+_AT_HOME = {"london": {"CA"}, "paris": {"CA"}, "sydney": {"CA", "WA"}, "melbourne": {"CA", "WA"}, "amsterdam": {"NH"}, "dublin": {"CO"}, "berlin": {"DE"},
+            "munich": {"DE"}, "tel aviv": {"IL"}, "bangalore": {"IN"}, "bengaluru": {"IN"}, "hyderabad": {"IN"}, "shanghai": {"PR"}, "beijing": {"PR"}, "shenzhen": {"PR"}}
+
+
+def _american_namesake(s: str) -> bool:
+    towns = {t.lower() for t in _NAMESAKE.findall(s)}
+    if not towns or _NON_US.search(_NAMESAKE.sub(" ", s)):  # a country, or nothing of the kind
+        return False
+    home = set().union(*(_AT_HOME.get(t, set()) for t in towns))
+    for place in re.split(r"[;|]", s):
+        # a code ends there: not "PARIS, LA DEFENSE". One that is no state's names a country or its province: "London, ON, CA", "Amsterdam, NH, NL"
+        codes = set(re.findall(r"(?:,\s*|^\s*)([A-Z]{2})(?=\s*(?:$|[,/()-]|\d))", place))
+        if not codes - US_STATES and (codes - home or _US_STATE_NAMES.search(place)):
+            return True
+    return False
+
+
 def is_us_location(loc: str) -> bool:
     """True for U.S. (or ambiguous) locations; the LLM double-checks ambiguous ones against the JD."""
     s = loc.strip()
-    if _US.search(s):
+    if _US.search(s) or _american_namesake(s):
         return True
     if _NON_US.search(s):
         return False
@@ -156,6 +178,10 @@ def is_us_location(loc: str) -> bool:
 _INTERN = re.compile(r"(?i)intern|co-?op|apprentice")
 _FULLTIME = re.compile(r"(?i)\bnew\s*grad|\bfull[\s-]?time\b|\bentry[\s-]level\b")
 _UNDERGRAD = re.compile(r"(?i)\bundergrad")
+# "… Intern - Undergraduate and Master's": the two named together. Not "Undergraduate Intern - 2028 Graduates" or "… - Mastercard"
+_GRADUATE = r"(?:graduates?(?!\s+(?:in|by|between|school|admissions?)\b)|grads?|masters?(?:['’]s?)?(?:\s+degree)?|m\.?s\.?|mba)"
+_AND = r"\s*(?:students?\s*)?(?:/|&|\+|,|\band\b|\bor\b)\s*"
+_GRADUATES_TOO = re.compile(rf"(?i)\bundergrad\w*{_AND}{_GRADUATE}(?!\w)|\b{_GRADUATE}(?!\w){_AND}undergrad")
 _PHD = re.compile(r"(?i)\bph\.?\s?d\b")
 _MASTERS = re.compile(r"(?i)master|\bm\.?s\.?\b|graduate student")
 _BACHELOR = re.compile(r"(?i)\bundergrad|\bbachelor|\bb\.?s\.?\b")
@@ -218,7 +244,7 @@ def hard_filter(p: Posting, term: str = "Summer 2027", level: str = "master", ci
     t = p.title
     if _FULLTIME.search(t) and not _INTERN.search(t):
         return "非实习岗位（岗位名称）"
-    if level != "bachelor" and _UNDERGRAD.search(t):
+    if level != "bachelor" and _UNDERGRAD.search(t) and not _GRADUATES_TOO.search(t):
         return "仅限本科生（岗位名称）"
     if level == "bachelor" and (_PHD.search(t) or _MASTERS.search(t)) and not _BACHELOR.search(t):
         return "仅限研究生（岗位名称）"
@@ -236,7 +262,8 @@ def hard_filter(p: Posting, term: str = "Summer 2027", level: str = "master", ci
         for m in _OTHER_TERM.finditer(t)
         if not _GRAD_CONTEXT.search(t[max(0, m.start() - 20): m.start()])  # "Grad Year: Spring 2028" is not a term
     ]
-    if terms_in_title and (want_season, want_year) not in terms_in_title:
+    both = re.search(rf"(?i)\b{want_season}\s*(/|&|[-–—]|,|\bor\b|\band\b)\s*(fall|autumn|winter|spring)\s*'?(20)?{want_year}\b", t)  # "Summer/Fall 2027": the posting says which
+    if terms_in_title and not both and (want_season, want_year) not in terms_in_title:
         season, year = terms_in_title[0]
         return f"非 {term}（岗位名称含 {season.title()} 20{year}）"
     if reason := coop_title(t):  # last, so a more specific reason (another term, one school) is the one shown

@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 from jobagent import resume
 from jobagent.apply import ats_successfactors_wizard as wizard
 from jobagent.apply import audit, forms, ui5
-from jobagent.apply.adapters import click_button
+from jobagent.apply.adapters import Failed, click_button
 from jobagent.apply.ats_successfactors import SuccessFactors
 
 DATA = {"experience": [{"company": "Acme", "title": "Data Intern", "location": "Austin, TX", "start": "2026-04", "end": "2026-07", "bullets": ["Built a map."]}],
@@ -215,3 +215,40 @@ def test_a_radio_button_as_wide_as_the_form_is_clicked_on_its_circle(inner, stuc
             assert ui5.fill(page, f, value, None) == said
             assert page.evaluate("[...document.querySelectorAll('ui5-radio-button-wide')].map((e) => e.checked)") == (want if said is None else [False, False])
         browser.close()
+
+
+@pytest.mark.parametrize("step, company, own", [
+    ("Snohomish County PUD Work Experience", "Snohomish County PUD", True), ("Acme Work Experience", "The Acme Company, Inc.", True),
+    ("Work Experience", "Snohomish County PUD", False), ("Previous Employment", "Acme", False), ("County Work Experience", "Snohomish County PUD", False),
+    ("Work Experience", "Work & Co", False), ("Current Employment", "Current", False), ("Work Experience", None, False), ("Work Experience", "", False), (None, "Acme", False)])
+def test_a_step_about_jobs_at_this_very_employer(step, company, own):
+    assert wizard._names_the_employer(step, company) == own
+
+
+TITLES = "document.querySelectorAll('[ui5-wizard-step]')"
+
+
+def test_jobs_at_this_very_employer_are_left_out(form):
+    """Three of the applicant's jobs were opened under "Snohomish County PUD Work Experience"; "Previous Employment" comes after it."""
+    page, ctx, a = form
+    ctx.row["company"] = "Borealis"
+    page.evaluate(f"jobs = 2; {TITLES}[2].titleText = 'Borealis Work Experience'; {TITLES}[3].titleText = 'Previous Employment'; go(2)")
+    assert any(label.startswith("Work Experience 2") for label in read(page, a))
+    assert a.prepare(page, ctx)
+    assert read(page, a) == {} and page.evaluate("jobs") == 0
+    assert not a.prepare(page, ctx) and not a.check(page, forms.snapshot(page, a.root), ctx), "an empty step is all it wants"
+
+
+def test_the_only_list_of_jobs_is_filled_whatever_it_is_called(form):
+    page, ctx, a = form
+    ctx.row["company"] = "Borealis"
+    page.evaluate(f"jobs = 2; {TITLES}[2].titleText = 'Borealis Work Experience'; go(2)")
+    assert a.prepare(page, ctx) and page.evaluate("jobs") == 1
+
+
+def test_a_job_the_applicant_has_had_there_is_not_left_out(form):
+    page, ctx, a = form  # the resume's own job is at Acme
+    page.evaluate(f"jobs = 1; {TITLES}[2].titleText = 'Acme Work Experience'; {TITLES}[3].titleText = 'Previous Employment'; go(2)")
+    with pytest.raises(Failed, match="请自己填"):
+        a.prepare(page, ctx)
+    assert page.evaluate("jobs") == 1

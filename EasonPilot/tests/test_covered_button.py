@@ -228,3 +228,44 @@ def test_a_page_that_is_slow_to_come_was_asked_for_all_the_same(browser, monkeyp
     finally:
         page.close()
         site.shutdown()
+
+
+def test_where_a_browser_step_broke_is_kept_without_what_was_typed(browser, tmp_path, monkeypatch):  # noqa: F811
+    """An employer stopped three times with "Locator.click: Timeout 5000ms exceeded" and nothing told which click."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    page = browser.new_page()
+    page.close()
+    with pytest.raises(PlaywrightError) as e:
+        forms.click_option(page, 0)
+    runner._keep_broken("7", e.value)
+    assert "forms.py" in _kept(tmp_path, "7") and "click_option" in _kept(tmp_path, "7") and "closed" in _kept(tmp_path, "7")
+
+
+def _kept(folder, job):
+    return "".join(p.read_text(encoding="utf-8") for p in (folder / "debug").glob(f"broken-{job}-*.txt"))
+
+
+@pytest.mark.parametrize("said", ["ZQ one", 'ZQ ("ZQ") ZQ, end', 'ZQ"\n") ZQ', "ZQ's\n- ZQ line\n- ZQ line", "密码「ZQ」"])
+def test_nothing_typed_stays_in_the_note(browser, tmp_path, monkeypatch, said):  # noqa: F811
+    """Not only behind fill(): the box a click found is printed with its value="…", a school with get_by_text("…"), a page's own error with what it was given."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    page = browser.new_page()
+    page.set_content("<input id=a disabled><input id=b class=box><div id=over style='position:fixed;inset:0'></div>")
+    page.evaluate("(v) => { b.setAttribute('value', v); over.title = v; }", said)
+    ways = {"fill": lambda: page.locator("#a").fill(said, timeout=200), "covered": lambda: page.locator("#b").click(timeout=300), "text": lambda: page.get_by_text(said).click(timeout=200),
+            "evaluate": lambda: page.evaluate("(v) => { throw new Error(v); }", said), "press": lambda: page.keyboard.press(said)}
+    try:
+        for name, way in ways.items():
+            with pytest.raises(PlaywrightError) as e:
+                way()
+            runner._keep_broken(name, e.value)
+            assert _kept(tmp_path, name) and "ZQ" not in _kept(tmp_path, name), name
+        assert "Timeout 300ms" in _kept(tmp_path, "covered") and "<div id=over> intercepts pointer events" in _kept(tmp_path, "covered")
+    finally:
+        page.close()
+
+
+def test_a_note_that_cannot_be_written_changes_nothing(tmp_path, monkeypatch):
+    (tmp_path / "file").write_text("")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "file")
+    runner._keep_broken("9", PlaywrightError("Locator.click: Timeout 5000ms exceeded."))

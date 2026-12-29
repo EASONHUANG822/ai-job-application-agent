@@ -107,11 +107,14 @@ def host(r: dict) -> str:
     return urlsplit(r["url"]).hostname or ""
 
 
+_INSIDE = re.compile("有必填题答不了|浏览器操作出错|找不到「下一步」|约束力的条款|已经申请过这个岗位：招聘网站显示|试填完成")
+
+
 def doors(b: board.Board) -> tuple[set[str], set[str]]:
-    """（拒绝过程序、或要选图片验证的网址，投成过的网址）。只对 ONE_BY_ONE 里的系统有用：拒绝过的公司不再去第二次，不绕过，留给本人自己投；
-    投成过的先投，没去过的排后面（Oracle 上一家拒绝，整个系统就先停一小时）。"""
-    rows = [dict(r) for r in b.rows() if r["ats"] in ONE_BY_ONE]
-    return ({host(r) for r in rows if re.search("网站拒绝|选图片", f"{r['trial']} {r['reason']}")}, {host(r) for r in rows if r["status"] == board.DONE})
+    """（拒绝过程序、或要选图片验证的网址，进去过的网址）。只对 ONE_BY_ONE 里的系统有用：拒绝过的公司不再去第二次，不绕过，留给本人自己投；
+    进去过的先投，没去过的排后面（Oracle 上一家拒绝，整个系统就先停一小时）。"""
+    rows = [(dict(r), f"{r['trial']} {r['reason']}") for r in b.rows() if r["ats"] in ONE_BY_ONE]
+    return ({host(r) for r, why in rows if re.search("网站拒绝|选图片", why)}, {host(r) for r, why in rows if r["status"] == board.DONE or _INSIDE.search(why)})
 
 
 def slow(r: dict, known: set[str]) -> bool:

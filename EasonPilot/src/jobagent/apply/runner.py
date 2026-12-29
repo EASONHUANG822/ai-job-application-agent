@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -1132,6 +1133,37 @@ def _keep_unsure(ctx: ApplyContext, sent: list[str], broke: list[str], snap: for
         (folder / f"unsure-{ctx.row['id']}-{datetime.now():%m%d-%H%M%S}.txt").write_text("\n".join(lines), encoding="utf-8")
 
 
+# What Playwright says of itself while it waits, word for word: everything else in its report can be what was typed (the value="…" of the box it found, the
+# school it was looking for, a line of a letter), so it isn't kept
+_BROKE = re.compile(r"[A-Za-z]+\.\w+: (?:Timeout \d+ms exceeded|Target (?:page, context or browser has been closed|crashed|closed)|Page crashed|Execution context was destroyed|"
+                    r"Element is not [\w ,<>-]{1,60}|Unknown key|Error|TypeError|ReferenceError|Protocol error|net::ERR_\w+)|net::ERR_\w+")
+_STEP_SAID = re.compile(r"\s*(?:-\s+)?(?:\d+ × )?(?P<said>waiting for (?:locator|get_by_\w+)(?=\()|(?:attempting|performing|retrying) \w+ action(?:, attempt #\d+)?$|\w+ action done$|"
+                        r"waiting for element to be [a-z, ]{4,50}$|element (?:is|was) (?:not )?(?:visible|enabled|stable|editable|detached|outside)[a-z, ]{0,60}$|scrolling into view if needed$|"
+                        r"done scrolling$|waiting \d+ms$|waiting for scheduled navigations to finish$|navigations have finished$|(?:fill|type|press|select_option)(?=\())")
+_FOUND = re.compile(r"\s*(?:-\s+)?(?:\d+ × )?(?P<what>locator resolved to )?<(?P<tag>[\w-]+)(?P<attrs>[^>]*)")
+
+
+def _said_by_the_browser(said: str) -> list[str]:
+    out = [m[0] for line in said.split("\n")[:1] if (m := _BROKE.match(line))]
+    for line in said.split("\n")[1:]:
+        if m := _STEP_SAID.match(line):
+            out.append(f"  - {m['said']}")
+        elif (m := _FOUND.match(line)) and (m["what"] or line.rstrip().endswith("intercepts pointer events")):
+            names = re.findall(r"""(?:^|\s)(id|class|type|role)=["']([\w: -]{1,80})["']""", re.sub(r"""\s(?!(?:id|class|type|role)=)[\w:-]+=(?:"[^"]*"|'[^']*')""", " ", m["attrs"]))
+            out.append(f"  - {m['what'] or ''}<{m['tag']}{''.join(f' {k}={v}' for k, v in names)}>" + ("" if m["what"] else " intercepts pointer events"))
+    return list(dict.fromkeys(out))[:60]
+
+
+def _keep_broken(job_id: str, e: Exception) -> None:
+    """Where in the program a step of the browser failed and what it was waiting for, on this computer only: an employer stopped three times
+    with "Locator.click: Timeout 5000ms exceeded" and nothing told which click. What was typed is left out."""
+    with contextlib.suppress(Exception):  # a note: whatever goes wrong with it, the outcome of the application must not be lost
+        folder = config.DATA_DIR / "debug"
+        folder.mkdir(parents=True, exist_ok=True)
+        steps = [f"{Path(x.filename).name}:{x.lineno} {x.name}：{x.line}" for x in traceback.extract_tb(e.__traceback__) if "jobagent" in x.filename]
+        (folder / f"broken-{job_id}-{datetime.now():%m%d-%H%M%S}.txt").write_text("\n".join([*steps, "", *_said_by_the_browser(str(e))]), encoding="utf-8")
+
+
 def _mark_submitting(db_path: Path, row, qa: list, shots: list, url: str) -> None:
     """Record that a real submit is about to be clicked. On a connection of its own: this runs in a worker thread,
     and the run's DB connection belongs to the main thread."""
@@ -1699,7 +1731,9 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         continue
                     timing.mark("读表单")
                     fields = [f for f in snap.fields if adapter.relevant(f)]
-                    if not fields and not adapter.submit_button(snap) and empty_waits < 4:
+                    # Tradeweb's pages 2 and 3 hold only ADD EDUCATION / ADD EXPERIENCE: one wait for boxes, then its entries
+                    adds = not fields and bool(adapter.next_button(snap)) and adapter.only_adds(page)
+                    if not fields and not adapter.submit_button(snap) and empty_waits < (1 if adds else 4):
                         # no fields yet: still loading (Workday after a refresh showed only a spinner and a Next button;
                         # clicking it saved My Information unfilled, with the parser's "Middle Name: <first name>")
                         empty_waits += 1  # single-page apps often render the form a few seconds after navigation
@@ -1715,7 +1749,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                             raise Blocked("网站拒绝访问（不会尝试绕过），请手动投")
                         raise (Blocked if adapter.name == "generic" else Failed)("页面上没有找到申请表" + _MANUAL[adapter.name == "generic"])
                     timing.mark("填")
-                    if fields and adapter.prepare(page, ctx):  # e.g. Workday: add missing experience / education entries
+                    if (fields or adds) and adapter.prepare(page, ctx):  # e.g. Workday: add missing experience / education entries
                         snap = forms.snapshot(page, adapter.root)
                     moved = False  # the page wasn't filled to its end: read it again, never press Next on it
                     if fields:
@@ -1737,7 +1771,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         continue
                     timing.mark("读表单")
                     snap = forms.snapshot(page, adapter.root)
-                    if fields and (problems := adapter.check(page, snap, ctx)):
+                    if (fields or adds) and (problems := adapter.check(page, snap, ctx)):
                         adapter.prepare(page, ctx)  # one more round: add entries, fill what is still empty
                         if _fill_step(page, adapter, forms.snapshot(page, adapter.root), row, ctx, resume_pdf, qa):
                             rereads += 1
@@ -1850,6 +1884,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
         if ctx.code_active:
             return Outcome("unconfirmed", "点了提交但验证时浏览器操作中断，请查邮箱确认", qa, shots, row["url"])
         shot("error")
+        _keep_broken(row["id"], e)
         msg = f"浏览器操作出错：{str(e).splitlines()[0][:200] if str(e) else ''}"
         if ctx.submit_clicked:  # not "failed": the application may be in, so it must not be applied to again
             return Outcome("unconfirmed", AFTER_CLICK.format(error=msg), qa, shots, page.url)
