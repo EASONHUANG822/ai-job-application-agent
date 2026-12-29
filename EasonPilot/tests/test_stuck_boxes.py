@@ -147,6 +147,58 @@ def test_the_second_field_of_study_alone_is_the_second_school_s():
     assert resume_fill.resolve(page[3:], data, page) == {}
 
 
+def test_an_end_date_that_comes_up_alone_is_the_one_of_the_job_above_it():
+    """Koch: it is there only once "Current?" says No, and the LLM gave the first internship's."""
+    from jobagent.apply import resume_fill
+    data = {"education": [{"school": "State University", "start": "2026-09", "end": "2028-05"}],
+            "experience": [{"company": "Robo Inc", "title": "Intern", "start": "2026-04", "end": "2026-07"}, {"company": "Bank", "title": "Analyst", "start": "2023-06", "end": "2023-09"}]}
+    box = lambda i, label, value="", kind="text": {"id": i, "label": label, "kind": kind, "nth": 0, "value": value, "options": []}  # noqa: E731
+    page = [box("a", "Position Title", "Intern"), box("b", "Company", "ROBO INC"), box("c", "Start Date", "2026-04", "month"), box("d", "End Date", "", "month"),
+            box("e", "Current?", "No", "radio"), box("f", "Education (Degree, Certification, Training)", "Master's Degree"), box("g", "End Date", "", "month")]
+    assert resume_fill.resolve([page[3]], data, page) == {"d": "2026-07"}
+    assert resume_fill.resolve([page[6]], data, page) == {}, "a school's date isn't the job's"
+    assert resume_fill.resolve(page[:4], data, page) == {"a": "Intern", "b": "Robo Inc", "c": "2026-04", "d": "2026-07"}
+    page[1]["value"] = "Another Company"
+    assert resume_fill.resolve([page[3]], data, page) == {}
+    data["experience"][0]["end"], page[1]["value"] = "present", "Robo Inc"
+    assert resume_fill.resolve([page[3]], data, page) == {}
+
+
+def _months(*labels):
+    """A page of empty boxes; one marked with * is a month box."""
+    seen, out = {}, []
+    for label in labels:
+        name, kind = label.strip("*"), "month" if label.endswith("*") else "text"
+        out.append({"id": f"{name} {seen.get(name, 0)}", "label": name, "kind": kind, "nth": seen.get(name, 0), "value": "", "options": []})
+        seen[name] = seen.get(name, 0) + 1
+    return out
+
+
+JOB = ["Position Title", "Company", "Start Date*", "End Date*"]
+
+
+@pytest.mark.parametrize("page, want", [
+    ([*JOB, "Certification", "Start Date*", "End Date*"], {"Start Date 0": "2026-04", "End Date 0": "2026-07"}),
+    ([*JOB[:3], "Current?", "Education (Degree, Certification, Training)", "Institution/Program", "End Date*"], {"Start Date 0": "2026-04"}),
+    ([*JOB, "Are you willing to relocate?", "Start Date*"], {"Start Date 0": "2026-04", "End Date 0": "2026-07"}),
+    ([*JOB, "Start Date*", "End Date*"], {"Start Date 0": "2026-04", "End Date 0": "2026-07"}),
+    ([*JOB[:3], "Current?", *JOB, "Current?"], {"Start Date 0": "2026-04", "Start Date 1": "2023-06", "End Date 0": "2023-09"}),
+    (["Start Date*", "End Date*", "Company", "Position Title"] * 2, {}),   # above their company: not told apart
+    (["Company", "Position Title"] * 2 + ["Start Date*", "End Date*"] * 2, {})])
+def test_a_month_is_a_job_s_only_inside_its_entry(page, want):
+    """A certificate's, a school's and the applicant's own first day got the next internship's months."""
+    from jobagent.apply import resume_fill
+    data = {"education": [{"school": "State University", "start": "2026-09", "end": "2028-05"}],
+            "experience": [{"company": "Robo Inc", "title": "Intern", "start": "2026-04", "end": "2026-07"}, {"company": "Bank", "title": "Analyst", "start": "2023-06", "end": "2023-09"}]}
+    fields = _months(*page)
+    got = resume_fill.resolve(fields, data, fields)
+    assert {k: v for k, v in got.items() if "Date" in k} == want
+    for f in fields:  # its job already in, the date is asked for alone
+        f["value"] = got.get(f["id"], "") if "Date" not in f["id"] else ""
+    alone = [f for f in fields if f["kind"] == "month"]
+    assert resume_fill.resolve(alone, data, fields) == want
+
+
 FIVE = ["Select One", "1 - Beginner", "2 - Classroom Study", "3 - Intermediate", "4 - Advanced", "5 - Fluent"]
 
 

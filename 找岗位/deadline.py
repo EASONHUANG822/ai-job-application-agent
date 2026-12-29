@@ -23,7 +23,15 @@ _BEFORE = re.compile(
     r"(?i)\b(?:application|apply|submission|posting) (?:deadline|closing date|close date|end date)|\bdeadline (?:to apply|for applications?|is\b|:)|\bclosing date|\bcloses on\b|\bposting closes\b"
     r"|\bapplications? (?:\w+ ){0,3}?(?:accepted|open|close[sd]?|due|received|submitted)\b|\bapply (?:by|before|no later than)\b|\bclosing the application window|截止")
 _AFTER = re.compile(r"^ ?(?:日)?截止")  # “截止”
-_OTHER = re.compile(r"(?i)interview|decision|notif|start|begin|program|class|graduat|posted")  # 中间提到这些，日期就不是截止日期
+_OTHER = re.compile(r"(?i)interview|decision|notif|start|begin|program|class|graduat|posted|(?:posting date|\bdays (?:from|after|of)\b)(?!.*\b(?:until|till|through|thru|by|before|no later than)\b)")  # 中间提到这些，日期就不是截止日期
+# “从 11 月 13 日到 1 月 1 日收申请”：头一个是开始收的日期，后一个才是截止
+_TAKES = re.compile(r"(?i)accepted$|open$|received$|submitted$")
+_WEEKDAY = r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?,? ?)?"
+_SINCE = re.compile(rf"(?i)\b(?:from|between|after|since) ?{_WEEKDAY}$")
+_TO = re.compile(rf"(?i)^[,\s]*(?:through|thru|to|until|till|and|[-–—])(?: and including)?\s*{_WEEKDAY}$")
+# 日期前面有这些字，它就是截止，不管前面还说了什么（“open with a deadline of”、“for 5 days from posting or until”）；“after 1 月 15 日 will not be considered” 也是截止
+_ENDS = re.compile(r"(?i)\b(?:until|till|through|thru|to|clos(?:es?|ing)|due|deadlines?|by|before|no later than|end(?:s|ing)?)\b|\bnow ?[-–—]")
+_TOO_LATE = re.compile(r"(?i)^[^.;]{0,40}?\b(?:not|never|cannot|won['’]t|can['’]t|late|ineligible|disqualified)\b")
 
 
 def _day(m: re.Match, seen: date) -> date | None:
@@ -44,19 +52,28 @@ def _day(m: re.Match, seen: date) -> date | None:
 def find(text: str, seen: date) -> tuple[str, str]:
     """返回（截止日期，原文）。seen：找到这个岗位的日期。写了好几个截止日期时用最早的。"""
     text = re.sub(r"(?i)\b([ap])\.m\.?", r"\1m", " ".join(text.split()))
-    got = []
-    for m in _DATE.finditer(text):
+    got, dates, until = [], list(_DATE.finditer(text)), None
+    for m, after in zip(dates, [*dates[1:], None]):
         d = _day(m, seen)
-        if d is None or not -120 <= (d - seen).days <= 400:
-            continue
         lead = text[max(0, m.start() - 90):m.start()]
         cue = list(_BEFORE.finditer(lead))
         gap = lead[cue[-1].end():] if cue else ""
-        if cue and not re.search(r"[.;!?。；]", gap) and not _OTHER.search(gap) and not _DATE.search(gap):
+        if until and until[0] is m:
+            a = until[1]
+        elif cue and not re.search(r"[.;!?。；]", gap) and not _OTHER.search(gap) and not _DATE.search(gap):
             a = max(0, m.start() - 90) + cue[-1].start()
+            span = after is not None and _TO.match(text[m.end():after.start()])
+            ends = _ENDS.search(gap)
+            opens = cue[-1].group()[-4:].lower() == "open" and not ends
+            since = _SINCE.search(gap.strip()) and (span or not _TOO_LATE.match(text[m.end():]))
+            if opens or since or span and not ends and _TAKES.search(cue[-1].group()):
+                until = (after, a) if span else None
+                continue
         elif _AFTER.match(text[m.end():]):
             a = m.start()
         else:
+            continue
+        if d is None or not -120 <= (d - seen).days <= 400:
             continue
         around = text[max(0, m.start() - 30):m.end() + 30]
         doubt = "要核实：" if "核实" in around or "第三方" in around else ""

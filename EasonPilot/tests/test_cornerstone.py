@@ -296,6 +296,19 @@ def test_a_file_name_that_is_too_long_for_the_site_is_cut(show, tmp_path, limit,
     assert runner._uploaded(page, path), "and it is known as uploaded"
 
 
+@pytest.mark.parametrize("ms, shown, said", [(0, "f.name", None), (1500, "f.name.slice(0, 27) + '...'", None), (0, "", "网站没收下文件：文件名最多 50 个字符")])
+def test_the_red_line_of_the_first_try_stays_until_the_file_is_listed(show, tmp_path, ms, shown, said):
+    """Henkel: the file was up under its short name, the old line was read after 0.4 s, and the last check was told "no resume"."""
+    page, _ = show()
+    page.set_content("""<label for=cv><input type=file id=cv><span role=button>Upload Resume/CV</span></label><p id=err></p><ul id=list></ul><script>
+      cv.addEventListener('change', () => { const f = cv.files[0]; if (f.name.length > 50 || !%r) { err.textContent = '* File name cannot exceed 50 characters.'; return; }
+        setTimeout(() => { list.innerHTML = `<li>${%s}</li>`; }, %d); });</script>""" % (shown, shown or "''", ms))
+    (path := tmp_path / "Resume_Alex_Rivera_Investment_Banking_and_Research_.pdf").write_text("the resume itself")
+    f = next(f for f in forms.snapshot(page, None).fields if f["kind"] == "file")
+    forms.SENT_AS.clear()
+    assert forms.fill_field(page, f, "resume", lambda kind: path) == said
+
+
 def test_a_long_list_is_read_to_its_end(show):
     """Turner lists 2713 schools; what came after the 400th was never offered."""
     page, a = show()
@@ -384,3 +397,25 @@ def test_a_file_that_is_listed_was_taken_whatever_red_line_is_left(show, tmp_pat
     (path := tmp_path / ("Resume_Alex_Rivera_" + "x" * 40 + ".pdf")).write_text("the resume itself")
     f = next(f for f in forms.snapshot(page, None).fields if f["kind"] == "file")
     assert forms.fill_field(page, f, "resume", lambda kind: path) is None and "cannot exceed" in page.inner_text("body") and runner._uploaded(page, path)
+
+
+NAMED = """<label for=cv><input type=file id=cv><span role=button>Upload Resume/CV</span></label><span id=chosen></span><p id=err></p><ul id=list></ul><script>
+  const no = '* File name cannot exceed 50 characters.'; cv.addEventListener('change', () => { const f = cv.files[0]; if (!f) return; %s });</script>"""
+
+
+@pytest.mark.parametrize("site, said", [
+    ("err.textContent = no", "网站没收下文件：文件名最多 50 个字符"),   # refuses whatever it gets: the second look took its old red line for a note that had always been there
+    ("err.textContent = ''; setTimeout(() => { err.textContent = no }, 600)", "网站没收下文件：文件名最多 50 个字符"),   # wipes the line first, says it again after a moment
+    ("err.textContent = f.name + ': ' + no", "网站没收下文件：文件名最多 50 个字符"),   # names the file it refused
+    ("err.textContent = no; list.innerHTML += '<li>' + f.name + '<br>Upload failed</li>'", "网站没收下文件：文件名最多 50 个字符"),   # lists it, and says so underneath
+    ("chosen.textContent = f.name; if (f.name.length > 50) err.textContent = no", None),   # the chosen file's name stands beside the button, the red line stays
+    ("if (f.name.length > 50) err.textContent = no; else { err.textContent = ''; list.innerHTML = '<li>' + f.name + '</li>' }", None)])
+def test_a_refused_file_is_never_taken_for_uploaded(show, tmp_path, site, said):
+    page, _ = show()
+    page.set_content(NAMED % site)
+    (path := tmp_path / "Resume_Alex_Rivera_Investment_Banking_and_Research_.pdf").write_text("the resume itself")
+    f = next(f for f in forms.snapshot(page, None).fields if f["kind"] == "file")
+    forms.SENT_AS.clear()
+    assert forms.fill_field(page, f, "resume", lambda kind: path) == said
+    if said:  # a required box is tried once more
+        assert forms.fill_field(page, f, "resume", lambda kind: path) == said and forms.SENT_AS == {}

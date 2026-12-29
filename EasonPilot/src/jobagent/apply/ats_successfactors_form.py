@@ -18,6 +18,7 @@ from urllib.parse import urljoin, urlsplit
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
+from .. import config
 from . import answers, forms
 from . import ats_successfactors_wizard as wizard
 from .adapters import Adapter, Failed, entry_problems, resume_targets, settle
@@ -143,6 +144,43 @@ def _still(page: Page) -> None:
             return
         last = now
         page.wait_for_timeout(300)
+
+
+_SAID_JS = """(e) => { for (let b = e.parentElement; b; b = b.parentElement) { const s = b.querySelector('[role=status]'); if (s) return s.innerText; } return ''; }"""
+_ANY_OTHER = re.compile(r"(?i)\b(others?|not|unlisted)\b|^\W*foreign (school|universit|institut|college)")  # rather stop at a word too many
+_NO_HITS = re.compile(r"(?i)\bno (results|matches)\b")  # "There were no results"
+
+
+def _not_in_list(page: Page, f: dict, name: str) -> bool:
+    """Whether the site itself says that its list has neither this school nor an "Other": every word is searched for anew, and
+    each has to be answered, with "no results" or with other schools. A slow list looks just like one without the school."""
+    names = [name, *next((e.get("aliases") or [] for e in config.profile().get("education") or [] if e.get("school") == name), [])]
+    box, none = page.locator(f'[data-ja-id="{f["id"]}"]').first, lambda: bool(_NO_HITS.search(box.evaluate(_SAID_JS)))
+    try:
+        for word in dict.fromkeys([*(str(x).split()[0] for x in names if str(x).split()), "Other", "Not", "Foreign"]):
+            box.fill("", timeout=5000)
+            forms.close_list(page)
+            first = forms._open_paged(page, box)
+            if not first or none():
+                return False
+            box.fill(word[:-1], timeout=5000)
+            box.press_sequentially(word[-1], timeout=8000)
+            hits = first
+            for _ in range(12):
+                hits = forms._settled(page, 500, first)
+                if none() or hits and hits != first:
+                    break
+            else:
+                return False
+            if hits and not none() and (len(hits) >= 90 or any(_ANY_OTHER.search(x) for x in hits) or any(forms.own_school(x, hits) for x in names)):
+                return False
+        return True
+    except PlaywrightError:
+        return False
+    finally:
+        with contextlib.suppress(PlaywrightError):
+            box.fill("", timeout=5000)
+            forms.close_list(page)
 
 
 class SuccessFactorsForm(Adapter):
@@ -316,6 +354,29 @@ class SuccessFactorsForm(Adapter):
                     raise Failed(f"{'工作' if kind == 'work' else '教育'}经历的行数改不了（现在 {n} 行，简历上 {want[kind]} 条）")
                 n, changed = now, True
         return changed
+
+    def leave_out_school(self, page: Page, errors: dict, ctx) -> int:
+        """Fluor's list has neither Nanjing University nor an "Other", and no row goes without a school. The last
+        row goes then: the resume says it all the same. Never the first one, the school the applicant is at."""
+        from ..resume import structured
+        schools, rows = (structured(ctx.row["resume"]) or {}).get("education") or [], page.evaluate(_ROWS_JS).get("edu")
+        n = len(schools)
+        if n < 2 or rows != n or resume_targets(ctx)["edu"] != n:
+            return 0
+        name = schools[-1].get("school") or ""
+        asked = next((key for key, said in errors.items() if f"：下拉框里找不到 {name!r}" in said
+                      and re.match(rf"(?i)education {n} — .*\b(school|university|college)\b", key[1] or "")), None)
+        box = next((f for f in forms.snapshot(page, self.root).fields if (f["kind"], f["label"], f.get("nth", 0)) == asked), None)
+        if box is None or not _not_in_list(page, box, name):
+            return 0
+        page.locator('[data-ja-rows="edu"] [title="Delete Row"]').last.click(timeout=8000)
+        page.wait_for_timeout(500)
+        _still(page)
+        if page.evaluate(_ROWS_JS).get("edu") != n - 1:
+            return 0
+        ctx.unlisted.add(name)
+        log.info("   学校列表里没有「%s」，也没有“其他”，这一段填不了，删掉（简历上有）", name)
+        return n
 
     def _refused(self, page: Page, snap: Snapshot, ctx) -> list[str]:
         """Answers the site won't take. One it doesn't need is left out."""

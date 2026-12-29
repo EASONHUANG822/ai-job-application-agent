@@ -95,6 +95,10 @@ class ApplyContext:
     posting: str = ""                          # the job description on the employer's own page, as shown today
     descriptions: dict = field(default_factory=dict)   # job id → the description the caller has on file
     dialog_upload: bool = False                # the resume was already given to a dialog in front of the form
+    letter_sent: bool = False                  # the cover letter the posting wants stands beside the resume in the box for all files
+    letter: Future | None = None               # ... being written
+    insists: set = field(default_factory=set)  # questions without a star that the site called empty
+    unlisted: set = field(default_factory=set) # schools of the resume this form has no way to enter: their entries were taken off
     workday_auth_attempts: int = 0
     workday_signin_tried: bool = False
     workday_account_created: bool = False
@@ -225,6 +229,43 @@ def _letter_for(boxes: list[dict], row, ctx: ApplyContext, resume_pdf: Path) -> 
     return cover_letter.prepare(ctx.llm, ctx.profile, row, resume_pdf, ctx.posting, asked)
 
 
+WITH_RESUME = "Cover letter（和简历放在同一个上传框）"
+# National Laboratory of the Rockies asks on a later page; "No" stops the application there
+_SENT_BOTH = re.compile(r"(?i)^\W*(I have|have you) (uploaded|attached|included|submitted) (both )?(my |your |a )?(cover letter and (my |your |a )?(resume|cv)|(resume|cv)\S* and (my |your |a )?cover letter)")
+
+
+def _wished_letter(letter: Future) -> Path | None:
+    """The letter the posting wants and the form doesn't insist on: whatever goes wrong with it, the application goes on."""
+    try:
+        return letter.result()
+    except (RateLimitError, Throttled):
+        raise
+    except Exception as e:  # noqa: BLE001
+        log.info("   招聘启事要求交求职信，没写成：%s", str(e)[:300])
+        return None
+
+
+def _letter_beside_resume(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> None:
+    """The posting wants a letter from everybody and the form has one box for all files. When there can't be a letter the application goes on
+    without it, as before: the last check reads the posting too and decides."""
+    timing.mark("大模型想答案")
+    if (path := _wished_letter(ctx.letter)) is None:
+        ctx.letter_sent = None  # not tried again for this job
+        return
+    timing.mark("上传简历")
+    if (box := adapter.more_files(page)) is None:
+        return
+    if err := forms.add_workday_file(page, box, path):
+        log.info("   求职信没传上：%s", err)
+        forms.remove_workday_file(page, path.name)  # what the site refused stays in its list, and Next stops at it
+        ctx.letter_sent = None
+        return
+    log.info("   求职信和简历放在同一个上传框里")
+    ctx.letter_sent = True
+    if not any(q["label"] == WITH_RESUME for q in qa):
+        qa.append({"label": WITH_RESUME, "kind": "file", "value": "cover_letter", "basis": "求职信", "error": None, "nth": 0})
+
+
 def _only_figure(label: str, said: str) -> str:
     """"$25 per hour" for a box that takes digits only: 25. "" when it says more than that one figure, or another period than the question."""
     figures = re.findall(r"\d[\d,]*(?:\.\d+)?", said)
@@ -263,6 +304,11 @@ def _put(page: Page, f: dict, it, ctx: ApplyContext, row) -> str | None:
 
 def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: ApplyContext, resume_pdf: Path, qa: list) -> bool:
     done, handled, typed, stood = set(), set(), {}, {}
+    # no star was seen, and the page wouldn't go on without it. Remembered: once it is filled in, the page says so no longer
+    if (insists := {forms.norm(x) for x in _called_empty(snap)} | getattr(ctx, "insists", set())):
+        ctx.insists = insists
+        for f in snap.fields:
+            f["required"] = f.get("required") or forms.norm(f.get("label")) in insists
     refused = set()  # uploads the site didn't take: its "resume.pdf could not be processed" shows the file's name as well
     locked: dict[str, answers.Item] = {}  # boxes another answer switched off: asked again if they are ever open
     errors: dict[tuple, str] = {}  # question → what went wrong; answered right in a later pass, it is no error any more
@@ -274,6 +320,10 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                 if (q.get("kind"), q.get("label"), q.get("nth", 0)) == asks(f):
                     q["error"] = None
     sig, noted, letter = forms.page_signature(page), len(qa), None
+    asked = cover_letter.wanted(ctx.profile) and bool(cover_letter.asked_for(ctx.posting))
+    beside = asked and ctx.letter_sent is False and adapter.more_files(page) is not None
+    if beside and ctx.letter is None:
+        ctx.letter = _beside(lambda: _letter_for([], row, ctx, resume_pdf))
     for pass_no in range(3):  # later passes pick up conditional questions revealed by earlier answers
         if pass_no and adapter.prepare(page, ctx):  # an upload can make Workday re-parse the resume and add entries
             snap = forms.snapshot(page, adapter.root)
@@ -288,10 +338,20 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         ctx.field_options.update({(f["label"], f.get("nth", 0)): f["options"] for f in todo if f.get("options")})
         timing.mark("大模型想答案")
         on_page = [f for f in snap.fields if adapter.relevant(f)]
-        boxes = [f for f in todo if cover_letter.box(f)] if cover_letter.wanted(ctx.profile) else []
+        # a box of its own that the form doesn't insist on, but the posting does
+        boxes = [f for f in todo if cover_letter.box(f) or asked and cover_letter.box({**f, "required": True})] if cover_letter.wanted(ctx.profile) else []
         if boxes and letter is None:
             letter = _beside(lambda: _letter_for(boxes, row, ctx, resume_pdf))
-        think = lambda: answers.plan(todo, ctx.llm, ctx.profile, row, resume_pdf, ctx.answer_cache, getattr(ctx, "checked", None),  # noqa: E731
+        both, says = {}, [f for f in todo if f["kind"] in forms.CHOICE_KINDS and _SENT_BOTH.search(f.get("label") or "")]
+        if says and boxes:  # the letter goes up in this round, the question comes in the next
+            todo = [f for f in todo if f not in says]
+        elif says and any(q["value"] == "cover_letter" and not q["error"] for q in qa):
+            both = {f["id"]: o for f in says if (o := next((o for o in f.get("options") or [] if re.match(r"(?i)yes\b", str(o))), None))}
+        elif says:  # the planner can't know, and said Yes
+            if must := next((f for f in says if f.get("required")), None):
+                raise Skip(f"表上要你确认求职信和简历都传了，求职信没传上：「{must['label'][:80]}」")
+            todo = [f for f in todo if f not in says]
+        think = lambda: answers.plan([f for f in todo if f["id"] not in both], ctx.llm, ctx.profile, row, resume_pdf, ctx.answer_cache, getattr(ctx, "checked", None),  # noqa: E731
                                      lambda fs: _read_filled_dropdowns(page, fs, ctx), on_page)
         # a list that already shows a pick may have to be opened to answer it, which only this thread can
         picked = any(f["kind"] in forms.CHOICE_KINDS and not forms.is_empty(f) for f in todo)
@@ -307,6 +367,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             if asks(box.field) not in refused:
                 plan.items = [it for it in plan.items if it.field["id"] != box.field["id"]]
         timing.mark("填")
+        plan.items += [answers.Item(f, both[f["id"]], "求职信和简历都传了") for f in todo if f["id"] in both]
         if plan.cover_letter_required and (not boxes or (left := cover_letter.left_empty(todo, boxes))):
             raise Skip("申请表必填 cover letter" + (f"：还有一个别的框要交「{left}」" if boxes else ""))
         if plan.open_ended:
@@ -334,10 +395,13 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             raise Blocked("有必填题答不了：" + "；".join(plan.unknown[:12]) + "（可在 config/answers.yaml 补充答案后重新排队）")
         if boxes:  # asked for last: a form that stops at another question says so
             timing.mark("大模型想答案")
-            try:
-                letter.result()
-            except cover_letter.NoLetter as e:
-                raise Skip(f"申请表必填 cover letter：{e}") from None
+            if any(f.get("required") for f in boxes):
+                try:
+                    letter.result()
+                except cover_letter.NoLetter as e:
+                    raise Skip(f"申请表必填 cover letter：{e}") from None
+            elif _wished_letter(letter) is None:
+                boxes = []
             plan.items += [answers.Item(f, "cover_letter", "求职信") for f in boxes]
             timing.mark("填")
         for it in plan.items:  # the pre-submit check found this field wrong earlier: enter its correction instead
@@ -471,8 +535,19 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             for q in qa[noted:]:
                 if asks(q) == old:
                     q.update(value=said[-1]["value"], basis=said[-1]["basis"], error=None)
+    if errors and (n := adapter.leave_out_school(page, errors, ctx)):
+        qa[:] = [q for q in qa if not re.match(rf"(?i)education {n} — ", q["label"] or "")]  # an earlier try's as well: Fluor's lists time out at first
+        gone = {"label": f"Education {n}", "kind": "note", "value": "（这个网站的学校列表里没有这所学校，也没有“其他”，这一段填不了，删掉了；简历附件里有）", "nth": 0}
+        qa.append({**gone, "basis": "resume", "error": None})
+        ctx.seen.append({**gone, "required": False, "note": "", "options": []})  # the last check is told as well
+        return True
     if errors:
         raise Failed("必填项填写失败：" + "；".join([*errors.values()][:4]))
+    if not getattr(ctx, "letter_sent", False) and adapter.more_files(page) is not None:
+        # a letter in the draft has the same name for every job, and may be the one the last check refused: never sent unseen
+        forms.remove_workday_file(page, "_Cover_Letter.pdf")
+        if beside:
+            _letter_beside_resume(page, adapter, ctx, qa)
     _refill_emptied(page, adapter, ctx, typed, qa, stood)
     _note_switched_off(page, typed, qa)
     _match_education_to_schools(page, adapter, row, ctx, qa)
@@ -513,7 +588,7 @@ def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict
         asked = {asks(it.field): (it, n) for i, (it, n) in typed.items() if i not in here}
         for f in now:
             it, n = typed.get(f["id"]) or asked.get(asks(f)) or (stood or {}).get(f["id"]) or (None, 0)
-            if it is None or it.value in ("", None, [], False) or f["label"] != it.field["label"]:
+            if it is None or it.value in ("", None, [], False) or f["label"] != it.field["label"] or getattr(it, "basis", "") == "clear" and forms.is_empty(f):  # "Select One" is empty
                 continue
             shown = qa[n].get("value", it.value)
             if it is (stood or {}).get(f["id"], (None,))[0] and not forms.is_empty(f):
@@ -1519,6 +1594,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
     ctx.part_sent, ctx.sections = False, set()
     resume_pdf = ctx.resume_pdf = resolve_file(ctx.profile, row, "resume", "")
     ctx.dialog_upload, ctx.resume_step, ctx.posting, ctx.person_checks, ctx.started = False, False, "", 0, time.time()
+    ctx.letter_sent, ctx.letter, ctx.unlisted, ctx.insists = False, None, set(), set()
     ctx.checked, ctx.visited, ctx.binds, ctx.printed = reuse.load(ctx), [], [], {}
 
     def shot(tag: str) -> None:

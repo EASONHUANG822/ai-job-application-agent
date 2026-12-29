@@ -13,7 +13,7 @@ from itertools import takewhile
 from .. import config
 from ..resume import description
 from .forms import _STATES as STATES
-from .forms import _NAMES_A_FIELD, CHOICE_KINDS, TEXT_KINDS, best_option, broader_majors, norm, own_major, same_school, shared_option, strict_major, strict_option
+from .forms import _FIELD_AFTER, CHOICE_KINDS, TEXT_KINDS, best_option, broader_majors, names_a_field, norm, own_major, same_school, shared_option, strict_major, strict_option
 
 _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
            "November", "December"]
@@ -117,7 +117,7 @@ def own_degree(option: str, school: dict) -> bool:
     or a minor in it."""
     own = [norm(x) for x in (school.get("field"), *(school.get("field") or "").split(" and ")) if x]
     n, level = norm(option), _LEVEL_NAMES.get(school.get("level") or "")
-    return bool(level and level.search(n)) and any(n.endswith(f" in {x}") for x in own)
+    return bool(level and level.search(n)) and any(n.endswith(f" in {x}") or n.endswith(f" {x}") and _FIELD_AFTER.match(n) for x in own)
 
 
 # two degrees in one: "Integrated Master of Science (IMSc.)", not "Master's Degree (including integrated)"
@@ -138,14 +138,14 @@ def only_a_certificate(option: str) -> bool:
 def degree_options(options: list, school: dict) -> list:
     """The options that are this school's own degree, or a degree without a major."""
     return [o for o in options if not _TWO_DEGREES.match(norm(o)) and not only_a_certificate(o)
-            and (own_degree(o, school) or EITHER_KIND.match(norm(o)) or not (OTHER_FIELD.search(norm(o)) or _NAMES_A_FIELD.match(norm(o))
+            and (own_degree(o, school) or EITHER_KIND.match(norm(o)) or not (OTHER_FIELD.search(norm(o)) or names_a_field(o)
                                                                 or re.search(r"\bminor\b", norm(o))
                                                                 or re.search(r"\b(certificate|diploma)\b", norm(o)) and
                                                                 not any(p.search(norm(o)) for p in _LEVEL_NAMES.values())))]
 
 
 def names_another_major(option: str, school: dict) -> bool:
-    return bool(_NAMES_A_FIELD.match(norm(option))) and not own_degree(option, school)
+    return names_a_field(option) and not own_degree(option, school)
 
 
 def _choice(f: dict, candidates: list[str]) -> str | None:
@@ -193,6 +193,32 @@ def _school_above(f: dict, page: list[dict], schools: list[dict]) -> dict | None
     n = next((i for i, x in enumerate(page) if x["id"] == f["id"]), 0)
     name = next((str(x.get("value") or "") for x in reversed(page[:n]) if _EDU["school"].match(_ENTRY.sub(r"\3", norm(x.get("label") or "")))), "")
     return next((e for e in schools if name and (best_option(e.get("school", ""), [name], fuzzy=False) or same_school(e.get("school", ""), [name]))), None)
+
+
+_STILL_THERE = re.compile(r"\bcurrent(ly)?\b|^reason for leaving")
+
+
+def _job_above(f: dict, page: list[dict], jobs: list[dict]) -> dict | None:
+    """The resume's job whose entry this bare date box stands in: under its company, with nothing but that job's own boxes between the two,
+    and no box of this name there yet. Any other date under a job is a school's, a certificate's, or the day the applicant can start."""
+    bare = [_ENTRY.sub(r"\3", norm(x.get("label") or "")) for x in page]
+    n = next((i for i, x in enumerate(page) if x["id"] == f["id"]), 0)
+    first = next((i for i, l in enumerate(bare) if _WORK["company"].match(l)), n)
+    if any(_WORK[k].match(l) for l in bare[:first] for k in ("start", "end")):
+        return None  # the dates may stand above the company here: the one above this box is another job's then
+    starts = {page[n].get("nth", 0)} if _WORK["start"].match(bare[n]) else set()
+    for x, label in zip(reversed(page[:n]), reversed(bare[:n])):
+        if _WORK["company"].match(label):
+            if starts - {x.get("nth", 0)}:
+                return None  # the first start date under the third company: all dates stand together further down
+            if shown := norm(str(x.get("value") or "")):
+                return next((j for j in jobs if norm(j.get("company", "")) == shown), None)
+            return jobs[x["nth"]] if x.get("nth", 0) < len(jobs) else None
+        if label == bare[n] or not (_STILL_THERE.search(label) or any(p.match(label) for p in _WORK.values())):
+            return None
+        if _WORK["start"].match(label):
+            starts.add(x.get("nth", 0))
+    return None
 
 
 def _courtesy(f: dict) -> bool:
@@ -282,6 +308,11 @@ def resolve(fields: list[dict], data: dict, page: list[dict] | None = None) -> d
             if (e := _school_above(f, page or fields, schools)) and (v := _edu_value(f, base, e)) is not None:
                 out[f["id"]] = v
             continue
+        if section is None and not (work_page and edu_page) and f["kind"] == "month" and (_WORK["start"].match(base) or _WORK["end"].match(base)):
+            # Koch shows "End Date" only once "Current?" says No: asked for alone, the LLM gave another job's
+            if (j := _job_above(f, page or fields, jobs)) and (v := _work_value(f, base, j)) is not None:
+                out[f["id"]] = v
+            continue
         if section != "edu" and (work_page or f.get("own_row")) and any(p.match(base) for p in _WORK.values()):
             if section is None and edu_page and (_WORK["start"].match(base) or _WORK["end"].match(base)):
                 continue  # a bare "From" on a page with both sections: can't tell which entry it is
@@ -353,7 +384,7 @@ def _work_value(f: dict, base: str, job: dict):
         return now if f["kind"] == "checkbox_single" else _choice(f, ["Yes" if now else "No"])  # a list on an employer (SuccessFactors)
     if _WORK["description"].match(base):
         return description(job, f.get("maxlength"))
-    if f["kind"] != "date_parts":
+    if f["kind"] not in ("date_parts", "month"):
         return None  # free-text date boxes have site-specific formats: leave them to the LLM
     if _WORK["start"].match(base):
         return job.get("start")

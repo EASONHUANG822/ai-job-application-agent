@@ -611,6 +611,14 @@ class Adapter:
     def save(self, page: Page, ctx) -> None:
         """Right before Next: whatever the site wants pressed to keep what was typed (Dayforce's Update buttons)."""
 
+    def leave_out_school(self, page: Page, errors: dict, ctx) -> int:
+        """The number of the education entry taken off the form because its school can't be entered there, else 0."""
+        return 0
+
+    def more_files(self, page: Page):
+        """The box that takes other files beside the resume, on this page, or None."""
+        return None
+
     def resume_read(self, page: Page, first: int = 0) -> None:
         """Wait until the site has finished reading the uploaded resume: it types over the form when it is done. Lever still
         said "Analyzing resume..." when Humble's form had been filled and checked, and at an employer the e-mail became the
@@ -1044,7 +1052,7 @@ _REMOVE_OLD_RESUMES_JS = """([current, prefix]) => {
   for (const el of document.querySelectorAll('div, span, a, p')) {
     const t = txt(el);
     if (el.children.length || !t.toLowerCase().startsWith(prefix.toLowerCase()) || !/\\.(pdf|docx?)$/i.test(t)
-        || t === current) continue;
+        || t === current || /cover.?letter/i.test(t)) continue;
     let box = el;
     for (let d = 0; d < 6 && box; d++, box = box.parentElement) {
       const del = Array.from(box.querySelectorAll('button')).find((b) =>
@@ -1060,12 +1068,12 @@ def resume_targets(ctx) -> dict[str, int]:
     """How many jobs / schools the resume lists (from config/resumes/<KIND>.yaml)."""
     from ..resume import structured
     data = structured(ctx.row["resume"]) or {}
-    return {"work": len(data.get("experience") or []), "edu": len(data.get("education") or [])}
+    return {"work": len(data.get("experience") or []), "edu": sum(e.get("school") not in getattr(ctx, "unlisted", ()) for e in data.get("education") or [])}
 
 
 OTHER_SCHOOL = re.compile(r"(?i)^education (\d+) — if (?:other|not listed)\b.{0,30}\b(?:school|institution|university)\b.{0,20}$")
 # not its "School Type: University/College", which stood beside "Name of School"
-EDU_SCHOOL = re.compile(r"(?i)^education (\d+) — (?:school or university|school(?! type\b)|university|name of (?:the )?(?:school|university|college|institution))\b")
+EDU_SCHOOL = re.compile(r"(?i)^education (\d+) — (?:school or university|college/university(?:/school)?|school(?! type\b)|university|name of (?:the )?(?:school|university|college|institution))\b")
 
 
 def entry_problems(snap: Snapshot, ctx) -> list[str]:
@@ -1091,11 +1099,13 @@ def entry_problems(snap: Snapshot, ctx) -> list[str]:
     mine = data.get("education") or []
     for f in snap.fields:
         v = bare(f.get("value")) if isinstance(f.get("value"), str) else ""
-        if v and mine and re.match(r"(?i)^education \d+ — ((school or university|school|university)( name)?|name of (the )?(school|university|college|institution))\W*(\(.*)?$", f.get("label") or "") and not is_unlisted_school(v) \
+        if v and mine and re.match(r"(?i)^education \d+ — ((school or university|college/university(/school)?|school|university)( name)?|name of (the )?(school|university|college|institution))\W*(\(.*)?$", f.get("label") or "") and not is_unlisted_school(v) \
                 and not any(best_option(bare(e.get("school", "")), [v], fuzzy=False) or same_school(e.get("school", ""), [v])
                             or unlisted_option({"school_country": home_country(e)}, [v]) for e in mine):
             problems.append(f"教育经历里多了简历上没有的学校：{v}")
     for entry in data.get("education") or []:
+        if entry.get("school") in getattr(ctx, "unlisted", ()):
+            continue
         school, abroad = entry.get("school", ""), [v for v in on_page["edu"] if v and not is_unlisted_school(v)]
         if abroad and unlisted_option({"school_country": home_country(entry)}, abroad):
             continue  # "Other - United States of America"
@@ -1234,6 +1244,11 @@ class Workday(Adapter):
 
     def _targets(self, ctx) -> dict[str, int]:
         return resume_targets(ctx)
+
+    def more_files(self, page: Page):
+        """My Experience has one box for all files, and it takes several."""
+        box = page.locator('[data-automation-id="applyFlowMyExpPage"] input[type="file"][multiple][data-automation-id="file-upload-input-ref"]')
+        return box if box.count() == 1 else None
 
     def prepare(self, page: Page, ctx) -> bool:
         """My Experience: add Work Experience / Education entries until the resume's count, drop old resume files."""

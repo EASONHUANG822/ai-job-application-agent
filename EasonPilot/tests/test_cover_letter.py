@@ -1,6 +1,7 @@
 """The letter a form insists on: only what the resume and the facts say, one page, none where AI is not wanted. Fictional applicant,
 local pages, no network."""
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ from playwright.sync_api import sync_playwright
 
 from jobagent import config, screen
 from jobagent.apply import answers, cover_letter, forms, runner
-from jobagent.apply.adapters import Greenhouse, Skip
+from jobagent.apply.adapters import Greenhouse, Skip, Workday
 from jobagent.jd import JobDetail
 
 SOURCES = """Built the team's Excel valuation model and checked inputs against three course files.
@@ -105,7 +106,7 @@ def ctx(monkeypatch, tmp_path):
     profile = {**config.profile()}
     profile["defaults"] = {**profile["defaults"], "cover_letter": "write_when_required"}
     return SimpleNamespace(profile=profile, row=ROW, llm=Writer(draft(GOOD)), posting=POSTING, answer_cache={}, field_options={}, corrections={}, resume_pdf=None,
-                           seen=[], binds=[], printed={}, mode="dry_run", qa=[])
+                           seen=[], binds=[], printed={}, mode="dry_run", qa=[], letter_sent=False, letter=None, started=1.0)
 
 
 def prepare(ctx, **kw):
@@ -259,3 +260,143 @@ def test_a_box_for_the_resume_and_a_letter_takes_the_resume():
     assert put(f("Resume/CV and Cover Letter")) == (["Resume/CV and Cover Letter"], False)
     assert put(f("Resume/CV"), f("Resume and Cover Letter", False, 1)) == (["Resume/CV"], False)  # extras: left empty
     assert put(f("Resume and Cover Letter", False)) == (["Resume and Cover Letter"], False)
+
+
+@pytest.mark.parametrize("posting, asked", [
+    ("*REQUIRED APPLICATION MATERIALS* * Resume or CV * Cover letter indicating your interest in the position *Application Deadline* * Applications by February 6", True),  # Simons Foundation
+    ("Applications are not kept on file for future positions. Please include a cover letter and resume with each position application.", True),  # NLR
+    ("To be considered, your application must include all of the following attachments: * Cover letter * Resume or CV Multiple documents may be uploaded.", True),  # Arizona State
+    ("Must submit a cover letter and a resume", True), ("*TO APPLY:* * Submit a 1-page resume * Submit a cover letter (PDF Preferred)", True),
+    ("Submit your resume & portfolio along with an optional cover letter.", False), ("Applicants are strongly encouraged to include a Cover Letter", False),
+    ("Please include your resume with your application:\n* Resume – Required\n* Cover Letter – Optional", False), ("In lieu of a cover letter, please write an essay.", False),
+    ("Past topics include resume building, cover letter writing and interview preparation. Please apply online.", False),
+    ("Send cover letter and resume via email by January 17 to: Jason", False), ("Please include links to projects: these matter more to us than a cover letter.", False),
+    ("Resume/CV* Attach\nCover Letter\nAttach\nAccepted file types: pdf", False), ("", False)])
+def test_whether_the_posting_wants_a_letter_from_everybody(posting, asked):
+    assert bool(cover_letter.asked_for(posting)) is asked
+
+
+WANTS_IT = "Please include a cover letter and resume with each position application."
+WORKDAY = """<div data-automation-id="applyFlowPage"><div data-automation-id="applyFlowMyExpPage"><h4>Resume/CV</h4><label>Upload a file (5MB max)*</label>
+<div data-automation-id="attachments-FileUpload"><div data-automation-id="file-upload-drop-zone"><button type=button>Select files</button>
+<input type=file multiple data-automation-id="file-upload-input-ref" onchange="for (const f of this.files) add(f.name)"></div><div id=uploads></div></div></div></div>
+<script>window.sent = []; function add(n) { sent.push(n); const i = document.createElement('div'); i.dataset.automationId = 'file-upload-item'; i.innerHTML = '<span></span>';
+i.firstChild.textContent = n; const x = document.createElement('button'); x.type = 'button'; x.dataset.automationId = 'delete-file'; x.onclick = () => i.remove(); i.append(x); uploads.append(i);
+setTimeout(() => { const d = document.createElement('b'); d.dataset.automationId = 'file-upload-successful'; d.textContent = 'Successfully Uploaded!'; i.append(d) }, 200) }</script>"""
+
+
+@pytest.fixture
+def workday(page, ctx, resume, monkeypatch):
+    monkeypatch.setattr(Workday, "_entries", lambda self, page: {})
+    ctx.posting = POSTING + WANTS_IT
+    page.set_content(WORKDAY)
+
+    def go():
+        runner._fill_step(page, Workday(), forms.snapshot(page), ROW, ctx, resume, ctx.qa)
+        return page.locator("#uploads span").all_inner_texts()
+    return go
+
+
+def test_one_box_for_all_files_gets_the_letter_the_posting_wants(page, ctx, workday):
+    """Simons Foundation, National Laboratory of the Rockies: only the resume was there, and nothing was sent."""
+    assert workday() == ["Resume_Alex.pdf", "Alex_Rivera_Cover_Letter.pdf"] and ctx.letter_sent
+    files = runner._sheet(page, Workday(), ctx, ctx.qa)["files"]
+    assert [f["what"] for f in files] == ["resume", "cover_letter"] and "14,005 records" in files[1]["text"]
+    assert workday() == ["Resume_Alex.pdf", "Alex_Rivera_Cover_Letter.pdf"] and len(ctx.llm.asked) == 1 and len(ctx.qa) == 2  # the page once more
+    assert page.evaluate("sent.length") == 2
+    # the lab asks on a later page whether both are there
+    ask = "I have uploaded both my cover letter and resume/cv. If not, please click on the Back button and upload them."
+    page.set_content(f"<form><label>{ask}<select required><option>Select One<option>Yes, I have uploaded both my cover letter and my resume/cv<option>No, I do not have both</select></label></form>")
+    runner._fill_step(page, Workday(), forms.snapshot(page), ROW, ctx, Path("r.pdf"), ctx.qa)
+    assert page.locator("select").input_value().startswith("Yes, I have uploaded both") and len(ctx.llm.asked) == 1
+
+
+def test_a_letter_refused_before_makes_way_for_the_new_one(page, ctx, workday):
+    page.evaluate("add('Resume_Alex.pdf'), add('Alex_Rivera_Cover_Letter.pdf')")  # an earlier draft's
+    page.wait_for_timeout(400)
+    assert workday() == ["Resume_Alex.pdf", "Alex_Rivera_Cover_Letter.pdf"] and page.evaluate("sent.length") == 3
+
+
+def test_a_letter_of_an_earlier_draft_is_sent_anew(page, ctx, workday):
+    """Its name says nothing about the job it was written for."""
+    prepare(ctx)
+    ctx.started = time.time() + 5  # written before this application was begun
+    page.evaluate("add('Resume_Alex.pdf'), add('Alex_Rivera_Cover_Letter.pdf')")
+    page.wait_for_timeout(400)
+    assert workday() == ["Resume_Alex.pdf", "Alex_Rivera_Cover_Letter.pdf"] and page.evaluate("sent.length") == 3 and ctx.letter_sent
+
+
+def test_no_letter_possible_leaves_it_to_the_last_check(page, ctx, workday):
+    ctx.posting += " Please do not use AI to write your application."
+    assert workday() == ["Resume_Alex.pdf"] and not ctx.letter_sent and not ctx.llm.asked
+
+
+def test_no_letter_beside_the_resume_unless_the_posting_wants_one(page, ctx, workday):
+    ctx.posting = POSTING
+    assert workday() == ["Resume_Alex.pdf"] and ctx.letter is None
+
+
+def test_a_box_that_does_not_insist_gets_one_when_the_posting_does(page, ctx, resume):
+    page.set_content(FORM % ("", ""))
+    ctx.posting = POSTING + WANTS_IT
+    fill(page, ctx, resume, ctx.qa)
+    assert [q["value"] for q in ctx.qa] == ["resume", "cover_letter"]
+    page.set_content(FORM % ("", ""))
+    ctx.qa, ctx.posting = [], ctx.posting + " Please do not use AI to write your application."
+    (config.DATA_DIR / "cover_letters/j1/letter.json").unlink()
+    fill(page, ctx, resume, ctx.qa)
+    assert [q["value"] for q in ctx.qa] == ["resume"]  # not skipped either: the form doesn't insist
+
+
+LETTER = "Alex_Rivera_Cover_Letter.pdf"
+
+
+def drafted(page, *names):
+    page.evaluate("ns => ns.forEach(add)", list(names))
+    page.wait_for_timeout(400)
+
+
+def test_a_refused_letter_never_goes_when_no_new_one_can_be_written(page, ctx, workday):
+    """It stood in the draft, and the last check wasn't told: only the resume was on its list."""
+    prepare(ctx)
+    cover_letter.reject("j1", ["it claims too much"])
+    ctx.started, ctx.llm = time.time(), Writer(*[{"paragraphs": ["x"], "backing": [], "forbids_ai": ""}] * 2)
+    drafted(page, "Resume_Alex.pdf", LETTER)
+    assert workday() == ["Resume_Alex.pdf"] and [q["value"] for q in ctx.qa] == ["resume"]
+
+
+def test_a_letter_nobody_asked_for_this_time_is_taken_out(page, ctx, workday):
+    ctx.posting = ""  # not read on this try
+    drafted(page, "Resume_Alex.pdf", LETTER)
+    assert workday() == ["Resume_Alex.pdf"]
+
+
+def test_a_letter_the_site_refuses_is_taken_out_again(page, ctx, workday, monkeypatch):
+    monkeypatch.setattr(forms, "add_workday_file", lambda page, box, path: page.evaluate("add('Alex_Rivera_Cover_Letter.pdf')") or "失败" if "Cover" in path.name else page.evaluate("add('Resume_Alex.pdf')"))
+    assert workday() == ["Resume_Alex.pdf"] and not ctx.letter_sent
+
+
+def test_trouble_with_a_letter_the_form_does_not_insist_on_stops_nothing(page, ctx, workday):
+    def broken(*a, **k):
+        raise ValueError("LLM 没有返回合法 JSON")
+    ctx.llm = SimpleNamespace(json_chat=broken)
+    assert workday() == ["Resume_Alex.pdf"] and not ctx.letter_sent
+
+
+BOTH = "<label>Have you uploaded both your resume and cover letter?*<select required><option>Select One<option>Yes, both<option>No</select></label>"
+
+
+def test_never_says_both_are_there_without_the_letter(page, ctx, resume, monkeypatch):
+    page.set_content(f"<form><input aria-label=n>{BOTH}</form>")
+    with pytest.raises(Skip, match="求职信没传上"):
+        fill(page, ctx, resume, ctx.qa)
+    assert page.locator("select").input_value() == "Select One"
+    page.set_content((FORM % ("*", "required")).replace("</form>", f"{BOTH}</form>"))  # its own box on the same page
+    fill(page, ctx, resume, ctx.qa)
+    assert page.locator("select").input_value() == "Yes, both" and [q["value"] for q in ctx.qa] == ["resume", "cover_letter", "Yes, both"]
+
+
+@pytest.mark.parametrize("posting", ["A cover letter is not mandatory.", "Cover letters aren't required.", "Please note that we no longer require cover letters.", "There is no need to submit a cover letter.",
+                                     "Please skip the cover letter.", "We never require a cover letter."])
+def test_a_posting_that_wants_no_letter(posting):
+    assert not cover_letter.asked_for(posting)

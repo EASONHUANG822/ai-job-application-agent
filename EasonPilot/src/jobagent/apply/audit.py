@@ -201,6 +201,8 @@ def judge(llm, profile: dict, row, items: list[dict], text: str, qa: list[dict],
     system = JUDGE.format(facts=answers.facts_text(profile), extra=extra, middle=middle)
     parts = [f"Job: {row['company']} — {row['title']}" if row is not None else "", answers.pay_here(profile),
              "Resume (the applicant's real history):\n" + _resume_summary(row)]
+    if (left_out := dict.fromkeys(f"- {q['label']}: {q['value']}" for q in qa if q.get("kind") == "note")):
+        parts.append("Left out because the site has no way to enter it (not a problem):\n" + "\n".join(left_out))
     if items:
         parts.append("Form fields on this page ([number] label (kind) = displayed value):\n"
                      + "\n".join(_field_line(i, f) for i, f in enumerate(items)))

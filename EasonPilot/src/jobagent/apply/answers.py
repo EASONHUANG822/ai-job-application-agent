@@ -1214,6 +1214,15 @@ def _degree_fit(option: str, level: str | None) -> int:
     return 2 if engineering else 1
 
 
+def _of_another_major(fields: list[dict], row) -> list[dict]:
+    """The degree boxes whose list hasn't been read and that show a degree in a field the resume doesn't have."""
+    kind = row["resume"] if row is not None and "resume" in row.keys() else None
+    schools = (structured_resume(kind) or {}).get("education") or []
+    return [f for f in fields if schools and f["kind"] == "combobox" and not (f.get("options") or f.get("editable") or f.get("searches") or f.get("prompt"))
+            and re.match(r"^education \d+ degree$", norm(f.get("label", ""))) and isinstance(f.get("value"), str)
+            and all(resume_fill.names_another_major(f["value"], e) for e in schools)]
+
+
 def _education_by_school(fields: list[dict], row) -> dict[str, Item]:
     """Degree and field of study of each education entry, taken from the resume school that entry already shows.
     Workday's resume parsing may list the bachelor's school first; going by position once gave it the Master's."""
@@ -1551,6 +1560,33 @@ _NO_BECAUSE = re.compile(r"(?i)^\W*no\b.*\b(authori[sz]ation|permit|visa|sponsor
 _CLAIMS_VETERAN = re.compile(r"(?i)\bidentify as (a|one or more)\b.*veteran|\bi am a (protected )?veteran\b")
 
 
+_ABOUT_SELF = re.compile(r"(?i)\b(gender|sex|hispanic|latin[oax]|race|ethnicity)\b")
+_I_AM = r"(i (am|identify as) (an? )?)?"
+_TELLS = re.compile(rf"(no )?{_I_AM}((not|non) )?(of )?(hispanic|latin[oax])\b.*|{_I_AM}(cis(gender)? )?(male|female|man|woman|[mf]$)\b.*|(\w )?{_I_AM}((south ?)?east(ern)? |south )?(asian|chinese)\b.*")
+_HISPANIC = re.compile(r"(?i)\b(hispanic|latin[oax])\b(?!\W+(\w+\W+){0,3}(student|professional|engineer|organi[sz]ation|association|society|institution|serving|conference|network|fund|chamber|applicant)s?\b)")
+_MAY_DECLINE = re.compile(r"(?i)declin|(prefer|choose|rather|opt) not|not (to )?(wish|want|disclos|specif|answer|say|identif|provid)|(don.?t|do not) (wish|want)")
+
+
+def _told_unasked(f: dict, value, profile: dict) -> bool:
+    """The applicant declines these questions, and answers one only where the form insists and its list has no such choice. "Are you Hispanic or
+    Latino?" without a star, Yes or No, got the "No" kept from an employer who insists."""
+    label, v = f.get("label") or "", norm(value[0] if isinstance(value, list) and len(value) == 1 else value) if value else ""
+    if f.get("required") or f["kind"] not in CHOICE_KINDS or not (m := _ABOUT_SELF.search(label)):
+        return False
+    topic = {"gender": "gender", "sex": "gender", "race": "race", "ethnicity": "race"}.get(m[1].lower(), "hispanic_or_latino")
+    if not re.search(r"(?i)declin|prefer not", str(profile["eeo"].get(topic) or "")):
+        return False
+    return bool(_TELLS.fullmatch(v)) or v in ("yes", "no") and bool(_HISPANIC.search(label)) and len(label) < 120  # "Race/Ethnicity - Hispanic or Latino?" as well
+
+
+def _keep_quiet(out: Plan, profile: dict) -> None:
+    out.items = [it for it in out.items if not _told_unasked(it.field, it.value, profile)]
+    for it in [it for it in out.kept if _told_unasked(it.field, it.value, profile)]:  # a draft of ours that said it
+        if (none := next((o for o in it.field.get("options") or [] if _PLACEHOLDER.match(str(o))), None)):
+            out.kept.remove(it)
+            out.items.append(Item(it.field, none, "clear"))
+
+
 def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | None:
     p = profile or config.profile()
     label = f.get("label", "")
@@ -1627,7 +1663,13 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
 
 def _cache_key(f: dict) -> tuple:
     # "nth": the second "Job Title" on a page (Work Experience 2) is a different question from the first
-    return f["kind"], f.get("label") or "", tuple(f.get("options") or ()), f.get("nth", 0), f.get("note") or ""
+    key = f["kind"], f.get("label") or "", tuple(f.get("options") or ()), f.get("nth", 0), f.get("note") or ""
+    return key if f.get("required") or not _ABOUT_SELF.search(key[1]) else (*key, "optional")  # answered "No" where one employer insists, blank elsewhere
+
+
+def _shared_part(f: dict, key: tuple) -> tuple:
+    """Between runs the star makes a difference only where the list has no way to decline: the 483 other kept questions of this kind needn't be asked again."""
+    return key[:5] + key[6:] if key[5:6] == ("optional",) and any(_MAY_DECLINE.search(str(o)) for o in f.get("options") or ()) else key
 
 
 # Multiple-choice answers shared by all jobs of a run and saved between runs: Workday tenants ask the same
@@ -1900,6 +1942,8 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
     ask = []
     employer = row["company"] if row is not None else ""
     cache = {} if cache is None else cache
+    if read_options and (wrong := _of_another_major(fields, row)):
+        read_options(wrong)  # the site's own reading of the resume, or an earlier draft: "MS" can only be picked from the list
     entry_items = {**_education_by_school(fields, row), **_experience_by_company(fields, row), **_own_address(fields, profile, page),
                    **_applied_details(fields, row, page)}
     home = of_hometown(fields if page is None else page)
@@ -1978,7 +2022,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
             if (last := _question_before(f, page or fields, settled, set())):
                 keys[f["id"]] += (json.dumps(last, ensure_ascii=False),)
         alike = Counter((f["kind"], f.get("label")) for f in page or fields)
-        shared_keys = {f["id"]: json.dumps([_shared_version(f, profile, str(resume_pdf), kind), *keys[f["id"]]], ensure_ascii=False)
+        shared_keys = {f["id"]: json.dumps([_shared_version(f, profile, str(resume_pdf), kind), *_shared_part(f, keys[f["id"]])], ensure_ascii=False)
                        for f in ask if _shareable(f) and alike[f["kind"], f.get("label")] < 2}  # which of several it is, only this page tells
         for f in ask:  # a job's "End date" shows once "Is current position?" is No: until then the first one was a school's
             if (n := alike[f["kind"], f.get("label")]) > 1:
@@ -2149,6 +2193,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
     _set_names_used(out, fields, profile, page)
     _set_sponsorship_kind(out, fields, page)
     _one_source(out, page or fields, profile)
+    _keep_quiet(out, profile)
     for it in out.items:
         it.value = _own_day(it.field, it.value)
     for it in out.items + out.kept:

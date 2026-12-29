@@ -18,7 +18,19 @@ SEEN = date(2026, 12, 22)
     ("Applications will be accepted until 11:59 p.m. ET on Monday, January 18th, 2027. Accepted interns", "2027-01-18"),
     ("closing the application window for this job opportunity on or before May 24, 2027", "2027-05-24"),
     ("时间：5–12月；截止2027-03-15", "2027-03-15"), ("2026-12-26 截止。", "2026-12-26"), ("Applications due January 15.", "2027-01-15"),
+    # 从哪天到哪天收：后一个才是截止
+    ("Applications will be accepted online from November 13, 2026, through January 1, 2027. To be considered", "2027-01-01"),
+    ("Applications accepted between 12/1/2026 and 1/15/2027", "2027-01-15"), ("Applications are accepted December 1, 2026 – January 29, 2027", "2027-01-29"),
+    ("Applications are open until January 8, 2027", "2027-01-08"), ("Applications are currently open and will close on February 26, 2027", "2027-02-26"), ("Applications accepted from May 1, 2026 to January 31, 2027", "2027-01-31"),
+    ("Applications will be accepted from Friday, November 13, 2026, through Friday, January 1, 2027.", "2027-01-01"),
+    # 真的截止，不能丢，也不能往后推
+    ("Applications received after January 15, 2027 will not be considered.", "2027-01-15"), ("Applications submitted after January 8, 2027 cannot be accepted", "2027-01-08"),
+    ("Applications are open with a deadline of January 15, 2027", "2027-01-15"), ("Applications are open and due January 15, 2027", "2027-01-15"), ("Applications open now – January 15, 2027", "2027-01-15"),
+    ("Applications will be accepted for at least 5 days from posting or until January 15, 2027", "2027-01-15"),
+    ("Applications must be received by January 15, 2027 and January 22, 2027 for the second round", "2027-01-15"),
     # 不是截止日期的
+    ("Applications will be accepted from November 13, 2026.", ""), ("Applications open January 11, 2027", ""),
+    ("Applications will be accepted for at least 3 days from Job Posting Date: 6 November 2026", ""),
     ("Deadline-driven, organized. Internship starts June 1, 2027", ""), ("Application Deadline: - Posted on: 24/11/2026", ""),
     ("Applications are reviewed weekly. The program runs June 1, 2027 to August 6, 2027", ""), ("Notification of Acceptance: April 5, 2027", ""),
     ("Applications close soon; interviews begin March 1, 2027", ""), ("Open until filled", ""), ("", "")])

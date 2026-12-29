@@ -300,7 +300,7 @@ sources/ (public job lists) ─▶ rules.py (hard filters) ─▶ screen.py (LLM
 ```
 
 - **Applications stop without submitting when:**
-  - a cover letter or a no-AI essay is required;
+  - a required cover letter can't be written from your resume, or an essay must be written without AI;
   - a required question can't be answered from your facts;
   - a work-authorization answer contradicts your profile;
   - the page shows a CAPTCHA or an access-denied page;

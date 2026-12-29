@@ -102,6 +102,32 @@ def box(f: dict) -> bool:
     return f["kind"] == "file" and bool(f.get("required")) and "cover letter" in label and not re.search(r"\b(resume|cv|transcripts?|samples?)\b", label)
 
 
+_WANTS = r"\b(must|required?|requires|requirements?|mandatory|please|submit(ting|ted)?|include|attach|upload|provide|send)\b"
+_LETTER = r"\b(cover letters?|letters? of (interest|introduction|motivation)|motivation letters?)\b"
+# "Cover letter (optional)", a benefit, a tip: no reason to write one. Nor when it goes somewhere else than into this form
+_NOT_ASKED = re.compile(rf"(?i)\b(optional\w*|not (be )?(required|mandatory|necessary|needed|accepted|considered|reviewed)|no cover letter|without|if (you )?(wish|desired|like|applicable|available|you)|"
+                        rf"encourage\w*|welcome\w*|recommend\w*|may|can|do(es)? not|\w+n['’]t|no (need|longer)|never|skip|ideally|instead of|in lieu|e-?mail(ed)?|mail(ed)? to)\b|@|"
+                        rf"\b(than|or) (an? |your )?(brief |short )?{_LETTER}|{_LETTER} (or|and/or|(is |are )?(strongly )?prefer\w*|writing|preparation|workshops?|reviews?|support|help)\b|"
+                        rf"\bwriting (an? )?{_LETTER}")
+
+
+def asked_for(posting: str) -> str:
+    """The words with which a posting wants a letter from everybody, or "". The form itself may have no box that insists on it: Simons Foundation,
+    National Laboratory of the Rockies, Arizona State were filled and then not sent for want of it."""
+    lines = [x for x in (" ".join(x.split()) for x in re.split(r"[\n•]+|\s\*+(?=\s)|(?<=[.!?;:])\s+", posting or "")) if x.strip(" *_-")]
+    for i, line in enumerate(lines):
+        if not re.search(_LETTER, line, re.I) or _NOT_ASKED.search(line):
+            continue
+        if re.search(_WANTS, line, re.I):
+            return line[:300]
+        if len(line) <= 120:  # one of a list: the words above the list say whether it is wanted
+            above = next((x for x in lines[max(0, i - 6):i][::-1] if re.search(r":\W*$", x) or x.strip(" *_").isupper()
+                          or re.search(r"(?i)\b(materials?|documents?|attachments?)\W*$", x)), "")
+            if re.search(_WANTS, above, re.I) and not _NOT_ASKED.search(above):
+                return f"{above} {line}"[:300]
+    return ""
+
+
 def left_empty(fields: list[dict], boxes: list[dict]) -> str:
     """A required upload that asks for a letter and something else ("Cover letter and writing sample"): nothing here fills it."""
     return next((f["label"][:60] for f in fields if f["kind"] == "file" and f.get("required") and "cover letter" in norm(f.get("label") or "") and f not in boxes

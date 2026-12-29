@@ -161,6 +161,17 @@ _NAMES_A_FIELD = re.compile(r"(master|bachelor|associate|doctor|ms|msc|bs|bsc|ma
                             r"(?!(progress|any|process|hand|stem|a |an |the |related|relevant|science$|arts$))")
 
 
+# without an "in": "Master of Science Bioethics", taken for the M.S. beside a plain "MS"
+_FIELD_AFTER = re.compile(r"(master|bachelor)s?( s)? of (science|arts) (law\b|math\b|"
+                          r"(?!(degrees?|equivalent|general|other|honou?rs|level|programs?|programmes?|current(ly)?|complete(d)?|incomplete|pursuing|expected|received|"
+                          r"earned|masters?|bachelors?|science|sciences|(under|post)graduate|diploma|awarded|conferred|obtained|thesis|major|candidate|student|engineering|graduated?|progress|enrolled)\b)[a-z]{5,})")
+
+
+def names_a_field(option) -> bool:
+    """A degree with a field of study in its name. What stands in brackets may be the site's own code for it: "(MASTSCI)"."""
+    return bool(_NAMES_A_FIELD.match(norm(option)) or _FIELD_AFTER.match(norm(re.sub(r"\([^()]*\)", " ", str(option)))))
+
+
 _US_DOLLAR = re.compile(r"^(?:usd )?(?:(?:us|u s|usa|united states(?: of america)?|american) )?(?:dollars?|usd)(?: (?:usd|us))?$|^usd (?:us|u s|usa|united states(?: of america)?)$")
 
 
@@ -179,8 +190,8 @@ def best_option(want, options: list[str], fuzzy: bool = True) -> str | None:
         # a degree: never one naming another field, even as a prefix match (J&J: "Master of Science" picked
         # "Master of Science in Medicine or Surgery")
         pairs = [(o, n) for o, n in pairs if not _other_field(n)]
-        if " in " not in w:  # nor any field at all, when none was asked for: "... in Systems Engineering" beside "MS"
-            pairs = [(o, n) for o, n in pairs if not _NAMES_A_FIELD.match(n)]
+        if " in " not in w and not names_a_field(want):  # nor any field at all, when none was asked for: "... in Systems Engineering" beside "MS"
+            pairs = [(o, n) for o, n in pairs if not names_a_field(o)]
     exact = [o for o, n in pairs if n == w]
     if exact:
         return exact[0]
@@ -1854,11 +1865,7 @@ def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | 
             if f.get("tile"):
                 return _upload_tile(page, loc, path)
             told = loc.evaluate("""e => !!e.closest('[data-automation-id="attachments-FileUpload"], [data-automation-id="file-upload-drop-zone"]')""", timeout=5000)
-            listed = page.locator(_WD_FILE).count() if told else 0
-            if not told:
-                return _upload(page, loc, path)
-            loc.set_input_files(str(path), timeout=15000)
-            return _uploaded_to_workday(page, path, listed)
+            return add_workday_file(page, loc, path) if told else _upload(page, loc, path)
         else:
             return f"不认识的字段类型 {kind}"
     except PlaywrightError as e:
@@ -1870,6 +1877,18 @@ _NAME_LIMIT = re.compile(r"(?i)\bfile ?names? (?:can ?not|can[’']t|must not|ma
 SENT_AS: dict[str, str] = {}  # a file's own name → the shorter one a site was given
 
 
+_NOT_TAKEN = re.compile(r"(?i)\b(fail\w*|error|invalid|unable|reject\w*|refused|unsupported|(can|could|was|is) ?not|(can|could|was|is)n['’]t|not (supported|accepted|allowed)|too (large|long|big)|try again)\b")
+
+
+def _names_shown(text: str, name: str) -> tuple[int, bool]:
+    """How often a file's name (or its beginning) is on the page, and whether all of it is, lines that say it wasn't taken left out."""
+    lines = [x for x in text.splitlines() if x.strip()]
+    bad = [bool(_NOT_TAKEN.search(x)) for x in lines]
+    # "Failed" may stand on a line of its own under the name; the old red line about long names may too, and says nothing about this file
+    good = [x for i, x in enumerate(lines) if not bad[i] and not (i + 1 < len(lines) and bad[i + 1] and not _NAME_LIMIT.search(lines[i + 1]))]
+    return sum(x.count(name[:20]) for x in good), any(name in x for x in good)
+
+
 def _limits(page: Page) -> list[int]:
     return [int(n) for n in _NAME_LIMIT.findall(page.evaluate("document.body.innerText"))]
 
@@ -1878,6 +1897,7 @@ def _upload(page: Page, loc, path: Path) -> str | None:
     """Cornerstone takes names of up to 50 characters. "…_Investment_Banking_Research.pdf" has 51: Turner said so in red under the box,
     and the form went on without a resume. The same file goes up once more, its name less the last words."""
     known = _limits(page) if (long := len(path.name) > 40) else []  # the page may say so before it is asked
+    old = len(known) - int(loc.get_attribute("data-ja-refused", timeout=5000) or 0) if known else 0  # less the red line of a try that failed
     now, name = known, path.name
     if not known or len(name) <= min(known):
         loc.set_input_files(str(path), timeout=15000)
@@ -1892,13 +1912,40 @@ def _upload(page: Page, loc, path: Path) -> str | None:
         stem = cut
     name = SENT_AS[path.name] = stem[:room] + path.suffix
     log.info("   文件名最多 %s 个字符，改用 %s 上传", limit, name)
+    (often, whole), gone = _names_shown(page.evaluate("document.body.innerText"), name), 0
     loc.set_input_files({"name": name, "mimeType": mimetypes.guess_type(path.name)[0] or "application/octet-stream", "buffer": path.read_bytes()}, timeout=15000)
-    page.wait_for_timeout(400)
-    taken = name in page.evaluate("document.body.innerText")  # listed: the red line may be left from the first try
-    return f"网站没收下文件：文件名最多 {limit} 个字符" if len(_limits(page)) > len(known) and not taken else None
+    for _ in range(20):  # the red line of the first try stays until the file is there: after 0.4 s Henkel's was taken for refused
+        page.wait_for_timeout(200)
+        text = page.evaluate("document.body.innerText")
+        gone = gone + 1 if len(_NAME_LIMIT.findall(text)) <= old else 0  # some wipe the line first and say it again after a moment
+        # listed: "Resume_Alex_Rivera_Investmen…", a list cuts it short; or in the place of the first one's name
+        now_often, now_whole = _names_shown(text, name)
+        if gone > 4 or now_often > often or now_whole and not whole:
+            return None
+    SENT_AS.pop(path.name)
+    loc.evaluate("(e, n) => { e.dataset.jaRefused = n }", len(_limits(page)) - old, timeout=5000)
+    return f"网站没收下文件：文件名最多 {limit} 个字符"
 
 
 _WD_FILE = '[data-automation-id="file-upload-item"]'
+
+
+def add_workday_file(page: Page, box, path: Path) -> str | None:
+    listed = page.locator(_WD_FILE).count()
+    box.set_input_files(str(path), timeout=15000)
+    return _uploaded_to_workday(page, path, listed)
+
+
+def remove_workday_file(page: Page, name: str) -> None:
+    items = page.locator(_WD_FILE).filter(has_text=name)
+    for _ in range(3):
+        if not (left := items.count()) or not (out := items.first.locator('[data-automation-id="delete-file"]')).count():
+            return
+        out.first.click(timeout=5000)
+        for _ in range(20):
+            if items.count() < left:
+                break
+            page.wait_for_timeout(200)
 
 
 def _uploaded_to_workday(page: Page, path: Path, listed: int) -> str | None:

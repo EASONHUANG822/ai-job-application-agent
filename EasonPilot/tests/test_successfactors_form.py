@@ -130,6 +130,83 @@ def test_long_form_is_opened_uploaded_and_filled_with_the_resume_s_own_words(for
     assert page.evaluate("sent") == 0
 
 
+NOT_THERE = "Education %d — College/University/School：下拉框里找不到 'City College'（看到的选项：ABE College）"
+# its paged list: a search brings up the hits, or shuts the list and says "There were no results" beside the box
+SEARCHED = """
+let SCHOOLS = [], LAG = 200, turn = 0;
+const school = (i) => { const n = id(); return `<div class=RCMFormField><label for="${n}_input" class=rcmFormFieldLabel><span class=requiredField>*</span>&nbsp;College/University/School</label>
+  <div class=paginatedPicklistContainer><input id="${n}_input" class=rcmpaginatedselectinput role=combobox aria-required=true aria-label="College/University/School" placeholder="No Selection"
+  autocomplete=off onclick="look(this, 200)" onkeyup="look(this, LAG)"><span role=status></span></div></div>`; };
+function look(el, ms) { const p = document.getElementById('pop'), mine = ++turn, q = el.value.toLowerCase(); setTimeout(() => { if (mine !== turn) return;
+  const hits = SCHOOLS.filter((s) => s.toLowerCase().includes(q)).slice(0, 100); el.parentElement.querySelector('[role=status]').innerText = hits.length ? 'One or more results available.' : 'There were no results';
+  p.innerHTML = hits.length ? '<ul role=listbox>' + hits.map((o) => `<li role=option>${o}</li>`).join('') + '</ul>' : ''; }, ms); }
+"""
+MANY = ["State University", "Christian Brothers University", "Notre Dame College", "Beijing Foreign Studies University"] + [f"{a}{b} University" for a in ("Aber", "Ban", "Cor", "Dun") for b in "abcdefghijklmnopqrstuvwxyz"]
+
+
+def with_lists(page, a, ctx, schools, lag=200, rows=2):
+    ctx.unlisted = set()
+    page.set_content(LONG.replace("function drop(el", SEARCHED + "function drop(el").replace("box('School Name', 'VFLD1', e[0] || '')", "school(i)"))
+    # as it stands once `prepare` is through (8 s each time)
+    page.evaluate("""([s, lag, n]) => { SCHOOLS = s; LAG = lag; file = 'Resume_Alex.pdf'; for (const k of ['docs', 'me', 'work', 'edu', 'job']) shown[k] = true;
+      rows = {work: [[], []], edu: Array.from({length: n}, () => [])}; draw(); }""", [schools, lag, rows])
+
+
+@pytest.mark.parametrize("errors, rows, gone", [
+    ({("combobox", "Education 2 — College/University/School", 0): NOT_THERE % 2}, 2, 2),
+    ({("combobox", "Education 2 — College/University/School", 0): NOT_THERE % 2, ("text", "Salary", 0): "Salary：填了但网页上还是空的"}, 2, 2),
+    ({("combobox", "Education 1 — College/University/School", 0): NOT_THERE % 1}, 2, 0),  # the school the applicant is at
+    ({("combobox", "Education 2 — College/University/School", 0): NOT_THERE.replace("City College", "State University") % 2}, 2, 0),  # his own again, in the other row
+    ({("combobox", "Education 2 — Degree", 0): "Education 2 — Degree：下拉框里找不到 'B.S.'（看到的选项：Masters）"}, 2, 0),
+    ({("combobox", "Education 2 — College/University/School", 0): "Education 2 — College/University/School：TimeoutError: Locator.click"}, 2, 0),  # not looked up yet
+    ({("combobox", "Education 2 — College/University/School", 0): NOT_THERE % 2}, 3, 0)])
+def test_an_entry_whose_school_the_list_has_no_word_for_is_left_out(form, errors, rows, gone):
+    """Fluor: a school in every row, a list without his first one and without "Other". The resume file still says it."""
+    page, ctx, a = form
+    with_lists(page, a, ctx, MANY, rows=rows)
+    assert a.leave_out_school(page, errors, ctx) == gone
+    assert page.evaluate("rows.edu.length") == rows - bool(gone) and ctx.unlisted == ({"City College"} if gone else set())
+    if gone:
+        assert adapters.resume_targets(ctx) == {"work": 2, "edu": 1} and not a.leave_out_school(page, errors, ctx), "once only"
+        a.prepare(page, ctx)
+        assert page.evaluate("rows.edu.length") == 1, "it isn't added again"
+        seen = [f for f in forms.snapshot(page, a.root).fields if f["label"].startswith("Education")]
+        assert {f["label"][:11] for f in seen} == {"Education 1"} and not any("City College" in p for p in adapters.entry_problems(
+            SimpleNamespace(fields=[{"label": "Education 1 — School Name", "kind": "text", "value": "State University"}]), ctx))
+
+
+@pytest.mark.parametrize("schools, lag, gone", [
+    (MANY, 2500, 2),                       # slow, but it does say so
+    ([*MANY, "City College"], 2500, 0),    # it was there all along
+    ([*MANY, "Zz Other Institution"], 200, 0),
+    ([*MANY, "Foreign Institution"], 200, 0),
+    (MANY, 60000, 0),                      # no answer at all
+    (MANY, None, 0)])                      # the list doesn't open: says nothing about the school
+def test_only_the_site_s_own_no_results_leaves_a_school_out(form, monkeypatch, schools, lag, gone):
+    """A list that takes its time looked just like one without the school, and the row was gone."""
+    page, ctx, a = form
+    with_lists(page, a, ctx, schools, lag or 200)
+    if not lag:
+        monkeypatch.setattr(forms, "_open_paged", lambda page, loc: [])
+    assert a.leave_out_school(page, {("combobox", "Education 2 — College/University/School", 0): NOT_THERE % 2}, ctx) == gone
+    assert page.evaluate("rows.edu.length") == 2 - bool(gone)
+
+
+def test_the_page_is_read_again_after_an_entry_was_left_out(form, monkeypatch):
+    page, ctx, a = form
+    ctx.__dict__.update(unlisted=set(), field_options={}, llm=None, profile={"resumes": {}}, answer_cache={}, corrections={}, audit_rounds=0, seen=[])
+    page.set_content("<label>Education 1 — School*<input required></label><label>Education 2 — School*<input required></label>")
+    monkeypatch.setattr(answers, "plan", lambda todo, *a, **k: answers.Plan(items=[answers.Item(f, "x", "resume") for f in todo]))
+    monkeypatch.setattr(runner, "_match_education_to_schools", lambda *a: None)
+    monkeypatch.setattr(forms, "fill_field", lambda page, f, value, resolve: "下拉框里找不到 'x'" if "2" in f["label"] else None)
+    asked = []
+    monkeypatch.setattr(adapters.Adapter, "leave_out_school", lambda self, page, errors, ctx: asked.append(errors) or 2)
+    qa = [{"label": "Education 2 — From", "kind": "text", "value": "", "basis": "", "error": "TimeoutError", "nth": 0}]  # left from the first try
+    assert runner._fill_step(page, adapters.Adapter(), forms.snapshot(page), ctx.row, ctx, None, qa) is True
+    assert [q["label"] for q in qa] == ["Education 1 — School", "Education 2"] and qa[-1]["kind"] == "note" and [f["label"] for f in ctx.seen] == ["Education 2"]
+    assert ["Education 2 — School" in key[1] for key in asked[0]] == [True]
+
+
 def test_an_older_resume_in_the_profile_is_replaced(form):
     page, ctx, a = form
     page.set_content(LONG)

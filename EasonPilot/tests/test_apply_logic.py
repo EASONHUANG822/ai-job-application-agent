@@ -1403,7 +1403,38 @@ def test_a_degree_never_brings_another_field_with_it():
     from jobagent.apply.resume_fill import _edu_value
     pick = lambda *opts: _edu_value({"kind": "select", "options": list(opts)}, "degree", {"level": "bachelor", "field": "Mathematics and Applied Mathematics"})  # noqa: E731
     assert pick("Bachelor of Science in Nursing", "Bachelor of Science in Mathematics") == "Bachelor of Science in Mathematics"
+    from jobagent.apply.forms import names_a_field
+    # without an "in"
+    assert best_option("Master of Science", ["Master of Science Bioethics", "MS", "MA"]) == "MS" and pick("Bachelor of Science Nursing", "BS") == "BS"
+    assert pick("Bachelor of Science Nursing", "Bachelor of Science Mathematics") == "Bachelor of Science Mathematics"
+    for fine in ("Master of Science (MASTSCI)", "Master of Science - M.Sc.", "Masters of Science Degree", "Master of Science (Master of Science (M.S))", "Masters of Science or Engineering", "Master of Science Postgraduate", "Bachelor of Science Undergraduate", "Master of Science Diploma"):
+        assert not names_a_field(fine), fine
+    assert names_a_field("Master of Science - Law") and names_a_field("Master of Science in Systems Engineering")
     assert not pick("Bachelor of Science in Nursing", "Bachelor of Science in Computer Science")
+
+
+def test_a_wrong_major_the_site_or_a_draft_picked_is_changed(monkeypatch, analytics_profile):
+    from pathlib import Path
+    from types import SimpleNamespace
+    """Excellus's list was read only when empty: the draft kept "Master of Science Bioethics" (2026-12-28)."""
+    school = {"school": "Lake University", "level": "master", "degree": "M.S.", "field": "Business Analytics", "end": "2027-12"}
+    monkeypatch.setattr(answers, "structured_resume", lambda kind: {"education": [school]})
+    monkeypatch.setattr(answers, "_resume_for_llm", lambda path, kind: "")
+    monkeypatch.setattr(answers, "resume_text", lambda path: "")
+    fields = [{"id": "s", "kind": "text", "label": "Education 1 — School or University", "value": "Lake University", "required": True},
+              {"id": "d", "kind": "combobox", "label": "Education 1 — Degree", "value": "Master of Science Bioethics", "options": [], "required": True}]
+    row, read = {"resume": "SDE", "company": "Acme", "title": "x"}, []
+
+    def lists(fs):
+        read.extend(f["id"] for f in fs)
+        for f in fs:
+            f["options"] = ["BS", "MS", "Master of Science Bioethics"]
+    assert [f["id"] for f in answers._of_another_major(fields, row)] == ["d"]
+    llm = SimpleNamespace(json_chat=lambda *a, **k: {"answers": {}})
+    out = answers.plan(fields, llm, analytics_profile, row, Path("r.pdf"), {}, None, lists)
+    assert read == ["d"] and {it.field["id"]: it.value for it in out.items}["d"] == "MS"
+    fields[1].update(value="Master of Science in Business Analytics", options=[])
+    assert answers._of_another_major(fields, row) == []
 
 
 def test_bs_applicant_never_gets_a_beng(analytics_profile):
@@ -2396,3 +2427,73 @@ def test_whether_the_referrer_knows_is_not_the_source_question():
     asked = "Is the referrer aware that they are being cited as a referral source?"
     for heard in (answers._HEARD, forms._HEARD_LABEL):
         assert not heard.search(asked) and heard.search("Referral Source") and heard.search("How did you hear about us?")
+
+
+HISPANIC = {"id": "h", "kind": "combobox", "label": "Are you Hispanic or Latino?", "options": ["Select One", "Yes", "No"], "required": True, "value": "", "nth": 0}
+
+
+def test_a_voluntary_question_without_a_way_to_decline_is_answered_only_where_the_form_insists(monkeypatch, tmp_path):
+    """No star, Yes or No; the "No" kept from an employer who insists went in, and the last check stopped the application."""
+    from jobagent import config
+    profile = config.profile()
+    monkeypatch.setattr(answers, "_SHARED_PATH", tmp_path / "shared.json")
+    monkeypatch.setattr(answers, "_shared", None)
+
+    class LLM:
+        json_chat = lambda self, system, user, **kw: {"answers": {"h": {"value": "No", "basis": "fact"}}}  # noqa: E731
+
+    resume = config.ROOT / profile["resumes"]["SDE"]["pdf"]
+    plan = lambda f: answers.plan([f], LLM(), profile, {"company": "A", "title": "x"}, resume, {})  # noqa: E731
+    assert [it.value for it in plan(dict(HISPANIC)).items] == ["No"]
+    free = plan({**HISPANIC, "required": False})
+    assert not free.items and not free.kept and not free.unknown
+    draft = plan({**HISPANIC, "required": False, "value": "No"})  # an earlier run of ours said it
+    assert [it.value for it in draft.items] == ["Select One"] and not draft.kept
+
+
+@pytest.mark.parametrize("label, value, unasked", [
+    ("Gender", "Male", True), ("What is your sex?", "Man", True), ("Race/Ethnicity", "Asian (Not Hispanic or Latino)", True),
+    ("Ethnicity", "Not Hispanic or Latino", True), ("Gender", "I do not wish to answer", False), ("Gender", "Not declared", False),
+    ("Hispanic or Latino?", "I decline to identify", False), ("Do you agree that we treat you equally regardless of race and sex?", "Yes", False),
+    ("Are you a veteran?", "No", False), ("Are you authorized to work in the U.S.?", "Yes", False)])
+def test_what_the_applicant_declines_to_say(label, value, unasked):
+    from jobagent import config
+    profile = config.profile()
+    quiet = {**profile, "eeo": {**profile["eeo"], "gender": "Decline to answer"}}
+    f = {"id": "f", "kind": "radio", "label": label, "options": [], "required": False}
+    assert answers._told_unasked(f, value, quiet) is unasked
+    assert not answers._told_unasked({**f, "required": True}, value, quiet)
+    if label == "Gender":
+        assert not answers._told_unasked(f, value, profile)  # this applicant says it
+
+
+@pytest.mark.parametrize("label, value, unasked", [
+    ("Race/Ethnicity - Hispanic or Latino?", "No", True), ("Are you Hispanic or Latino?", "No, I am not Hispanic or Latino", True), ("Race", "East Asian", True), ("Gender", "I am a man", True),
+    ("Have you been a member of the Society of Hispanic Professional Engineers (SHPE)?", "No", False), ("Did you attend a Hispanic-serving institution?", "No", False)])
+def test_other_wordings_of_what_the_applicant_declines_to_say(label, value, unasked):
+    from jobagent import config
+    profile = config.profile()
+    quiet = {**profile, "eeo": {**profile["eeo"], "gender": "Decline to answer"}}
+    assert answers._told_unasked({"id": "f", "kind": "radio", "label": label, "options": [], "required": False}, value, quiet) is unasked
+
+
+def test_a_voluntary_question_that_can_be_declined_keeps_its_answer_between_runs():
+    """With or without a star the answer is the same: 483 kept questions would have been asked again."""
+    key = lambda **k: answers._shared_part(f := {**HISPANIC, **k}, answers._cache_key(f))  # noqa: E731
+    more = ["Select One", "Yes", "No", "I do not wish to answer"]
+    assert key(options=more, required=False) == key(options=more) and key(required=False) != key()
+    assert answers._cache_key({**HISPANIC, "options": more, "required": False}) != answers._cache_key({**HISPANIC, "options": more}), "within a job it is asked again"
+
+
+def test_a_list_put_back_to_select_one_is_no_box_the_site_emptied(monkeypatch):
+    """It was put back three times, 4 s, and noted as an error."""
+    from types import SimpleNamespace
+
+    from jobagent.apply import runner
+    now, put = {**HISPANIC, "required": False}, []
+    monkeypatch.setattr(runner.forms, "snapshot", lambda *a: SimpleNamespace(fields=[now]))
+    monkeypatch.setattr(runner.forms, "fill_field", lambda page, f, value, resolve: put.append(value))
+    page, adapter = SimpleNamespace(wait_for_timeout=lambda ms: None), SimpleNamespace(root=None, clear_way=lambda *a: None)
+    qa = [{"label": now["label"], "kind": "combobox", "value": "Select One", "basis": "clear", "error": None, "nth": 0}]
+    runner._refill_emptied(page, adapter, SimpleNamespace(profile={}), {"h": (answers.Item(dict(now), "Select One", "clear"), 0)}, qa)
+    assert not put and qa[0]["error"] is None
