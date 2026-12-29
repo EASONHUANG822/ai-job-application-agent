@@ -52,6 +52,8 @@ WAIT = timedelta(hours=2)  # 提交以后这么久还没有确认邮件，才说
 TODO, SENT, NEWS = "邮箱里要你做的", "邮件显示已经投递的公司", "其他求职邮件"
 DECIDE, HAND = "投递卡住、要你来定的", "只能你自己投的"
 CHECK = "邮件和岗位总表对不上的"
+MEET = "已经约好的面试"
+_BOOKED = re.compile(r"(?i)\binterview\b.*\b(scheduled|confirmed|booked)\b|\b(scheduled|confirmed|booked)\b.*\binterview\b|面试(已|已经)?(安排|约|定|确认)好|已(安排|约|定|确认)好?.{0,6}面试")
 
 
 def _squash(name: str) -> str:
@@ -107,6 +109,21 @@ def totals(adb: DB, jobs: list, confirmed: int) -> list[tuple[str, int, str]]:
             ("面试邀请", kinds.get("interview", 0), "封"), ("拒信", kinds.get("rejection", 0), "封")]
 
 
+def meetings(adb: DB, today: date) -> list[dict]:
+    """约好了、还没到日子的面试。约好以后就不是待办了，不单独列出来会被忘掉。同一家同一天只列一条，以最后一封信为准。"""
+    out: dict[tuple, dict] = {}
+    for r in adb.conn.execute("SELECT * FROM inbox_items WHERE kind IN ('interview', 'completed', 'update') AND status != 'done' "
+                              "AND deadline >= ? ORDER BY received", (today.isoformat(),)):
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", r["deadline"]) or not _BOOKED.search(f"{r['subject']} {r['summary']}"):
+            continue
+        left = (date.fromisoformat(r["deadline"]) - today).days
+        when = {0: "就是今天", 1: "明天"}.get(left, f"还有 {left} 天")
+        out[_squash(r["company"]), r["deadline"]] = {
+            "text": f"{r['deadline'][5:]} {r['company'] or '公司不明'}：{r['summary'] or r['subject']}", "urgent": left <= 2,
+            "note": f"{when} · {r['received'][5:10]} 收到的信 · 会议链接在那封信里", "day": r["deadline"]}
+    return sorted(out.values(), key=lambda x: x["day"])
+
+
 def report(adb: DB, b: board.Board, since: datetime, now: datetime | None = None, unread: list[str] = ()) -> dict:
     """汇报的内容。每一条：text，可能有 note（小字）和 link。unread：还没有密码、读不到的邮箱。"""
     now = now or datetime.now()
@@ -129,7 +146,7 @@ def report(adb: DB, b: board.Board, since: datetime, now: datetime | None = None
         if r["kind"] == "other" and not r["company"]:
             continue  # 简报、岗位推荐，和哪家的申请都没关系
         news.append({"text": f"{r['received'][5:10]} [{inbox.LABEL[r['kind']]}] {r['company'] or parseaddr(r['sender'])[0] or r['sender']}：{r['summary'] or r['subject']}"})
-    return {"since": since, "now": now, TODO: todo, SENT: sent, NEWS: news, CHECK: mismatches(mails, applied, now),
+    return {"since": since, "now": now, MEET: meetings(adb, now.date()), TODO: todo, SENT: sent, NEWS: news, CHECK: mismatches(mails, applied, now),
             DECIDE: [], HAND: [], "unread": list(unread), "totals": totals(adb, jobs, len(mails)), "total": len(mails), "companies": sorted({m["company"] for m in mails}, key=str.casefold)}
 
 
@@ -145,7 +162,7 @@ def add_mentor(r: dict, b: board.Board, adb: DB, review: bool = False) -> None:
 
 
 def headline(r: dict) -> str:
-    return f"邮箱里要你做的 {len(r[TODO])} 件，投递要你定的 {len(r[DECIDE])} 件，新的确认邮件 {len(r[SENT])} 封，其他求职邮件 {len(r[NEWS])} 封" + (f"，对不上的 {len(r[CHECK])} 个" if r[CHECK] else "")
+    return (f"约好的面试 {len(r[MEET])} 场，" if r[MEET] else "") + f"邮箱里要你做的 {len(r[TODO])} 件，投递要你定的 {len(r[DECIDE])} 件，新的确认邮件 {len(r[SENT])} 封，其他求职邮件 {len(r[NEWS])} 封" + (f"，对不上的 {len(r[CHECK])} 个" if r[CHECK] else "")
 
 
 def warning(r: dict) -> str:
@@ -153,7 +170,7 @@ def warning(r: dict) -> str:
 
 
 def _sections(r: dict):
-    for name, none in ((TODO, "没有要做的测评、面试或待办。"), (DECIDE, "没有要你定的。"), (HAND, ""), (SENT, "没有新的确认邮件。"), (NEWS, "没有别的求职邮件。"), (CHECK, "")):
+    for name, none in ((MEET, ""), (TODO, "没有要做的测评、面试或待办。"), (DECIDE, "没有要你定的。"), (HAND, ""), (SENT, "没有新的确认邮件。"), (NEWS, "没有别的求职邮件。"), (CHECK, "")):
         if r[name] or none:
             yield name, r[name], none
 
@@ -248,7 +265,7 @@ def run(days: int | None = None, daily: bool = False) -> int:
     print(headline(r) if daily else as_text(r) + f"\n{page}")  # 每天自动跑的：邮件内容不留在运行记录里
     if daily:
         notify(headline(r) + ("；有一个邮箱还读不到" if unread else ""))
-        if any(r[k] for k in (TODO, DECIDE, SENT, NEWS, CHECK)):
+        if any(r[k] for k in (MEET, TODO, DECIDE, SENT, NEWS, CHECK)):
             subprocess.run(["open", str(page)])  # 什么都没有的日子不弹网页
     return 0
 

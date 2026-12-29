@@ -97,3 +97,23 @@ def test_totals_count_the_board_and_the_mail(b, adb):  # noqa: F811
     assert [n for _, n, _ in r["totals"]] == [2, 1, 0, 1]
     assert "一共投了<b>2</b>" in mail_report.as_html(r)
     assert 'http-equiv="refresh"' in mail_report.as_html(r, live=True) and 'http-equiv="refresh"' not in mail_report.as_html(r)
+
+
+def test_interviews_already_booked_come_first(b, adb):  # noqa: F811
+    """约好的不再是待办，但要列在最上面，直到那天过去。"""
+    mail(adb, "1", "completed", "You're scheduled for an interview with GLOBEX", company="GLOBEX", deadline="2026-12-25", summary="第一次的时间")
+    mail(adb, "2", "completed", "Your interview with Globex is confirmed", company="Globex", deadline="2026-12-25", summary="面试改到 11:30", received="2026-12-23T20:00:00-06:00")
+    mail(adb, "3", "completed", "Interview scheduled", company="Initech", deadline="2026-12-20", summary="已经过去的")
+    mail(adb, "4", "completed", "Thank you for completing your assessment", company="Hooli", deadline="2026-12-28", summary="测评已完成")
+    mail(adb, "5", "interview", "Virtual interview invitation", company="Umbrella", deadline="2026-12-30", summary="请点击链接预约线上面试", action=1, status="open")
+    mail(adb, "6", "interview", "Interview scheduled", company="Acme", deadline="", summary="没写日期")
+    r = mail_report.report(adb, b, SINCE, NOW)
+    (meet,) = r[mail_report.MEET]
+    assert "改到 11:30" in meet["text"] and "明天" in meet["note"] and meet["urgent"]
+    text = mail_report.as_text(r)
+    assert text.index(mail_report.MEET) < text.index("## " + mail_report.TODO) and "约好的面试 1 场" in mail_report.headline(r)
+    assert mail_report.MEET in mail_report.as_html(r)
+
+
+def test_nothing_booked_shows_no_empty_heading(b, adb):  # noqa: F811
+    assert mail_report.MEET not in mail_report.as_text(mail_report.report(adb, b, SINCE, NOW))
