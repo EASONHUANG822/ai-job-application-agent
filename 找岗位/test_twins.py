@@ -46,6 +46,8 @@ def same(x, y):
      {"url": "https://apply.clearcompany.com/acme?jobId=8B425B51-f476-aba3-c98b-5010c0a61973", "title": "Web Development Intern", "company": "Acme Development", "jd": OTHER}),
     ({"url": "https://careers.acme.com/jobs/619654-operations-analyst-intern", "title": "Operations Analyst Intern", "company": "Acme.com"},
      {"url": "https://careers.acme.com/jobs/619654-operations-analyst-intern?ats=teamtailor", "title": "Robot Operations Analyst Intern", "company": "Acme Robotics", "jd": OTHER}),  # 有的带记号，有的没带
+    ({"url": DAY.format("acme") + "2977", "title": "Web Applications Intern"},
+     {"url": DAY.format("ACME").replace("candidateportal", "CANDIDATEPORTAL") + "2977/apply", "title": "Web Applications - 2027 Marketing Intern", "company": "Acme Group", "jd": OTHER}),  # 编号只有四位，网址大小写不同
     ({"title": "Data Intern (Summer 2027)", "location": "纽约", "jd": "自己投的，没有正文"}, {"title": "Data Intern", "location": "New York, NY"}),  # 他自己投过的常常没正文
 ])
 def test_the_same_job_is_recognised_however_it_is_listed(x, y):
@@ -64,6 +66,8 @@ def test_the_same_job_is_recognised_however_it_is_listed(x, y):
     ({"url": CSOD.format("acme") + "requisition/3731/application?c=acme", "title": "A Intern"}, {"url": CSOD.format("beta") + "requisition/3731/application?c=beta", "company": "Beta", "title": "B Intern", "jd": OTHER}),
     ({"url": WD + "R77", "jd": ""}, {"url": WD.replace("acme", "beta") + "R77", "company": "Beta", "jd": ""}),  # 编号太短，两家都可能有
     ({"url": DAY.format("acme") + "11697", "title": "A Intern"}, {"url": DAY.format("beta") + "11697", "company": "Beta", "title": "B Intern", "jd": OTHER}),  # 几家公司共用一个网址，编号各编各的
+    ({"url": DAY.format("acme") + "2977", "title": "A Intern"}, {"url": DAY.format("acme") + "3025", "title": "B Intern", "jd": OTHER}),
+    ({"url": DAY.format("acme") + "2977", "title": "A Intern"}, {"url": DAY.format("beta") + "2977", "company": "Beta", "title": "B Intern", "jd": OTHER}),
     ({"url": PAYCOM.format("AAA"), "title": "A Intern"}, {"url": PAYCOM.format("BBB"), "company": "Beta", "title": "B Intern", "jd": OTHER}),
     ({"url": WD + "R77123"}, {"url": WD.replace("acme", "beta") + "R77123", "company": "Beta", "jd": OTHER}),  # 标题也正好一样，正文不是一回事
     ({"title": "Summer Intern", "jd": ""}, {"title": "Summer Internship 2027"}),  # 标题里没有说是做什么的，又没正文：不敢说是同一个

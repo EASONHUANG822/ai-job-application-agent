@@ -47,6 +47,8 @@ def by_number(url: str) -> tuple[str, str] | None:
         return ("clearcompany.com", no.lower()) if no else None
     if host.endswith("dayforcehcm.com"):
         host += "/" + re.sub(r"^/\w\w-\w\w/|^/", "", path).split("/")[0].lower()
+        if no := re.search(r"/jobs/(\d+)$", path):  # 编号常常只有三四位；同一个岗位的 CANDIDATEPORTAL 有的大写有的小写
+            return host, no[1]
     if re.search(r"(?:^|\.)(?:paycomonline\.net|pageuppeople\.com|silkroad\.com)$", host):  # 也是共用网址、编号各编各的，网址里又看不出是哪家：不按编号认
         return None
     no = re.search(r"/(?:jobs?|roles|search|positions?)/(?:[^/]+/)?(\d{5,})(?=/|$)", path) or re.search(r"(JR\d{5,}|R\d{5,})(?=EXTERNAL)", asked.get("jobseqno", "")) \
