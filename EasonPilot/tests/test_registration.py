@@ -201,6 +201,22 @@ def test_taleo_new_user_with_the_mailed_password_then_ours(site, monkeypatch, ca
     assert len(pictures("taleo_acme")) == 1  # the registration page as it was before the click
 
 
+@pytest.mark.parametrize("twice", ["Re-enter Email Address", "Re-enter Password"])
+def test_taleo_registration_that_sets_the_password_itself(site, twice):
+    """HDR asks for the address twice, D.R. Horton and Zions only for the password twice: no temporary one comes by email."""
+    page_ = f"""<h1>New User Registration</h1><label>User Name<input type="text"></label><label>Password<input type="password"></label><label>Re-enter Password<input type="password"></label>
+<label>Email Address<input type="text"></label>{'<label>Re-enter Email Address<input type="text"></label>' if 'Email' in twice else ''}
+<button onclick="sessionStorage.setItem('new', [...document.querySelectorAll('input')].map(i => i.value).join()); {go(T + 'form')}">Register</button>"""
+    said, _ = site.run(TALEO_JOB, {**taleo("another"), T + "new": page_})
+    assert said == "form" and list(site.saved()) == ["taleo:acme"]
+    want = [ADDRESS, PASSWORD, PASSWORD, ADDRESS] + [ADDRESS] * ("Email" in twice)
+    assert site.page.evaluate("sessionStorage.getItem('new')") == ",".join(want)
+    page_ = page_.replace(go(T + "form"), "document.body.insertAdjacentHTML('beforeend', '<div role=alert>That user name is taken</div>')")
+    accounts._path().unlink()
+    said, _ = site.run(TALEO_JOB, {**taleo("another"), T + "new": page_})
+    assert "没有注册成功" in said and PASSWORD not in said and not site.saved()
+
+
 def test_taleo_signs_in_first_when_there_is_an_account(site):
     said, _ = site.run(TALEO_JOB, taleo())
     assert said == "form" and site.page.evaluate("sessionStorage.getItem('new')") is None and list(site.saved()) == ["taleo:acme"]

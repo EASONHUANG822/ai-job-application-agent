@@ -144,7 +144,7 @@ def _same(url: str) -> str:
     """同一个岗位的网址一样。Workday 的只看哪家公司和最后一段（标题加编号）：前面的语言、入口、地点各处写得不一样；光看编号不行，R25_1139 和 R26_1139 会混。"""
     p = urlsplit(url.lower())
     if not (p.hostname or "").endswith(".myworkdayjobs.com"):
-        return url.split("?")[0].rstrip("/").lower()
+        return rules.canonical_key(url).lower()  # 编号写在问号后面的（Taleo 的 job=、Paycor 的 id=）不能去掉，不然会补成别的岗位的正文
     return p.hostname.split(".")[0] + " " + re.sub(r"(\d{4,})-\d{1,2}$", r"\1", p.path.rstrip("/").removesuffix("/apply").rsplit("/", 1)[-1])
 
 

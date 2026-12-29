@@ -1,0 +1,212 @@
+"""Taleo Enterprise's application pages, as small local pages with the site's own markup. No network."""
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+from jobagent.apply import accounts, answers, forms, resume_fill
+from jobagent.apply.adapters import Blocked
+from jobagent.apply.ats_taleo import Taleo
+
+URL = "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=1"
+STAR = '<img alt="" class="%s">'
+SAID = '<span class="hidden-audible">. </span><span class="hidden-audible">Required</span>'
+
+
+@pytest.fixture(scope="module")
+def page():
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        pg = b.new_page()
+        pg.route("**/*", lambda r: r.fulfill(content_type="text/html", body="<body></body>"))
+        yield pg
+        b.close()
+
+
+def at(page, body, adapter=None):
+    page.goto(URL)
+    page.set_content(body)
+    a = adapter or Taleo()
+    a.tidy(page)
+    return a, forms.snapshot(page, a.root)
+
+
+def named(snap, words):
+    return next(f for f in snap.fields if words in f["label"])
+
+
+def test_a_red_star_is_all_that_says_required(page):
+    _, snap = at(page, f"""<label for="a">{STAR % 'mandatory-img'}First Name{SAID}</label><input id="a" type="text">
+      <label for="b">Middle Name</label><input id="b" type="text">
+      <fieldset><legend><span>{STAR % 'mandatory-img'}Place of Residence</span></legend><label for="c">Country</label><select id="c"><option value="-1000">Not Specified</option><option>United States</option></select></fieldset>
+      <fieldset><legend><span>{STAR % 'mandatory-img'}Have you ever been licensed?{SAID}</span></legend>
+        <span><label><input type="radio" name="r" value="" checked> Not Specified</label></span><span><label><input type="radio" name="r" value="1"> Yes</label></span>
+        <span><label><input type="radio" name="r" value="2"> No</label></span></fieldset>""")
+    first, middle, country, licensed = (named(snap, x) for x in ("First Name", "Middle Name", "Country", "licensed"))
+    assert first["label"] == "First Name" and first["required"] and not middle["required"] and country["required"] and licensed["required"]
+    assert not country["value"] and country["options"] == ["United States"]
+    assert answers._nothing_picked(licensed, licensed["value"])  # "Not Specified" stands there from the start: no answer
+
+
+def test_no_selection_is_no_no(page):
+    """HDR: "No Selection" stood in twelve lists, passed for "No", and the site sent the page back."""
+    _, snap = at(page, """<label for="q">Are you the relative of a government official?</label><select id="q"><option value="">No Selection</option><option>No</option><option>Yes</option></select>""")
+    f = named(snap, "relative")
+    assert not f["value"] and f["options"] == ["No", "Yes"]
+
+
+SOURCE = """<div>Source Tracking</div><label for="x-recruitmentSourceType">%sSource Type</label><select id="x-recruitmentSourceType">
+  <option value="">Select One...</option><option>Career Fair</option>%s<option%s>Social Media</option></select>
+  <label for="recruitmentSourceDP">Social Media</label><select id="recruitmentSourceDP"><option value="">Select One...</option><option>Facebook</option><option>LinkedIn</option></select>"""
+
+
+@pytest.mark.parametrize("own, offered", [("<option>Acme Web Site</option>", False), ("", True)])
+def test_the_source_is_the_employers_site_when_the_list_has_it(page, own, offered):
+    """"Social Media" opens a list of Facebook, LinkedIn and Twitter, none of them the applicant's; an earlier visit's pick doesn't stay either."""
+    _, snap = at(page, SOURCE % (STAR % "requiredimg", own, " selected"))
+    f = next(f for f in snap.fields if f["label"].endswith("Source Type"))
+    assert f["label"] == "How did you hear about this job? — Source Type" and f["required"]
+    assert ("Social Media" in f["options"]) == offered and f["value"] == ("Social Media" if offered else "")
+
+
+def test_the_level_beside_a_school_is_that_schools(page):
+    row = lambda n: "".join(f'<label for="x-csef-efi-{n}-frm-dv_cs_education_{i}">{said}</label>' + (  # noqa: E731
+        f'<select id="x-csef-efi-{n}-frm-dv_cs_education_{i}"><option>Not Specified</option><option>Bachelor\'s Degree</option><option>Master\'s Degree</option></select>'
+        if i == "StudyLevel" else f'<input type="text" id="x-csef-efi-{n}-frm-dv_cs_education_{i}">')
+        for i, said in (("Institution", "Institution"), ("Program", "Major"), ("StudyLevel", "Education Level"), ("gpa", "GPA")))
+    _, snap = at(page, row(0) + row(1))
+    assert [f["label"] for f in snap.fields] == [f"Education {n} — {x}" for n in (1, 2) for x in ("School or University", "Field of Study", "Degree", "GPA")]
+    school = lambda name, level: {"school": name, "level": level, "degree": "", "field": "Physics", "start": "2023-09", "end": "2025-05"}  # noqa: E731
+    got = resume_fill.resolve(snap.fields, {"education": [school("Riverton University", "master"), school("Lakeside University", "bachelor")], "experience": []})
+    levels = [got[f["id"]] for f in snap.fields if f["label"].endswith("Degree")]
+    assert levels == ["Master's Degree", "Bachelor's Degree"]
+
+
+ERROR = '<div class="message-error" role="alert">The value in the field "%s" exceeds the maximum length allowed (25).</div>'
+
+
+@pytest.mark.parametrize("must", [False, True])
+def test_a_text_the_site_finds_too_long(page, must):
+    label = "Other education/training/skills"
+    body = ERROR % label + f'<label for="t">{STAR % "mandatory-img" if must else ""}{label}</label><textarea id="t">{"Excel, " * 9}</textarea>'
+    a, snap = at(page, body)
+    assert a.too_long(page, snap)
+    f = named(forms.snapshot(page, None), label)
+    assert not f["value"] and page.locator("#t").evaluate("e => e.maxLength") == 25
+    assert a.relevant(f) == must  # an optional one stays empty, a required one is written again
+    assert not a.too_long(page, forms.snapshot(page, None))  # the complaint still stands there: nothing to do twice
+
+
+PEOPLE = """<p>%s</p><div id="row"><label for="n">Name</label><input id="n" type="text"><a href="#" id="f-0-cmdRemoveReference" onclick="document.getElementById('row').remove(); return false">Remove Reference</a></div>"""
+
+
+def test_an_open_reference_nobody_asked_for_goes(page):
+    a, _ = at(page, PEOPLE % "List your references below.")
+    assert a.prepare(page, SimpleNamespace(row={"id": "1"})) and not forms.snapshot(page, None).fields
+
+
+@pytest.mark.parametrize("words", ["You must specify 1 reference entry.", "You must specify at least two (2) reference entries."])
+def test_a_reference_that_has_to_be_there_is_the_persons(page, words):
+    a, _ = at(page, PEOPLE % words)
+    with pytest.raises(Blocked, match="推荐人"):
+        a.prepare(page, SimpleNamespace(row={"id": "1"}))
+    assert page.locator("#n").count() == 1
+
+
+FILES = """<table class="list"><thead><tr><th>Relevant Files</th><th>Resume</th><th>File Name</th><th>Date</th></tr></thead><tbody>%s</tbody></table><button>Submit</button>"""
+ROW = "<tr><td>%s</td><td>Yes</td><td><a href='#'>%s</a></td><td>12/29/26</td></tr>"
+
+
+@pytest.mark.parametrize("rows, says", [
+    ([("Yes", "Resume_A_DE.pdf")], ""), ([("Yes", "Resume_A_DE.pdf"), ("No", "Resume_A_IB.pdf")], ""),
+    ([("Yes", "Resume_A_IB.pdf")], "没有这次的简历"), ([("No", "Resume_A_DE.pdf")], "没有这次的简历"), ([], "没有这次的简历"),
+    ([("Yes", "Resume_A_DE.pdf"), ("Yes", "Resume_A_IB.pdf")], "另一份简历")])
+def test_the_review_page_must_list_this_resume_and_no_other(page, rows, says):
+    a, _ = at(page, bar(0, steps=("Review and Submit",)) + FILES % "".join(ROW % r for r in rows))
+    ctx = SimpleNamespace(resume_pdf=Path("/x/Resume_A_DE.pdf"), qa=[], seen=[{"label": "q"}], row={"id": "1"}, mode="dry_run")
+    said = a.check_before_submit(page, ctx)
+    assert (says in " ".join(said)) if says else not said
+    assert len(ctx.qa) == (rows[:1] == [("Yes", "Resume_A_DE.pdf")])  # the last check reads it from here when this visit uploaded nothing
+
+
+AGAIN = """<p>You have changed your email address.</p><label for="p">Password</label><input id="et-flowConfmEditPassword" type="password">
+<input type="button" id="et-saveContinueCmdFlowPopUp" value="Confirm" onclick="window.sent = (window.sent || []).concat(document.querySelector('input').value); %s">"""
+
+
+def test_the_password_is_given_again_for_a_new_address(page, monkeypatch):
+    monkeypatch.setattr(accounts, "login", lambda ctx, here: ("alex@example.com", "Secret-1"))
+    a, snap = at(page, AGAIN % "document.querySelector('p').remove(); document.querySelector('input').remove()")
+    ctx = SimpleNamespace(row={"id": "1", "url": URL, "company": "Acme"}, qa=[])
+    assert a.handle_auth(page, snap, ctx) and page.evaluate("window.sent") == ["Secret-1"]
+
+
+def test_it_is_not_given_for_ever(page, monkeypatch):
+    monkeypatch.setattr(accounts, "login", lambda ctx, here: ("alex@example.com", "Secret-1"))
+    a, snap = at(page, AGAIN % "")
+    ctx = SimpleNamespace(row={"id": "1", "url": URL, "company": "Acme"}, qa=[])
+    with pytest.raises(Blocked, match="再输一次密码") as stopped:
+        for _ in range(6):
+            a.handle_auth(page, snap, ctx)
+    assert len(page.evaluate("window.sent")) == 3 and "Secret-1" not in str(stopped.value)
+
+
+BAR = """<ul class="datatrain-t"><fieldset>%s</fieldset></ul><p id="said">At %s</p>"""
+STEP = """<li><div class="datatrain-%s"><span>%s<span class="hidden-audible"> </span></span></div></li>"""
+STEPS = ("Additional Attachments", "Personal Information", "eSignature", "Review and Submit")
+
+
+def bar(at_step, link=True, steps=STEPS):
+    def one(i, name):
+        if i == at_step:
+            return STEP % ("focus", f'<span id="x-{i}-dtPageNameOff">{name}</span>')
+        to = f'<a href="#" id="x-{i}-dtGotoPageLink" onclick="window.went = (window.went || []).concat({i}); return false"><span id="x-{i}-dtPageName">{name}</span></a>'
+        return STEP % ("no-focus", to if link else f'<span id="x-{i}-dtPageNameOff">{name}</span>')
+    return BAR % ("".join(one(i, n) for i, n in enumerate(steps)), steps[at_step])
+
+
+@pytest.mark.parametrize("seen, says", [([], ["一道题都没有读到", "看不到步骤条"]), ([{"label": "q"}], ["看不到步骤条"])])
+def test_a_form_without_the_bar_is_not_sent(page, seen, says):
+    """Nothing tells then whether the draft opened on its last page: the file listed there passed for something read."""
+    a, _ = at(page, "<span>Step 4 out of 4</span>" + FILES % (ROW % ("Yes", "Resume_A_DE.pdf")))
+    ctx = SimpleNamespace(resume_pdf=Path("/x/Resume_A_DE.pdf"), qa=[], seen=seen, row={"id": "1"}, mode="dry_run")
+    said = a.check_before_submit(page, ctx)
+    assert len(said) == len(says) and all(x in y for x, y in zip(says, said))
+
+
+def test_two_steps_with_one_name_are_two(page):
+    names = ("Questions", "eSignature", "Questions", "Review and Submit")
+    ctx = SimpleNamespace(row={"id": "1"}, qa=[{"label": "q", "kind": "text", "value": "a"}], seen=[], resume_pdf=None, mode="dry_run")
+    a = None
+    for i in (0, 1, 3):  # the site jumps over the third
+        a, _ = at(page, bar(i, steps=names), a)
+        assert not a.from_the_start(page)
+    assert "没有打开看过：Questions（第 2 个）" in " ".join(a.check_before_submit(page, ctx))
+    at(page, bar(2, steps=names), a)
+    a.from_the_start(page)
+    at(page, bar(3, steps=names), a)
+    assert "没有打开看过" not in " ".join(a.check_before_submit(page, ctx))
+
+
+def test_a_draft_is_read_again_from_its_first_step(page):
+    """HDR's opened on "Review and Submit": the statement signed on the step before had been read by nobody this time."""
+    ctx = SimpleNamespace(row={"id": "1", "url": URL, "company": "Acme"}, qa=[{"label": "q", "kind": "text", "value": "a"}], seen=[], resume_pdf=None, mode="dry_run")
+    a, snap = at(page, bar(3))
+    assert a.handle_auth(page, snap, ctx) and page.evaluate("window.went") == [0]
+    for i in range(3):
+        at(page, bar(i), a)
+        assert not a.from_the_start(page) and page.evaluate("window.went || []") == []  # from there on it only goes forward
+    at(page, bar(3), a)
+    assert not a.from_the_start(page) and not [x for x in a.check_before_submit(page, ctx) if "没有打开看过" in x]
+
+
+@pytest.mark.parametrize("link, went", [(False, []), (True, [0])])
+def test_a_step_nobody_opened_stops_it(page, link, went):
+    """No way back, or the site opens the last step again: not sent."""
+    ctx = SimpleNamespace(row={"id": "1"}, qa=[{"label": "q", "kind": "text", "value": "a"}], seen=[], resume_pdf=None, mode="dry_run")
+    a, _ = at(page, bar(3, link))
+    assert a.from_the_start(page) == link and page.evaluate("window.went || []") == went
+    at(page, bar(3, link), a)
+    assert not a.from_the_start(page)
+    said = " ".join(a.check_before_submit(page, ctx))
+    assert "没有打开看过：Additional Attachments、Personal Information、eSignature" in said and "Review" not in said

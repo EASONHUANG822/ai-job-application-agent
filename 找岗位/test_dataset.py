@@ -94,6 +94,15 @@ def test_a_job_without_its_text_gets_it_from_the_dataset(b):  # noqa: F811
     assert [b.get(x)["jd"] for x in "bcde"] == ["", "had one", "", ""]
 
 
+def test_the_number_after_the_question_mark_belongs_to_the_job(b):  # noqa: F811
+    """Taleo 的岗位编号写在问号后面：去掉以后一家公司的岗位全成了同一个，会补成别的岗位的正文。"""
+    at = "https://acme.taleo.net/careersection/2/jobdetail.ftl?job="
+    for n in ("7", "8"):
+        b.add({"id": n, "category": "数据", "company": "Acme", "title": f"Intern {n}", "location": "Austin, TX", "url": at + n, "ats": "taleo", "jd": "", "problem": "官网不让程序读"})
+    assert d.fill_in(b, [row(url=at + "9", description="<p>" + "Another job. " * 60 + "</p>"), row(url=at + "8&utm_source=x", description="<p>" + "The eighth. " * 60 + "</p>")]) == ["8"]
+    assert b.get("8")["jd"].startswith("The eighth.") and not b.get("7")["jd"]
+
+
 def test_a_job_nobody_will_pick_takes_no_place():
     """五个名额里两个条件拿不准，能投的新岗位进不来。"""
     job = lambda n, verdict, status=board.NEW, advice="建议投": {"id": str(n), "company": "Acme", "url": f"https://a.com/{n}", "ats": "paycor", "status": status, "advice": advice, "hard": json.dumps({"verdict": verdict})}  # noqa: E731

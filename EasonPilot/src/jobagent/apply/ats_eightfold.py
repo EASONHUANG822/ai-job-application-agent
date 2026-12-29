@@ -3,6 +3,7 @@ the posting at /careers/job/<pid>, the whole form on one page at /careers/apply?
 without one (Qualcomm): those are left to the applicant."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime
@@ -29,6 +30,17 @@ CHECK_MAIL = re.compile(r"check your e-?mail|one-time code|6-digit code", re.I)
 SENT = re.compile(r"(?i)\byour application is submitted\b")
 SUBMIT = re.compile(r"/api/(application/v2/submit|agencies/[^?]*/apply)\b")
 SIGN_IN = re.compile(r"(?i)^(sign in|log ?in|continue with (e-?mail|google|linkedin)|create (an )?account)$")
+
+
+def _keep_answer(said: dict) -> None:
+    """What the server said when it gave no reason in words: only on this computer, under data/."""
+    from .. import config
+    try:
+        folder = config.DATA_DIR / "debug"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "eightfold-answer.txt").write_text(json.dumps(said, ensure_ascii=False, indent=1)[:20000], encoding="utf-8")
+    except (OSError, TypeError, ValueError) as e:
+        log.warning("   网站的回答没有存下来：%s", str(e)[:120])
 
 
 class Eightfold(TidyAdapter):
@@ -91,9 +103,14 @@ class Eightfold(TidyAdapter):
         if isinstance(error, dict) and error.get("emailVerificationRequired"):
             return ""  # it asks for the emailed code first and sends the form again by itself once that is right
         why = (error.get("message") if isinstance(error, dict) else error) or said.get("message") or ""
+        if not why and isinstance(error, dict):  # "Please try again later", in a list of its own
+            told = [m.get("message") for m in error.get("errorMessagesWithFieldIds") or [] if isinstance(m, dict)]
+            why = "；".join(dict.fromkeys(str(m) for m in told if m))
         log.info("   网站对提交的回答：HTTP %s，%s，%s", last.status, "、".join(sorted(said))[:120], str(why)[:200])
         if not why and last.ok:
             return ""  # neither yes nor no
+        if not why:
+            _keep_answer(said)
         if re.search(r"(?i)captcha|robot|\bbot\b|automated", str(why)):
             return f"它的后台把这次提交当成了程序（{str(why)[:120]}），请手动投"
         return str(why)[:200] or f"HTTP {last.status}"

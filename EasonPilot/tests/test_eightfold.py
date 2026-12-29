@@ -213,6 +213,7 @@ def answer(status, body):
     (200, {"data": {"success": True}}, ""), (200, {"success": True}, ""), (200, {"data": {}}, ""),  # neither yes nor no
     (200, {"error": {"message": "You have already applied"}}, "already applied"), (400, {"message": "City is required"}, "City is required"),
     (400, {}, "HTTP 400"), (502, {"message": "Bad gateway"}, ""),  # it may have been kept all the same
+    (400, {"error": {"code": 400, "errorMessagesWithFieldIds": [{"message": "Please try again later"}]}}, "try again later"),  # Lockheed Martin
     (403, {"error": {"message": "Recaptcha verification failed"}}, "请手动投")])
 def test_the_servers_own_answer_says_that_it_was_not_taken(status, body, says):
     """A minute after the click its page looked as before, without a word, and nobody knew whether it was sent."""

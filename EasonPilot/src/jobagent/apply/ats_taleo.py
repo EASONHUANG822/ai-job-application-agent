@@ -36,7 +36,12 @@ class Taleo(TaleoForm):
     HOSTS = ("taleo.net",)
 
     def handle_auth(self, page: Page, snap: Snapshot, ctx) -> bool:
+        if self.tidy(page) or self.from_the_start(page) or self.too_long(page, snap):
+            return True
         here = site(ctx.row["url"])
+        if (again := page.locator('input[type="password"][id$="flowConfmEditPassword"]:visible')).count():
+            self._password_again(page, again.first, ctx, here)
+            return True
         accept = next((b for b in snap.buttons if re.match(r"(?i)^i accept$", caption(b))), None)
         if accept and re.search(r"(?i)privacy (agreement|statement|policy)", snap.text):
             accounts.login(ctx, here)  # only on the way to an account: a plain dry run stops here
@@ -44,7 +49,7 @@ class Taleo(TaleoForm):
             click_button(page, accept)
             settle(page, 3000)
             return True
-        if any(re.match(r"(?i)^re-?enter e-?mail", f["label"]) for f in snap.fields) and not accounts.on_auth_page(page):
+        if any(re.match(r"(?i)^register$", caption(b)) for b in snap.buttons) and any(re.match(r"(?i)^re-?enter (e-?mail|password)", f["label"]) for f in snap.fields):
             self._new_user(page, snap, ctx, here)
             return True
         if _security_questions(page):
@@ -67,16 +72,47 @@ class Taleo(TaleoForm):
                 raise Blocked(NEEDS_QUESTIONS.format(here.name)) from None
             raise
 
+    def _password_again(self, page: Page, box, ctx, here: accounts.Site) -> None:
+        """"You have changed your email address": a new account's first step isn't saved before the password is given once more (HDR)."""
+        _, password = accounts.login(ctx, here)
+        job, times = getattr(ctx, "_taleo_again", ("", 0))
+        times = times + 1 if job == ctx.row["id"] else 1
+        if times > 3:
+            raise Blocked(f"{here.name} 要再输一次密码才肯保存邮箱，输了 {times - 1} 次还在问，请手动投")
+        ctx._taleo_again = (ctx.row["id"], times)
+        try:
+            box.fill(password)
+        except PlaywrightError:  # its text would quote the password
+            raise Blocked(f"{here.name} 确认密码的格子填不进去") from None
+        page.locator('input[id$="CmdFlowPopUp"][value="Confirm"]:visible').first.click(timeout=8000)
+        settle(page, 4000)
+
     def _new_user(self, page: Page, snap: Snapshot, ctx, here: accounts.Site) -> None:
-        """User name and address only: the site mails a temporary password."""
-        address, _ = accounts.login(ctx, here)
+        """User name and address, and here the password too; without boxes for it the site mails a temporary one."""
+        address, password = accounts.login(ctx, here)
+        if getattr(ctx, "_taleo_registered", "") == ctx.row["id"]:
+            raise Blocked(f"{here.name} 没有注册成功：" + ("；".join(snap.errors)[:200].replace(password, "……") or "还是停在注册页"))
+        ctx._taleo_registered = ctx.row["id"]
         for f in snap.fields:
             if re.match(r"(?i)^(user name|e-?mail address|re-?enter e-?mail)", f["label"]):
                 page.locator(f'[data-ja-id="{f["id"]}"]').first.fill(address)
+        secret = page.locator('input[type="password"]:visible')
+        if own := secret.count():
+            try:
+                for box in secret.all():
+                    box.fill(password)
+            except PlaywrightError:  # its text would quote the password
+                raise Blocked(f"{here.name} 的注册页填不进去") from None
         accounts.keep_picture(page, here)
-        accounts.remember(_pending(here), address, "注册了，等邮件里的临时密码")
+        if not own:
+            accounts.remember(_pending(here), address, "注册了，等邮件里的临时密码")
         click_button(page, next(b for b in snap.buttons if re.match(r"(?i)^register$", caption(b))))
         settle(page, 4000)
+        if own:
+            if not page.locator('input[type="password"]:visible').count() >= 2 or _security_questions(page):
+                accounts.remember(here, address, "程序注册")
+                log.info("   在 %s 注册了账号", here.name)
+            return
         said = " ".join(page.locator("body").inner_text().split())
         if not re.search(r"(?i)account has been created|validate your e-?mail|check your inbox", said):
             _forget(_pending(here))

@@ -1,8 +1,160 @@
-"""Taleo Enterprise's application pages, once signed in (ats_taleo.py). For the form group."""
+"""Taleo Enterprise's application pages, once signed in (ats_taleo.py): six or seven steps, each saved by "Save and Continue". A red star in the label is all that says a box is required."""
 from __future__ import annotations
 
-from .adapters import Adapter
+import logging
+import re
+from pathlib import Path
+
+from playwright.sync_api import Page
+
+from .adapters import Adapter, Blocked, settle
+from .ats_tidy import TidyAdapter
+from .forms import Snapshot
+
+log = logging.getLogger("jobagent")
+
+# the review page's own list: attached to this application or not, a resume or not, the file's name
+_FILES_JS = r"""() => [...document.querySelectorAll('table.list')].filter((t) => /relevant files/i.test((t.tHead || t).innerText)).flatMap((t) =>
+  [...t.querySelectorAll('tbody tr')].map((r) => [...r.cells].slice(0, 3).map((c) => c.innerText.trim())))"""
+# the bar over the form: every step's name, which one is open, the link to it
+_STEPS_JS = r"""() => [...document.querySelectorAll('ul.datatrain-t li')].map((li) => ({
+  name: (li.querySelector('[id*="dtPageName"]') || li).textContent.replace(/\s+/g, ' ').trim(),
+  here: !!li.querySelector('.datatrain-focus'), link: (li.querySelector('a[id$="dtGotoPageLink"]') || {}).id || ''}))"""
+# D.R. Horton: "You must specify 1 reference entry."
+WANTS_PEOPLE = re.compile(r"(?i)must (specify|provide|enter|add)( at least)? [\w() ]{1,12} references?( entr(y|ies))?\b")
+TOO_LONG = re.compile(r'field "([^"]{2,120})" exceeds the maximum length allowed \((\d+)\)')
 
 
-class TaleoForm(Adapter):
+class TaleoForm(TidyAdapter):
     redraws_steps = True
+    open = Adapter.open  # by its Apply button: the form has no address of its own
+    after_check = Adapter.after_check
+    TIDY = r"""
+      let did = false;
+      const call = (e, said) => {
+        const id = 'ja-name-' + e.id;
+        let s = document.getElementById(id);
+        if (!s) { s = document.createElement('span'); s.id = id; s.hidden = true; document.body.append(s); }
+        if (s.textContent !== said) s.textContent = said;
+        return set(e, 'aria-labelledby', id);
+      };
+      for (const star of root.querySelectorAll('label img.mandatory-img, label img.requiredimg')) {
+        const l = star.closest('label'), box = l.htmlFor && document.getElementById(l.htmlFor);
+        if (box && l.getClientRects().length && box.type !== 'hidden') did = set(box, 'aria-required', 'true') || did;
+      }
+      for (const star of root.querySelectorAll('fieldset > legend .mandatory-img, fieldset > legend .requiredimg')) {
+        const g = star.closest('fieldset');
+        if (g.querySelector('input[type="radio"], input[type="checkbox"]')) did = set(g, 'aria-required', 'true') || did;
+        for (const e of g.querySelectorAll('select')) did = set(e, 'aria-required', 'true') || did;  // country, state, region
+      }
+      // "User Name . Required": the last words are for screen readers only, the mark above says the same
+      for (const e of root.querySelectorAll(':is(label, legend) .hidden-audible')) if (/^[\s.]*(required)?[\s.]*$/i.test(e.textContent) && e.textContent.trim()) { e.textContent = ''; did = true; }
+      // "Not Specified", already picked, passed for an answer: Zions's required question about a licence was left at it, and the site
+      // sent the page back again and again
+      for (const o of root.querySelectorAll('select > option:first-child')) if (/^(not specified|no selection)$/i.test(o.text.trim())) { o.text = 'Select One'; did = true; }
+      for (const e of root.querySelectorAll('input[type="radio"][value=""]'))
+        for (const t of (e.closest('label') || e).childNodes) if (t.nodeType === 3 && /^\s*(not specified|no selection)\s*$/i.test(t.data)) { t.data = ' Select One'; did = true; }
+      // "Education Level" beside a school is that school's, not the highest one finished (Horton: "Bachelor's" beside the master's)
+      for (const e of root.querySelectorAll('select[id$="education_StudyLevel"]')) {
+        const n = (e.id.match(/-efi-(\d+)-/) || [])[1];
+        for (const [end, name] of [['Institution', 'School or University'], ['Program', 'Field of Study'], ['StudyLevel', 'Degree'], ['gpa', 'GPA']]) {
+          const box = document.getElementById(e.id.replace(/StudyLevel$/, end));
+          if (n !== undefined && box) did = call(box, `Education ${+n + 1} — ${name}`) || did;
+        }
+      }
+      // "Source Type" and the list it opens, under "Source Tracking": how the applicant heard of the job
+      const src = [...root.querySelectorAll('select[id*="sourceType" i], select[id*="recruitmentSource" i]')];
+      for (const e of src) {
+        const l = [...document.querySelectorAll('label')].find((x) => x.htmlFor === e.id), said = words(l).replace(/[\s.]*(required)?[\s.]*$/i, '');
+        if (said && e.getClientRects().length) did = call(e, `How did you hear about this job? — ${said}`) || did;
+      }
+      // "Social Media" only opens Facebook, LinkedIn and Twitter (HDR, D.R. Horton): with the employer's own site in the list it isn't offered
+      if (src[0] && [...src[0].options].some((o) => /\bweb ?site\b|\bcareers? (site|page)\b/i.test(o.text)))
+        for (const o of src[0].options) if (/^social\b/i.test(o.text)) { o.text = `Select a list: ${o.text}`; did = true; }
+      return did;"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._leave: set[str] = set()  # optional boxes whose text the site found too long
+        self._opened: list[str] = []  # the steps of the form this visit has been on
+
+    @staticmethod
+    def _steps(page: Page) -> list[dict]:
+        """The bar's steps; of two with the same name the second is another one."""
+        steps, names = page.evaluate(_STEPS_JS), []
+        for s in steps:
+            names.append(s["name"])
+            if (n := names.count(s["name"])) > 1:
+                s["name"] += f"（第 {n} 个）"
+        return steps
+
+    def from_the_start(self, page: Page) -> bool:
+        """A draft opens at the step it was left at. HDR's opened on its last page: nobody had read this time what the
+        steps before it say, the statement signed there among them. So every visit begins at the first step."""
+        steps = self._steps(page)
+        at = next((i for i, s in enumerate(steps) if s["here"]), None)
+        if at is None:
+            return False
+        if at and not self._opened and steps[0]["link"]:
+            self._opened = [""]  # only once: a site that opens the same step again goes on from there, and check_before_submit() says no
+            log.info("   草稿停在「%s」，退回第一步，从头重新看一遍", steps[at]["name"])
+            page.locator(f'[id="{steps[0]["link"]}"]').first.evaluate("e => e.click()")
+            settle(page, 4000)
+            return True
+        if steps[at]["name"] not in self._opened:
+            self._opened.append(steps[at]["name"])
+        return False
+
+    def relevant(self, f: dict) -> bool:
+        return f.get("label") not in self._leave and super().relevant(f)
+
+    def prepare(self, page: Page, ctx) -> bool:
+        """References come as an open, empty entry whose boxes are required: with none demanded the entry is removed. Horton's got the
+        applicant's own name and address."""
+        gone = page.locator('a[id$="cmdRemoveReference"]:visible')
+        if gone.count():
+            if WANTS_PEOPLE.search(" ".join(page.locator("body").inner_text(timeout=5000).split())):
+                raise Blocked("这家必须填推荐人，资料里没有，请手动投")
+            before = gone.count()
+            gone.last.click(timeout=8000)
+            settle(page, 3000)
+            if gone.count() >= before:
+                raise Blocked("推荐人那一栏的空表单去不掉，请手动投")
+            log.info("   推荐人可以不填，去掉了空的那一条")
+            return True
+        return super().prepare(page, ctx)
+
+    def check_before_submit(self, page: Page, ctx) -> list[str]:
+        """The review page lists the files. A draft opens again after its first step, so the upload may have been an earlier visit's."""
+        want = ctx.resume_pdf.stem if ctx.resume_pdf is not None else ""
+        said = super().check_before_submit(page, ctx)  # first: the file added to ctx.qa below is nothing anybody has read
+        steps = self._steps(page)
+        if not steps:  # an employer whose pages are built differently: then nothing tells whether the draft opened on its last page
+            said.append("提交页上看不到步骤条，没法确认前面每一步这一次都看过")
+        elif unread := [s["name"] for s in steps if not s["here"] and s["name"] not in self._opened]:
+            said.append(f"这几步这一次没有打开看过：{'、'.join(unread)[:200]}")
+        rows = [r for r in page.evaluate(_FILES_JS) if len(r) == 3]
+        on = [name for relevant, _, name in rows if relevant.lower() == "yes"]
+        if want not in [Path(n).stem for n in on]:
+            said.append(f"提交页列出的附件里没有这次的简历（{'、'.join(on)[:120] or '一个都没有'}）")
+        elif not any(q["kind"] == "file" and q["value"] == "resume" and not q.get("error") for q in ctx.qa):
+            ctx.qa.append({"label": "Relevant Files（草稿里已经有的文件）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
+        others = [n for n in on if re.match(r"(?i)resume", n) and Path(n).stem != want]
+        return said + [f"还挂着另一份简历：{n}" for n in others]
+
+    def too_long(self, page: Page, snap: Snapshot) -> bool:
+        """D.R. Horton takes 25 letters in "Other education/training/skills" and says so only after the click: an optional box is left
+        empty then, a required one is told its limit and answered again."""
+        changed = False
+        for label, most in TOO_LONG.findall(" ".join(snap.errors)):
+            for f in snap.fields:
+                if f["label"] != label or f["kind"] not in ("text", "textarea") or len(str(f.get("value") or "")) <= int(most):
+                    continue
+                box = page.locator(f'[data-ja-id="{f["id"]}"]').first
+                box.evaluate("(e, n) => { e.maxLength = n; }", int(most))
+                box.fill("", timeout=5000)
+                if not f.get("required"):
+                    self._leave.add(label)
+                log.info("   「%s」最多 %s 个字，%s", label[:60], most, "重新写" if f.get("required") else "不是必填，留空")
+                changed = True
+        return changed

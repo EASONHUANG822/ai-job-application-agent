@@ -2185,7 +2185,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                         out.unknown.append(f"{label}（选项里没有 {value!r}；一共 {len(opts)} 个：{'、'.join(opts[:2] + opts[2:][-2:])[:120]}）")
                     continue
                 value = resolved or value
-            if not is_empty(f) and isinstance(f["value"], str) and "same" not in a and \
+            if not is_empty(f) and isinstance(f["value"], str) and "same" not in a and not _nothing_picked(f, f["value"]) and \
                     (norm(f["value"]) == norm(value) or best_option(value, [f["value"]], fuzzy=False)):
                 out.kept.append(Item(f, f["value"], basis))
                 continue  # already correct (e.g. "United States" vs a preset "United States of America")
