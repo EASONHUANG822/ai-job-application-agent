@@ -131,6 +131,14 @@ def takes_second(site: Site) -> bool:
         return False
 
 
+def settled(site: Site, got_in: bool = True) -> None:
+    """For a site that isn't in accounts(): the second password, when that is being tried, got the applicant in and is written down; or it didn't."""
+    if site.key in _second_now:
+        _second_now.discard(site.key)
+        if got_in:
+            _keep_second(site.key, True)
+
+
 def switch_password(site: Site, refused: str, for_good: bool = False) -> bool:
     """The site doesn't take `refused` for a new account. True when the applicant wrote down a second one that hasn't been tried
     here: login() gives that from now on. The program never makes one up. `for_good`: the page states a rule `refused` can't meet,

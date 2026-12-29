@@ -19,7 +19,7 @@ from playwright.sync_api import Page
 
 from .. import config, site_pace
 from ..rules import detect_ats, normalize_url
-from . import timing, ui5
+from . import accounts, timing, ui5
 from .answers import posted_pay
 from .forms import CHOICE_KINDS, EDU_SECTION, WORK_SECTION, Snapshot, snapshot
 from .mail import CODE_TIMEOUT
@@ -1231,6 +1231,13 @@ def workday_down(text: str, now: datetime) -> float | None:
     return 1800.0
 
 
+# What Workday's registration page may ask of a password, and whether one meets it
+_PASSWORD_NEEDS = (
+    (re.compile(r"(?i)\b(?:minimum(?: length)?(?: of)?|at least|no (?:fewer|less) than)\W{0,2}(\d+)(?: or more)? characters\b"), lambda p, m: len(p) >= int(m[1])),
+    (re.compile(r"(?i)\b(?:maximum(?: length)?(?: of)?|at most|no (?:more|longer) than)\W{0,2}(\d+) characters\b"), lambda p, m: int(m[1]) < 8 or len(p) <= int(m[1])),  # "no more than 2 characters in a row"
+)
+
+
 class Workday(Adapter):
     """Multi-step Workday flow: Apply → (sign in / create account) → steps with Save and Continue → Submit."""
 
@@ -1434,8 +1441,12 @@ class Workday(Adapter):
         if email_addr.lower() != str(ctx.profile["contact"]["email"]).strip().lower():
             # the account address is what the employer answers to
             raise Blocked("credentials.txt 里的邮箱和资料里的申请邮箱不一样，没有登录或注册：请本人把 credentials.txt 改成现在的邮箱")
+        site = self._site(page)
+        if accounts.takes_second(site):
+            password = accounts.backup_password() or password
         ctx.workday_auth_attempts += 1
         if ctx.workday_auth_attempts > 6:
+            accounts.settled(site, got_in=False)
             raise Blocked("Workday 登录/注册多次没有成功（密码可能不符合该公司要求），请手动投")
 
         def fill(auto, value):
@@ -1474,6 +1485,7 @@ class Workday(Adapter):
             fill("password", password)
             press("signInSubmitButton")
             if not self._auth_page(page):
+                accounts.settled(site)
                 return True  # signed in
             if self._NEEDS_VERIFY.search(body()):
                 self._verify_via_email(page, ctx, fresh=False)  # account made earlier, never activated
@@ -1488,6 +1500,16 @@ class Workday(Adapter):
         if self._visible(page, "createAccountSubmitButton"):
             since = datetime.now(timezone.utc)
             fill("email", email_addr)
+            # The page lists what a password needs. One that can't meet it is refused without an account being made, and the
+            # page's own "Already have an account? Sign In" then read as "there is one": six rounds of signing in at an employer,
+            # PIMCO, Citi and Blizzard, eight applications given up
+            if said := self._password_refused(page, password):
+                # not for good yet: an account from before the rule has the first one, and must not be shut out by one bad day of the site
+                if not accounts.switch_password(site, password):
+                    raise Blocked(accounts.bad_password(site, said, password))
+                password = accounts.backup_password()
+                if said := self._password_refused(page, password):
+                    raise Blocked(accounts.bad_password(site, said, password))
             fill("password", password)
             fill("verifyPassword", password)
             box = page.locator('[data-automation-id="createAccountCheckbox"]').first
@@ -1497,6 +1519,7 @@ class Workday(Adapter):
             ctx.workday_account_created = True
             for _ in range(8):  # some tenants sign the new account straight in, a few seconds later
                 if not self._auth_page(page):
+                    accounts.settled(site)
                     return True
                 text = body()
                 if self._EXISTS.search(text) or self._NEEDS_VERIFY.search(text):
@@ -1508,7 +1531,24 @@ class Workday(Adapter):
                     settle(page, 1500)
                 return True
             self._verify_via_email(page, ctx, fresh=True, since=since)
+            accounts.settled(site)
         return True
+
+    @staticmethod
+    def _site(page: Page) -> accounts.Site:
+        """Where one account counts: the employer's own address, or its part of the address many share (wd12.myworkdaysite.com)."""
+        url = urlsplit(page.url)
+        shared = re.search(r"/recruiting/([^/?#]+)/", url.path) if (url.hostname or "").endswith("myworkdaysite.com") else None
+        name = shared[1] if shared else (url.hostname or "").split(".")[0]
+        return accounts.Site(name=f"Workday（{name}）", key=f"workday:{url.hostname}{'/' + shared[1] if shared else ''}")
+
+    @staticmethod
+    def _password_refused(page: Page, password: str) -> str:
+        """The first of the page's "Password Requirements" that this password can't meet, or ""."""
+        rules, text = page.locator('[data-automation-id="passwordRulesList"]:visible').first, ""
+        with contextlib.suppress(PlaywrightError):  # drawn anew while it is read: as if there were none
+            text = " ".join(rules.inner_text(timeout=2000).split()) if rules.count() else ""
+        return next((m[0] for rule, met in _PASSWORD_NEEDS for m in rule.finditer(text) if not met(password, m)), "")
 
     def _verify_via_email(self, page: Page, ctx, fresh: bool, since: datetime | None = None) -> None:
         """Open the /activate/ link Workday emailed for this site, then come back to the sign-in page."""
