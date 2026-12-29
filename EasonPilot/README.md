@@ -108,7 +108,11 @@ Check every value in `reviews/<date>.md` before you decide to submit anything. W
 | Workday | ✅ Submits end to end. Signs in or registers with `credentials.txt`, opens the activation email, and goes through the multi-step forms, including date pickers and the self-identification pages. |
 | Lever | ⚠️ Shows an hCaptcha on every submit, which the program never solves. Unattended runs list these jobs for manual applying. With `--headed`, you solve the hCaptcha in the browser window and the program waits for you. |
 | Other company sites | Tries a generic form fill. Sites that need a login are listed for manual applying. |
-| Oracle, iCIMS, SmartRecruiters, SuccessFactors, Amazon, Google, TikTok | Listed for manual applying, because they need an account or emailed code, or refuse automation. |
+| SuccessFactors, Avature, Paylocity, Paycor, Breezy, Cornerstone, Pinpoint, Teamtailor, ApplicantPro, ClearCompany | ✅ Submits end to end. Registers with `credentials.txt` where an account is needed. |
+| eightfold | ⚠️ Fills the whole form. One was sent and the site never said whether it took it. |
+| BambooHR, JazzHR, Dayforce | ⚠️ Filled up to the "I'm not a robot" box, which you tick yourself (`--headed`). |
+| Oracle | ⚠️ Can submit, but the sites refuse automated access most of the time. Those jobs are listed for manual applying. |
+| iCIMS, SmartRecruiters, Amazon, Google, TikTok | Listed for manual applying, because they need an account or emailed code, or refuse automation. |
 
 ## Requirements
 
@@ -315,7 +319,7 @@ sources/ (public job lists) ─▶ rules.py (hard filters) ─▶ screen.py (LLM
 
 ## Known issues
 
-**What was tested.** On macOS, this version has made real submissions on Greenhouse (most of them), Ashby, and once on Workday. It hasn't completed a Lever form, and Linux and the daily schedule haven't been tested. On Ashby, a required choice left blank, or a required attachment you haven't provided, now stops the application. "Submits end to end" in the table above comes from the original project.
+**What was tested.** On macOS, this version had made about 1,300 real submissions by 2026-12-28: Workday 519, Greenhouse 315, Ashby 143, SuccessFactors 137, Paylocity 61, Paycor 32, Breezy 20, Avature 20, Teamtailor 9, Cornerstone 10, ApplicantPro 7, Oracle 5, ClearCompany 4, Pinpoint 3. It hasn't completed a Lever form, and Linux and the daily schedule haven't been tested. On Ashby, a required choice left blank, or a required attachment you haven't provided, now stops the application.
 
 | Issue | What to do |
 |---|---|
@@ -330,6 +334,9 @@ sources/ (public job lists) ─▶ rules.py (hard filters) ─▶ screen.py (LLM
 | Workday's Certifications section stays blank. Languages can contain duplicates (Chinese and Mandarin) from the site's own resume parsing. | Fill them in yourself if you need them. |
 | Sponsorship questions are recognized by English keywords, so unusual wording can be misread. | Check this answer in every dry run. |
 | Automatic Greenhouse email verification (including the "confirm you're a human" prompt) filled the right code in five real submissions on 2026-12-23. Missing or ambiguous codes, unavailable mailboxes and CAPTCHAs need your input. | With `--headed`, the window waits ten minutes for you to enter the code and submit. For Gmail addresses it opens a search in your default browser. Set `applying.open_code_search: false` to disable this. |
+| Each employer's form differs on the smaller systems (Cornerstone, Pinpoint, Teamtailor, ApplicantPro, ClearCompany, eightfold, Avature). | Read the first application at each new employer, above all the references. |
+| A cookie notice that covers a button is closed. One that also asks for consent to terms, arbitration or marketing is never accepted, and the job may stop there. | Open the link and apply yourself. |
+| Some sites only complete an application once you open a link they email you (Teamtailor). The program opens it if it can read your mailbox. | Without mailbox access, open the link yourself. |
 | A few defaults still assume a computer science applicant. For example, an AI major falls back to Computer Science. | Set `field_alternatives`. |
 
 ## Responsible use

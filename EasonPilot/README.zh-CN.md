@@ -108,7 +108,11 @@ uv run jobagent apply --dry-run --target 2    # 试填 2 份，停在提交前
 | Workday | ✅ 可以完整提交：用 `credentials.txt` 登录或注册，打开激活邮件，走完多步表单，包括日期选择框和自愿披露页。 |
 | Lever | ⚠️ 每次提交都会弹 hCaptcha，程序从不代做。无人值守时这些岗位列为手动投递；用 `--headed` 运行时你在浏览器窗口里完成验证，程序会等你。 |
 | 其他公司官网 | 尝试通用填表；需要登录的列为手动投递。 |
-| Oracle、iCIMS、SmartRecruiters、SuccessFactors、Amazon、Google、TikTok | 列为手动投递，因为它们需要账号或邮箱验证码，或者明确拒绝自动化访问。 |
+| SuccessFactors、Avature、Paylocity、Paycor、Breezy、Cornerstone、Pinpoint、Teamtailor、ApplicantPro、ClearCompany | ✅ 可以完整提交。需要账号的，用 `credentials.txt` 注册。 |
+| eightfold | ⚠️ 整张表能填完。交过一份，网站没说收没收到。 |
+| BambooHR、JazzHR、Dayforce | ⚠️ 能填到“我不是机器人”那一格，那一下要你自己点（`--headed`）。 |
+| Oracle | ⚠️ 能提交，但网站多数时候拒绝自动化访问，这些岗位列为手动投递。 |
+| iCIMS、SmartRecruiters、Amazon、Google、TikTok | 列为手动投递，因为它们需要账号或邮箱验证码，或者明确拒绝自动化访问。 |
 
 ## 环境要求
 
@@ -315,7 +319,7 @@ sources/（公开岗位列表）─▶ rules.py（硬性过滤）─▶ screen.p
 
 ## 已知问题
 
-**测试范围。** 本版本在 macOS 上真实提交过 Greenhouse（最多）、Ashby，和一份 Workday。Lever 还没有完整填完过，Linux 和每日定时任务没有测过。Ashby 上如果必选题没选，或缺少必须上传的附件，会停下来，不提交。上面表格里的“可以完整提交”来自原项目。
+**测试范围。** 截至 2026-12-28，本版本在 macOS 上真实提交过约 1300 份：Workday 519、Greenhouse 315、Ashby 143、SuccessFactors 137、Paylocity 61、Paycor 32、Breezy 20、Avature 20、Teamtailor 9、Cornerstone 10、ApplicantPro 7、Oracle 5、ClearCompany 4、Pinpoint 3。Lever 还没有完整填完过，Linux 和每日定时任务没有测过。Ashby 上如果必选题没选，或缺少必须上传的附件，会停下来，不提交。
 
 | 问题 | 怎么办 |
 |---|---|
@@ -330,6 +334,9 @@ sources/（公开岗位列表）─▶ rules.py（硬性过滤）─▶ screen.p
 | Workday 的 Certifications 留空。Languages 里可能有重复（Chinese 和 Mandarin），是网站自己解析简历带出来的。 | 需要的话自己补。 |
 | sponsorship 问法靠英文关键词识别，少见的措辞可能分错类。 | 每份试运行都核对这一题。 |
 | Greenhouse 的邮箱取码（包括“确认你是真人”的提示）2026-12-23 在 5 次真实提交里都填对了。验证码不明确、收不到信或页面有 CAPTCHA 时需要你接手。 | 加 `--headed` 运行，窗口会等 10 分钟，由你填码并提交。申请邮箱为 Gmail 时会在默认浏览器打开近期邮件搜索。设置 `applying.open_code_search: false` 可关闭此行为。 |
+| 较小的系统（Cornerstone、Pinpoint、Teamtailor、ApplicantPro、ClearCompany、eightfold、Avature）每家公司的表都不一样。 | 每家新公司的第一份都看一遍，尤其是推荐人那几格。 |
+| 挡住按钮的 Cookie 提示会被关掉；同时要你同意条款、仲裁或营销的，程序不会点同意，可能就停在那里。 | 自己打开链接投。 |
+| 有些网站（Teamtailor）要点它发来的邮件里的链接，申请才算交上。程序读得到邮箱就会去点。 | 程序读不到邮箱时，自己点一下那封邮件里的链接。 |
 | 少数默认规则还是按计算机专业写的，例如 AI 专业找不到时会选 Computer Science。 | 设置 `field_alternatives`。 |
 
 ## 负责任地使用
