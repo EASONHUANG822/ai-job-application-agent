@@ -146,9 +146,20 @@
   const fields = [];
   const seenGroups = new Set();
 
-  const optionText = (input) => {
-    const t = ownLabel(input) || clean(input.value);
-    return t;
+  const optionTexts = (members) => {
+    const named = members.map(ownLabel);
+    if (members.every((m, i) => !named[i] && /^(\d*|on)$/.test(m.value || ''))) {
+      // no label, and the words simply follow each button: JazzHR's veteran and disability choices read "1", "2", "0".
+      // Words in front of the first one ("Yes ( ) No ( )") may be its own: every button would be called what the next one is, so the values stay
+      const words = (n, step) => {
+        let t = '';
+        for (n = n[step]; n && (n.nodeType === Node.TEXT_NODE || n.nodeType === Node.COMMENT_NODE); n = n[step]) if (n.nodeType === Node.TEXT_NODE) t += n.textContent;
+        return clean(t);
+      };
+      const after = members.map((m) => words(m, 'nextSibling'));
+      if (after.every(Boolean) && new Set(after).size === after.length && !words(members[0], 'previousSibling')) return after;
+    }
+    return members.map((m, i) => named[i] || clean(m.value));
   };
   const groupOf = (input) => {
     const type = input.type || input.getAttribute('role');
@@ -159,8 +170,9 @@
       return { scope: ashbyGroup, members: Array.from(ashbyGroup.querySelectorAll('input[type="checkbox"]')),
                key: '|' + (ashbyGroup.dataset.jaId || tagId(ashbyGroup, 'g')) };
     }
-    // JazzHR does the same ("How did you hear about this position?" was seven required questions, Direct Agents); the question stands above them
-    const jazz = type === 'checkbox' && input.matches('.resumator-questionnaire-checkbox') && input.closest('.form-group');
+    // JazzHR does the same ("How did you hear about this position?" was seven required questions, Direct Agents); the question stands above them.
+    // Its two page templates name the question's row differently
+    const jazz = type === 'checkbox' && input.matches('.resumator-questionnaire-checkbox') && input.closest('.form-group, .resumator-field-wrapper');
     if (jazz) {
       return { scope: jazz, members: Array.from(jazz.querySelectorAll('.resumator-questionnaire-checkbox')), key: '|' + (jazz.dataset.jaId || tagId(jazz, 'g')) };
     }
@@ -384,7 +396,8 @@
         if (ids) label = clean(ids.split(/\s+/).map((i) => text(byId(i))).join(' '));
       }
       if (!label) label = containerLabel(anc);
-      const opts = members.map((m) => ({ id: tagId(m), text: optionText(m), checked: m.checked })).filter((o) => !/^no selection$/i.test(o.text));
+      const names = optionTexts(members);
+      const opts = members.map((m, i) => ({ id: tagId(m), text: names[i], checked: m.checked })).filter((o) => !/^no selection$/i.test(o.text));
       fields.push({
         id: tagId(anc, 'g'), kind: type === 'radio' ? 'radio' : 'checkbox', label: stripMarks(label),
         required: isRequired(members[0], label, anc) || members.some((m) => m.required),

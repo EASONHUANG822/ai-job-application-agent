@@ -82,7 +82,7 @@ def heard_options(company: str = "") -> list[str]:
         named = re.sub(r"(?i)[\s,]+(inc|llc|ltd|corp|corporation|co|plc|lp|company)\.?$", "", company.strip())
         out += [o for n in dict.fromkeys((company.strip(), named)) for k in ("Website", "Careers Website", "Career Site", "Careers Site", "Careers Page", "Corporate Site", "Corp Site") if (o := f"{n} {k}") not in out]
         host = "".join(_words(named).split())  # its site by address: "Freddiemac.com/Careers"
-        out += [f"{host}.com/careers", f"{host}.com"]
+        out += [f"{host}.com/careers", f"{host}.com", f"{host}careers.com"]
     return out
 
 

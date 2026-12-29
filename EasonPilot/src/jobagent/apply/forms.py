@@ -356,7 +356,8 @@ def _own_web_address(option: str, name: str, url: str) -> bool:
     if m := re.fullmatch(r"(?:https?://)?(?:www\.|jobs\.|careers?\.)?([a-z0-9-]+)\.(com|org|net|edu|jobs)/?", option.strip().lower()):
         said = m[1].replace("-", "")
         # "SOM.com" at som.wd5.myworkdayjobs.com; som.org is somebody else's, and jobs.icims.com names nobody
-        return said == name.replace(" ", "") or said == site and m[2] in ("com", "jobs") and site not in ("jobs", "job", "careers", "career")
+        flat = name.replace(" ", "")  # "Bairdcareers.com"
+        return bool(flat) and said in (flat, f"{flat}careers", f"{flat}jobs") or said == site and m[2] in ("com", "jobs") and site not in ("jobs", "job", "careers", "career")
     said = re.fullmatch(r"(.+?) (?:web ?site|careers? (?:web ?)?(?:site|page))", norm(option))
     return bool(said and len(site) > 3 and said[1].replace(" ", "") == site)
 

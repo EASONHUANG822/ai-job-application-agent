@@ -148,16 +148,39 @@ def test_submit_waits_for_its_turn_unless_the_box_is_ticked_already(tab, monkeyp
     assert forms.snapshot(tab, None).captcha_box == ("done" if ticked else "")
 
 
-def test_jazzhr_choices_are_one_question(tab):
-    """Its boxes have a name each: "How did you hear about this position?" was seven required questions (Direct Agents)."""
+@pytest.mark.parametrize("page", ["apply", "details"])
+def test_jazzhr_choices_are_one_question(tab, page):
+    """Its boxes have a name each: "How did you hear about this position?" was seven required questions (Direct Agents). The
+    page under /apply/jobs/details has other names for the same rows."""
     boxes = "".join(f"<label class=checkbox for=resumator-checkbox-7-{n}><input type=checkbox class=resumator-questionnaire-checkbox name=resumator-checkbox-7-{n} id=resumator-checkbox-7-{n} value='{v}'> {v}</label>"
                     for n, v in enumerate(("LinkedIn", "Company Website", "Other"), 1))
     tab.set_content(f"""<form id=form_submit_new_resume><div class=form-group><label for=resumator-firstname-value>First Name *</label><input id=resumator-firstname-value></div>
       <div class=form-group><label class=control-label id=resumator-questionnaire-q7-label for=resumator-questionnaire-q7>How did you hear about this position? <i class=asterisk>*</i></label>
-      <input type=hidden class=resumator-questionnaire-checkbox-answer id=resumator-questionnaire-q7>{boxes}</div></form>""")
+      <input type=hidden class=resumator-questionnaire-checkbox-answer id=resumator-questionnaire-q7>{boxes}</div></form>""" if page == "apply" else f"""<form id=form_submit_new_resume>
+      <div class=resumator-field-wrapper><div class=resumator-label>First Name*</div><div class=resumator-input><input id=resumator-firstname-value></div></div>
+      <div class=resumator-field-wrapper id=resumator-q7><div class=resumator-label id=resumator-q7-label>How did you hear about this position?*</div>
+      <div class=resumator-input><input type=hidden class=resumator-questionnaire-checkbox-answer id=resumator-questionnaire-q7>{boxes}</div></div></form>""")
     fields = forms.snapshot(tab, None).fields
     assert [(f["kind"], f["label"], f["required"], f.get("options")) for f in fields if f["kind"] != "text"] == [
         ("checkbox", "How did you hear about this position?", True, ["LinkedIn", "Company Website", "Other"])]
+
+
+def test_words_beside_an_unlabelled_choice_are_its_name(tab):
+    """JazzHR's details page: the veteran choices were read as "1", "2" and "0"."""
+    tab.set_content("""<form><input id=n><div class=resumator-field-wrapper><div class=resumator-label>Veteran status</div><div class=resumator-input>
+      <input type=radio name=v value=1> I IDENTIFY AS A PROTECTED VETERAN<br><input type=radio name=v value=2> I AM NOT A PROTECTED VETERAN<br><input type=radio name=v value=0> I DON’T WISH TO ANSWER</div></div>
+      <div>Years <input type=radio name=y value=1><input type=radio name=y value=2></div><div>Shift <input type=radio name=s value=day> 9 to 5<input type=radio name=s value=night> late</div></form>""")
+    assert [f["options"] for f in forms.snapshot(tab, None).fields if f["kind"] == "radio"] == [
+        ["I IDENTIFY AS A PROTECTED VETERAN", "I AM NOT A PROTECTED VETERAN", "I DON’T WISH TO ANSWER"], ["1", "2"], ["day", "night"]]
+
+
+@pytest.mark.parametrize("html", ["Yes <input type=radio name=q value=1> No <input type=radio name=q value=0>", "1 <input type=radio name=q value=1> 2 <input type=radio name=q value=2> 3 <input type=radio name=q value=3>",
+                                  "Yes <input type=radio name=q value=1> No <input type=radio name=q value=0> Are you 18?", "<input type=radio name=q value=1><input type=radio name=q value=2> (2 = more)"])
+def test_words_in_front_of_a_choice_never_name_the_one_before(tab, html):
+    """"Yes ( ) No ( )": the first button was called "No", and choosing No ticked Yes."""
+    tab.set_content(f"<form><input id=n><label>Do you need sponsorship?</label><div>{html}</div><input id=m></form>")
+    [f] = [f for f in forms.snapshot(tab, None).fields if f["kind"] == "radio"]
+    assert all(o.isdigit() for o in f["options"]), f["options"]
 
 
 def test_the_window_goes_back_as_soon_as_the_check_after_the_click_is_done(tab, monkeypatch):

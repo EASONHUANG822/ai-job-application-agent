@@ -200,3 +200,4 @@ def test_the_employers_site_may_be_a_list_of_its_own(monkeypatch):
     from types import SimpleNamespace
     out = answers.plan([f], SimpleNamespace(json_chat=lambda *a, **k: {"answers": {}}), answers.config.profile(), {"company": "Ocean Spray", "title": "x", "url": "https://oceanspray.wd5.myworkdayjobs.com/a"}, Path("r.pdf"), {})
     assert [i.value for i in out.items] == ["Ocean Spray Website"] and f["heard"][:2] == ["Ocean Spray Website", "Ocean Spray Careers Site"]
+    assert "oceanspraycareers.com" in f["heard"] and f["heard"][-1] == "Other"  # Baird's list inside: "Bairdcareers.com", "RWBaird.com"

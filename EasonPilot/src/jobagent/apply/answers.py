@@ -2056,7 +2056,9 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                 if pick is None and row is not None and (pick := own_site_option(row["company"], real, dict(row).get("url") or "")):
                     # Ocean Spray: "Ocean Spray Website" only opens a list, and in it "Ocean Spray Careers Site"
                     own = re.sub(r"(?i)[\s_]*\b(corporate |company |careers? )?(web ?site|site|page)\W*$", "", pick).strip()
-                    f["heard"] = [pick, *([f"{own} {x}" for x in ("Careers Site", "Career Site", "Careers Page", "Careers")] if own and own != pick else wants)]
+                    host = re.sub(r"[^a-z0-9]", "", own.lower())  # Baird's "Baird Website" opens on "Bairdcareers.com" and "RWBaird.com"
+                    f["heard"] = [pick, *([*(f"{own} {x}" for x in ("Careers Site", "Career Site", "Careers Page", "Careers")), f"{host}careers.com", f"{host}.com/careers", f"{host}.com",
+                                           *(wants if len(wants) == 1 else [])] if own and own != pick else wants)]
                 if pick is None and f["kind"] == "combobox" and (f.get("prompt") or f.get("editable") or f.get("searches") or not real):
                     pick = wants[0]  # nested or searched lists: fill_field looks for each of them in turn, the employer's own site last
                     if row is not None and len(wants) > 1:

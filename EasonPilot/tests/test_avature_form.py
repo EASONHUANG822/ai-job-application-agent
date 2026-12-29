@@ -311,7 +311,7 @@ def test_the_employers_own_site_is_a_source():
 
 @pytest.mark.parametrize("company, options, url, gets", [
     ("halifaxhealth", ["Saw on Twitter feed", "Halifax Health Website"], "", "Halifax Health Website"), ("Bain Capital, LP", ["Bain Capital Website"], "https://baincapital.wd1.myworkdayjobs.com/x/1", "Bain Capital Website"),
-    ("acmecorp", ["Simply HIred", "RLI Website"], "", "RLI Website"), ("Freddie Mac", ["Indeed.com", "Freddie Mac Talent Advisor", "Freddiemac.com/Careers"], "", "Freddiemac.com/Careers"),
+    ("acmecorp", ["Simply HIred", "RLI Website"], "", "RLI Website"), ("Freddie Mac", ["Indeed.com", "Freddie Mac Talent Advisor", "Freddiemac.com/Careers"], "", "Freddiemac.com/Careers"), ("Baird", ["Indeed", "Bairdcareers.com"], "", "Bairdcareers.com"), ("Baird", ["Indeed", "Hubbardcareers.com", "Careers.com"], "", None),
     ("ACCIONA", ["Corporate Website Acciona Energía France", "Corporate Website Mostostal", "Corporate Website Acciona"], "", "Corporate Website Acciona"),
     ("SitusAMC", ["CareerBuilder", "SitusAMC Careers"], "", "SitusAMC Careers"), ("Taylor Morrison", ["Taylor Morrison Career Page(s)"], "", "Taylor Morrison Career Page(s)"),
     ("Pacific Coast Building Products", ["Agency", "Referral", "Website"], "", "Website"), ("Aramark", ["Internet Resources", "Our Website", "Referral"], "", "Our Website"),
