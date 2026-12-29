@@ -6,6 +6,7 @@ the job-search address. Everything else (a refusal by the site, a human check, a
 from __future__ import annotations
 
 import calendar
+import contextlib
 import hashlib
 import imaplib
 import json
@@ -42,6 +43,7 @@ _TROUBLE = re.compile(r"(?i)went wrong|\berrors?\b|try again|unable to|\bsorry\b
 QUIET = 5  # seconds the page has to go on saying only "You already applied for this job"
 _MUST_TICK = "e => e.required || e.getAttribute('aria-required') === 'true' || !!(e.closest('label') && e.closest('label').querySelector('[class*=required]'))"
 _CONSENT = "#consent_prompt_submit:visible"   # Tealium's cookie banner: "Agree and Proceed"
+_BY_EMAIL = re.compile(r"do you want to communicate by e-?mail instead", re.I)  # Greenwood Village South asks for a phone number first
 _REFUSED = "网站拒绝了这次操作（{status}），没有绕过，请手动投"
 
 
@@ -241,6 +243,17 @@ def _school_answer(f: dict, school: dict):
     return _month_or_year(label, school)
 
 
+def _lit(page: Page, f: dict) -> bool:
+    """A pressed pill shows it a moment later, and the press is lost when the next box is typed into before that: Yanfeng's
+    Degree came out empty in three applications, and both schools were left to the resume."""
+    on = page.locator(f'[data-ja-id="{f["id"]}"] :is([aria-checked="true"], [aria-pressed="true"])')
+    for _ in range(15):
+        if on.count():
+            return True
+        page.wait_for_timeout(100)
+    return False
+
+
 def _month_or_year(label: str, entry: dict):
     m = re.match(r"(start|end) date (month|year)$", label)
     day = re.match(r"(\d{4})-(\d{2})$", str(entry.get(m.group(1)) or "")) if m else None
@@ -260,8 +273,12 @@ class Oracle(Adapter):
         page.goto(row["url"], wait_until="domcontentloaded", timeout=45000)
         apply = page.get_by_role("button", name=re.compile(r"^apply( now)?$", re.I)).or_(
             page.get_by_role("link", name=re.compile(r"^apply( now)?$", re.I))).first
-        for _ in range(80):  # a single-page app: the posting is drawn a few seconds after the page has loaded
+        # Blue Cross of Michigan's own design: the browser's list of buttons doesn't have it, though it stands there
+        unlisted = page.locator(".apply-now-button:visible", has_text=re.compile(r"^\s*apply( now)?\s*$", re.I))
+        for n in range(80):  # a single-page app: the posting is drawn a few seconds after the page has loaded
             page.wait_for_timeout(250)
+            if n > 8 and not apply.count() and unlisted.count() == 1:  # of two, nobody knows which is this job's
+                apply = unlisted
             if apply.count() and apply.is_visible():
                 break
             if _GONE.search(page.locator("body").inner_text()[:3000]):
@@ -514,8 +531,12 @@ class Oracle(Adapter):
                     if value is None and f.get("required"):
                         why = f"必填的「{f['label']}」答不了"
                     elif value is not None and is_empty(f):
+                        if f["kind"] == "buttons" and f["label"] in given and not said[f["label"]] and _lit(page, f):
+                            continue  # slower still: pressed once more, it would go out again
                         given[f["label"]] = value
                         said[f["label"]] = fill_field(page, f, value, lambda v: None)
+                        if f["kind"] == "buttons" and not said[f["label"]]:
+                            _lit(page, f)
                 if why:
                     break
             empty = [f["label"] for f in snapshot(page, "[data-entry]").fields if f["label"] in given and is_empty(f)]
@@ -603,10 +624,17 @@ class Oracle(Adapter):
     def _wait(self, page: Page, refused: list, left: str = "") -> None:
         """Until the page asks for something we know, or has reached the form. `left`: the boxes just answered; they can
         flash up once more while the page changes."""
-        for _ in range(100):
+        swapped, again = 0, 0
+        for n in range(100):
             page.wait_for_timeout(250)
             if refused:
                 raise Blocked(_REFUSED.format(status=refused[-1]))
+            if not left and swapped < 2 and n >= again and not _FORM_URL.search(page.url) and not page.locator(f"{EMAIL}, {PIN}").count() \
+                    and (by_email := page.get_by_text(_BY_EMAIL).first).is_visible():
+                with contextlib.suppress(PlaywrightError):  # the page may be changing just now
+                    by_email.click(timeout=2000)  # the codes come to the mailbox, never to the phone
+                swapped, again = swapped + 1, n + 32  # a second press while the page is still on its way would switch back
+                continue
             if _FORM_URL.search(page.url) or (left != PIN and page.locator(PIN).count()) or (not left and page.locator(EMAIL).count()):
                 if _FORM_URL.search(page.url):
                     _drawn(page, 5, ".input-row")
