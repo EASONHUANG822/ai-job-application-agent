@@ -338,6 +338,8 @@ sources/ (public job lists) ─▶ rules.py (hard filters) ─▶ screen.py (LLM
 | Knorr-Bremse (`careers.knorr-bremse.com`) takes one application by itself. It then has a profile for your address and asks you to sign in. | Apply to further jobs there yourself. |
 | A cookie notice that covers a button is closed. One that also asks for consent to terms, arbitration or marketing is never accepted, and the job may stop there. | Open the link and apply yourself. |
 | Some sites only complete an application once you open a link they email you (Teamtailor). The program opens it if it can read your mailbox. | Without mailbox access, open the link yourself. |
+| Oracle forms that come in several pages (Tradeweb, Dell) keep the later pages hidden. Work and school entries are filled once their page opens; entries left from an earlier visit stop the job. | Check the work history in the first screenshots of each new Oracle employer. |
+| IBM's careers site needs an IBMid, and its server refuses to send the program a verification email. | Create the IBMid yourself and apply there. |
 | A few defaults still assume a computer science applicant. For example, an AI major falls back to Computer Science. | Set `field_alternatives`. |
 
 ## Responsible use
