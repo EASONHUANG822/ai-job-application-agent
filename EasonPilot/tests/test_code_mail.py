@@ -287,3 +287,34 @@ def test_a_code_that_comes_late_in_the_minute_is_still_used(inbox, monkeypatch):
             inbox.messages = [late]
     monkeypatch.setattr(mail.time, "sleep", sleep)
     assert inbox.get("Acme", SINCE) == "001234" and 50 <= inbox.seconds < 60
+
+
+@pytest.mark.parametrize("breaks, lasts, want", [(1, 60, "001234"), (2, 60, "001234"), (3, 60, None), (1, 4, None)])
+@pytest.mark.parametrize("how", [TimeoutError, mail.imaplib.IMAP4.abort])
+def test_a_connection_that_breaks_off_is_opened_again(inbox, monkeypatch, how, breaks, lasts, want):
+    """Reading failed once, the letter with the code had come, and the application was given up."""
+    inbox.messages, real, left = [message()], mail.imaplib.IMAP4_SSL.uid, [breaks]
+
+    def uid(self, *args):
+        if left[0]:
+            left[0] -= 1
+            raise how("connection lost")
+        return real(self, *args)
+    monkeypatch.setattr(mail.imaplib.IMAP4_SSL, "uid", uid)
+    if want:
+        assert inbox.get("Acme", SINCE, lasts) == want and inbox.get("Acme", SINCE, lasts) is None  # never handed out twice
+    else:
+        with pytest.raises(how):
+            inbox.get("Acme", SINCE, lasts)
+
+
+def test_a_refused_login_is_not_repeated(inbox, monkeypatch):
+    tries = []
+
+    def login(self, address, password):
+        tries.append(address)
+        raise mail.imaplib.IMAP4.error("Invalid credentials")
+    monkeypatch.setattr(mail.imaplib.IMAP4_SSL, "login", login)
+    with pytest.raises(mail.imaplib.IMAP4.error):
+        inbox.get("Acme", SINCE)
+    assert len(tries) == 1

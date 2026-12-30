@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import logging
@@ -513,6 +514,8 @@ def _refill() -> int:
         DATASET.touch()  # 先记下：读不成也等明天，不每小时下载一遍 1.6 GB
         subprocess.run([sys.executable, "-B", str(HERE / "dataset.py")])
     subprocess.run([sys.executable, "-B", str(HERE / "more_boards.py"), *(["--sites", "0"] if whole else ["--fresh"])])  # 名单以外的公司、没有整页接口的系统（Paylocity、SuccessFactors、Breezy）：公开职位搜索里最近两天新出的，约一分钟
+    with contextlib.suppress(subprocess.TimeoutExpired):  # 它自己最多十分钟，再加放进总表；网站不出声的时候不等
+        subprocess.run([sys.executable, "-B", str(HERE / "fronts.py"), *(["--whole"] if whole else [])], timeout=1500)  # 大公司官网外壳后面的
     for _ in range(2):
         for script, args in (("find_jobs.py", ["--refill"]), ("tag.py", [])):
             code = subprocess.run([sys.executable, "-B", str(HERE / script), *args]).returncode

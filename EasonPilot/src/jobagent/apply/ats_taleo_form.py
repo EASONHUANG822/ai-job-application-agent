@@ -1,12 +1,18 @@
 """Taleo Enterprise's application pages, once signed in (ats_taleo.py): six or seven steps, each saved by "Save and Continue". A red star in the label is all that says a box is required."""
 from __future__ import annotations
 
+import fcntl
+import hashlib
+import json
+import os
 import logging
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Page
 
+from .. import config
 from .adapters import Adapter, Blocked, settle
 from .ats_tidy import TidyAdapter
 from .forms import Snapshot
@@ -148,6 +154,8 @@ class TaleoForm(TidyAdapter):
     def prepare(self, page: Page, ctx) -> bool:
         """References come as an open, empty entry whose boxes are required: with none demanded the entry is removed. Horton's got the
         applicant's own name and address."""
+        if self._opened and (steps := self._steps(page)):  # noted once the step that took it is behind; without a bar nothing tells where this is
+            self._sent_up(page, ctx, past=not any(x["here"] and re.search(r"(?i)resume|\bcv\b", x["name"]) for x in steps))
         gone = page.locator('a[id$="cmdRemoveReference"]:visible')
         if gone.count():
             if WANTS_PEOPLE.search(" ".join(page.locator("body").inner_text(timeout=5000).split())):
@@ -172,12 +180,57 @@ class TaleoForm(TidyAdapter):
             said.append(f"这几步这一次没有打开看过：{'、'.join(unread)[:200]}")
         rows = [r for r in page.evaluate(_FILES_JS) if len(r) == 3]
         on = [name for relevant, _, name in rows if relevant.lower() == "yes"]
-        if want not in [Path(n).stem for n in on]:
+        if not rows and self._takes_one_file_only(page, steps):
+            if not want or self._sent_up(page, ctx) != self._this(ctx):
+                said.append("这家只在第一步收简历，没有这次传上去的记录")
+            elif not any(q["kind"] == "file" and q["value"] == "resume" and not q.get("error") for q in ctx.qa):
+                ctx.qa.append({"label": "Resume Upload（上一次来的时候传的）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
+        elif want not in [Path(n).stem for n in on]:
             said.append(f"提交页列出的附件里没有这次的简历（{'、'.join(on)[:120] or '一个都没有'}）")
         elif not any(q["kind"] == "file" and q["value"] == "resume" and not q.get("error") for q in ctx.qa):
             ctx.qa.append({"label": "Relevant Files（草稿里已经有的文件）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
         others = [n for n in on if re.match(r"(?i)resume", n) and Path(n).stem != want]
         return said + [f"还挂着另一份简历：{n}" for n in others]
+
+    @staticmethod
+    def _takes_one_file_only(page: Page, steps: list[dict]) -> bool:
+        """Lockton takes the resume in its very first step, "Resume Upload", and has neither a step for files nor a list of them on
+        the review page. That step is gone from the bar once it is done."""
+        return bool(steps) and not any(re.search(r"(?i)attach|files?\b|documents?\b", s["name"]) for s in steps) and not re.search(
+            r"(?i)relevant files|\battach(ed|ments?)\b", page.locator("body").inner_text(timeout=5000))
+
+    @staticmethod
+    def _this(ctx) -> str:
+        """The resume's name and its content: a corrected one keeps its name, and the draft would still hold the old one."""
+        try:
+            return f"{ctx.resume_pdf.stem} {hashlib.sha256(ctx.resume_pdf.read_bytes()).hexdigest()[:16]}"
+        except OSError:
+            return ctx.resume_pdf.stem
+
+    def _sent_up(self, page: Page, ctx, past: bool = True) -> str:
+        """The resume that went up for this job, this time or on an earlier visit: a draft opens behind the step that took it. `past`: that
+        step is done. Before that, one just chosen only crosses off another one noted earlier: nobody knows yet which of them the site keeps."""
+        path, key = config.DATA_DIR / "taleo_resumes.json", f"{urlsplit(page.url).hostname} {ctx.row['id']}"
+
+        def noted() -> dict:
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
+        known = noted()
+        if getattr(ctx, "resume_pdf", None) is not None and any(q["kind"] == "file" and q["value"] == "resume" and not q.get("error") and q.get("basis") != "kept" for q in getattr(ctx, "qa", ())):
+            if (this := self._this(ctx)) != known.get(key) and (past or key in known):
+                with path.with_suffix(".lock").open("w") as lock:  # several applications run at once
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    known = noted()
+                    if past:
+                        known[key] = this
+                    else:
+                        known.pop(key, None)
+                    part = path.with_suffix(f".{os.getpid()}.tmp")
+                    part.write_text(json.dumps(known, ensure_ascii=False, indent=0), encoding="utf-8")
+                    part.replace(path)
+        return known.get(key, "")
 
     def too_long(self, page: Page, snap: Snapshot) -> bool:
         """D.R. Horton takes 25 letters in "Other education/training/skills" and says so only after the click: an optional box is left

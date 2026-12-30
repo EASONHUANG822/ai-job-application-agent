@@ -49,6 +49,7 @@ DEEPEST = 9900  # 它最多翻到第 10,000 个；多了就按类别拆成两半
 # Taleo、Cornerstone 的官网要浏览器才显示正文，读 freehire 上的转载，和 Workday 一样。ClearCompany 的（它叫 hrmdirect）是另一种编号，Dayforce 一天投不了几个，都不在这里找
 BY_COPY = {"taleo", "cornerstone"}  # 不开浏览器，官网只给一页菜单，字数还不少，会被当成正文
 BY_HOP = ("paycor", "applicantpro", "taleo", "cornerstone", "avature", "pinpoint", "teamtailor")
+FRONTS = ("phenom", "radancy")  # 不是投递系统，是大公司官网的外壳，真正的链接在它后面：fronts.py 去读
 NAP = {"freehire": 0.6, "greenhouse": 1.0, "ashby": 1.0, "workday": 6.0, "site": 1.0}  # 问完一次歇几秒
 SITES = 40  # 每次问几家 Workday
 STATE = find_jobs.HERE / "招聘页_workday.json"  # 每家 Workday 上次几点问的
@@ -98,7 +99,7 @@ def link(system: str, number: str) -> str:
 
 def search(system: str, days: int | None = None, get=ask):
     """这个招聘系统上的美国实习，一个一个给出来。seniority 和 employment_type 各漏一些，两样都问。"""
-    done = set()
+    done, hops = set(), system in BY_HOP or system in FRONTS
     base = {"source": system, "countries": "US", "limit": 100, "sort": "posted_at", "order": "desc"} | ({"open_within_days": days} if days else {})
     todo = [{**base, "seniority": "intern"}, {**base, "employment_type": "internship"}]
     while todo:
@@ -114,10 +115,10 @@ def search(system: str, days: int | None = None, get=ask):
             for j in d["data"]:
                 if j["external_id"] not in done and not j.get("closed_at"):
                     done.add(j["external_id"])
-                    if system in BY_HOP and not (j.get("apply_url") and j.get("public_slug")):
+                    if hops and not (j.get("apply_url") and j.get("public_slug")):
                         continue
-                    yield {"ats": system, "company": (j.get("company") or "").strip(), "title": " ".join(j["title"].split()), "url": j["apply_url"] if system in BY_HOP else link(system, j["external_id"]),
-                           "location": j.get("location") or "", "posted": j.get("posted_at") or "", "us": True, "from": "freehire.me 公开职位搜索"} | ({"slug": j["public_slug"]} if system in BY_HOP else {})
+                    yield {"ats": system, "company": (j.get("company") or "").strip(), "title": " ".join(j["title"].split()), "url": j["apply_url"] if hops else link(system, j["external_id"]),
+                           "location": j.get("location") or "", "posted": j.get("posted_at") or "", "us": True, "from": "freehire.me 公开职位搜索"} | ({"slug": j["public_slug"]} if hops else {})
             offset += 100
             if offset >= DEEPEST or not d["data"]:
                 break

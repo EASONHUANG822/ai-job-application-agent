@@ -77,6 +77,22 @@ class Mailbox:
 
     def wait_for_application_code(self, company: str, since: datetime, timeout: int = CODE_TIMEOUT, *,
                                   board_name: str = "", alone: Callable[[], bool] = lambda: False) -> str | None:
+        """A connection to the mailbox that breaks off is opened again while there is time.
+        A refused login is not: that needs the applicant."""
+        began, got = time.monotonic(), []
+        end = began + timeout
+        for left in (2, 1, 0):
+            try:
+                return self._application_code(company, since, timeout and end - time.monotonic(), board_name, alone, began, got)
+            except (OSError, imaplib.IMAP4.abort):
+                if got:  # read already, only the goodbye went wrong: asked again, it counts as used
+                    return got[0]
+                if not left or end - time.monotonic() < 5:
+                    raise
+                time.sleep(1)
+
+    def _application_code(self, company: str, since: datetime, timeout: float, board_name: str, alone: Callable[[], bool],
+                          began: float | None = None, got: list | None = None) -> str | None:
         """Only an unambiguous Greenhouse application email from this attempt can supply a code. It names the employer
         as its Greenhouse board does (`board_name`), which is not always the name on our list. Without an exact
         name, after TIME_AFTER seconds the time decides: the only code sent within SENT_WITHIN seconds of the click, if no other application was
@@ -84,7 +100,7 @@ class Mailbox:
         if not company or not company.strip() or not self.address.strip() or since.tzinfo is None or timeout <= 0:
             return None
         deadline = time.monotonic() + timeout
-        start, close, prompt = time.monotonic(), [], []
+        start, close, prompt = time.monotonic() if began is None else began, [], []
         since = since.replace(microsecond=0)  # email Date has one-second resolution
         day = (since - timedelta(days=1)).strftime("%d-%b-%Y")
         checked = set()
@@ -129,6 +145,8 @@ class Mailbox:
                         if code in self._handed_out:
                             return None
                         self._handed_out.add(code)
+                    if got is not None:
+                        got.append(code)
                     return code
                 time.sleep(max(0, min(2, deadline - time.monotonic())))
         return None

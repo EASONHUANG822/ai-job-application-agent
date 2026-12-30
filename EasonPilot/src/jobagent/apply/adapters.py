@@ -1990,13 +1990,15 @@ from . import ats_successfactors  # noqa: E402,F401 - adds itself to ADAPTERS; i
 
 def _own_site(url: str, ats: str = "") -> Adapter | None:
     """Systems recognised by their address, each in its own ats_*.py."""
-    from . import ats_adp, ats_applicantpro, ats_applicantstack, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_crelate, ats_eightfold, ats_knorr, ats_paycor, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
+    from . import ats_adp, ats_applicantpro, ats_applicantstack, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_crelate, ats_eightfold, ats_knorr, ats_paycor, ats_phenom, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
     if ats == "avature":  # also on the employer's own address: jobs.lenovo.com, careers.ibm.com, apply.deloitte.com
         return ats_avature.Avature()
     if ats == "teamtailor":  # as is this one: careers.robot.com/jobs/619654-…?ats=teamtailor
         return ats_teamtailor.Teamtailor()
     if ats == "eightfold":  # and this one: www.careers.teva/careers/job/563602813890155?ats=eightfold
         return ats_eightfold.Eightfold()
+    if ats == "phenom":  # careers.corning.com/us/en/job/CUWCUPUS80863EXTERNALENUS?ats=phenom
+        return ats_phenom.Phenom()
     if ats == "pinpoint":
         return ats_pinpoint.Pinpoint()
     host = (urlsplit(url).hostname or "").lower()

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from playwright.sync_api import sync_playwright
 
-from jobagent.apply import accounts, answers, ats_taleo, forms, resume_fill
+from jobagent.apply import accounts, answers, ats_taleo, ats_taleo_form, forms, resume_fill
 from jobagent.apply.adapters import Blocked
 from jobagent.apply.ats_taleo import Taleo
 
@@ -300,3 +300,67 @@ def test_a_plain_dry_run_accepts_nothing(page, monkeypatch):
     with pytest.raises(Blocked):
         a.handle_auth(page, snap, SimpleNamespace(row={"company": "Acme", "url": URL}, qa=[]))
     assert page.title() == ""
+
+
+ONE_FILE = ("Personal Information", "General Questions", "EEO", "eSignature", "Review and Submit")  # "Resume Upload" stood before them
+
+
+def _review(page, a=None, steps=ONE_FILE, more="", **kw):
+    a, _ = at(page, bar(len(steps) - 1, steps=steps) + "<p>The following information will be submitted</p>" + more, a)
+    a._opened = list(steps)
+    ctx = SimpleNamespace(**{"resume_pdf": Path("/x/Resume_A_DE.pdf"), "qa": [], "seen": [{"label": "q"}], "row": {"id": "1"}, "mode": "dry_run"} | kw)
+    return a, ctx, " ".join(a.check_before_submit(page, ctx))
+
+
+UP = {"label": "Profile Upload", "kind": "file", "value": "resume", "basis": "resume", "error": None, "nth": 0}
+
+
+@pytest.fixture
+def notes(tmp_path, monkeypatch):
+    monkeypatch.setattr(ats_taleo_form.config, "DATA_DIR", tmp_path)
+    return tmp_path / "taleo_resumes.json"
+
+
+def test_an_employer_that_takes_the_resume_in_the_first_step_only(page, notes):
+    """Neither a step for files nor a list of them on the review page: what went up at the start is all there is."""
+    a, ctx, said = _review(page, qa=[UP])
+    assert not said and "Resume_A_DE" in notes.read_text()
+    a, ctx, said = _review(page)  # the next visit: the draft opens behind that step
+    assert not said and [q["basis"] for q in ctx.qa] == ["kept"]
+    assert "没有这次传上去的记录" in _review(page, resume_pdf=Path("/x/Resume_A_IB.pdf"))[2]  # that one never went up
+    assert "没有这次传上去的记录" in _review(page, row={"id": "2"})[2]  # nor for another job
+
+
+@pytest.mark.parametrize("qa", [[], [{**UP, "error": "refused"}], [{**UP, "basis": "kept"}], [{**UP, "value": "cover_letter"}]])
+def test_without_an_upload_it_is_not_sent(page, notes, qa):
+    assert "没有这次传上去的记录" in _review(page, qa=qa)[2] and not notes.exists()
+
+
+@pytest.mark.parametrize("kw", [{"steps": ("Additional Attachments", "Personal Information", "Review and Submit")}, {"steps": ("Files", "Review and Submit")},
+                                {"more": "<h3>Attachments</h3><p>None</p>"}, {"more": "<table class='list'><thead><tr><th>Relevant Files</th></tr></thead></table>"}])
+def test_where_files_have_a_place_of_their_own_they_must_stand_there(page, notes, kw):
+    assert "没有这次的简历" in _review(page, qa=[UP], **kw)[2]
+
+
+def test_the_upload_is_noted_as_soon_as_its_step_is_done(page, notes):
+    """A visit that stops at a question further on leaves a draft without that step."""
+    steps = ("Resume Upload", *ONE_FILE)
+    ctx = SimpleNamespace(resume_pdf=Path("/x/Resume_A_DE.pdf"), qa=[UP], row={"id": "1"})
+    a, _ = at(page, bar(0, steps=steps))
+    a.from_the_start(page), a.prepare(page, ctx)
+    assert not notes.exists()  # chosen, but not saved yet
+    at(page, bar(0, steps=ONE_FILE), a)
+    a.from_the_start(page), a.prepare(page, ctx)
+    assert "Resume_A_DE" in notes.read_text()
+
+
+@pytest.mark.parametrize("buttons, pressed", [
+    ("<a href='#' id=head onclick='window.hit = this.id'>Login</a>|<input type=button id=own value='Returning user' onclick='window.hit = this.id'>", "own"),
+    ("|<input type=button id=own value='Sign In' onclick='window.hit = this.id'>", "own")])
+def test_the_temporary_password_goes_in_by_the_forms_own_button(page, monkeypatch, buttons, pressed):
+    monkeypatch.setattr(accounts, "login", lambda ctx, here: ("alex@example.com", "Secret-1"))
+    monkeypatch.setattr(ats_taleo, "_temporary_password", lambda *a: "Temp-1234")
+    head, own = buttons.split("|")
+    a, snap = at(page, f"<div>{head}</div><label for=u>Username</label><input id=u type=text><label for=p>Password</label><input id=p type=password>{own}")
+    a._first_sign_in(page, snap, SimpleNamespace(row={"id": "1", "url": URL, "company": "Acme"}, qa=[]), ats_taleo.site(URL), None)
+    assert page.evaluate("window.hit") == pressed and page.input_value("#u") == "alex@example.com" and page.input_value("#p") == "Temp-1234"

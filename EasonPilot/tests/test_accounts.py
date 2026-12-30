@@ -623,6 +623,11 @@ HEADER = '''<form><a href="#top" id=head>Sign In</a><label for=u>Email</label><i
     (HEADER % ("Password", "Sign In"), "below"),
     (HEADER.replace("Sign In", "Register") % ("Choose password", "Create Account"), "below"),
     ("<form><button type=button id=only>Log in</button><label for=u>Email</label><input id=u><label for=p>Password</label><input id=p type=password></form>", "only"),  # none below it
+    # Schneider: "Login" in the header, "Returning user" and "New user" under the boxes
+    ("<form><a href='#' id=head>Login</a><p>Returning user</p><label for=u>Username</label><input id=u><label for=p>Password</label><input id=p type=password>"
+     "<input type=button id=own value='Returning user'><a href='#'>Forgot your password?</a><input type=button id=new value='New user'></form>", "own"),
+    ("<form><a href='#' id=tab>Returning user</a><label for=u>Username</label><input id=u><label for=p>Password</label><input id=p type=password>"
+     "<input type=button id=own value='Log in'></form>", "own"),
 ])
 def test_the_link_in_the_header_is_not_the_forms_own_button(page, html, go):
     """One form around the whole page. Its header's "Sign In" only opened the page again: "wrong password"."""

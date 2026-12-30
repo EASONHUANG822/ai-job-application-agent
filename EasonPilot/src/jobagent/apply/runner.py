@@ -15,6 +15,7 @@ import threading
 import time
 import traceback
 import webbrowser
+from collections import Counter
 from calendar import monthrange
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -43,7 +44,8 @@ log = logging.getLogger("jobagent")
 
 # "它有在线测评的话，你就停下来标记一下，然后直接跳过"
 ASSESSMENT = "这家要做在线测评，留给本人做：前面的都填好、存成草稿了，登录进去做完测评就能交"
-MAX_STEPS = 25   # pages plus waits for slow pages / refreshes (J&J ran out at 12); stuck pages are caught separately
+SAME_PAGE = 8    # times Next is pressed on one page, others in between: two pages that send each other back were followed to the last step
+MAX_STEPS = 45   # pages plus waits for slow pages / refreshes (J&J ran out at 12; Taleo reads every page twice, and Mercedes-Benz had nine); stuck pages are caught separately
 # Anything not submitted goes on the manual-apply list and is never retried automatically,
 # so a job you apply to by hand can't be applied to again by the agent.
 STAGE = {"submitted": "applied", "skip": "skip", "blocked": "manual", "unconfirmed": "manual", "failed": "manual"}
@@ -1750,6 +1752,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
             # Freeman's page is one big form, so nothing of its posting was kept: "Pay Rate: $25 per hour" is in the one on file
             ctx.profile = {**ctx.profile, "posted_pay": pay}
         last_sig, stuck, reloads, empty_waits, relooks, redrawn, rereads, left = None, 0, 0, 0, 0, "", 0, 0
+        turns: Counter = Counter()  # how often each page was left, and sent
         thanked = False  # the page "Next" was pressed on had such words itself
         while True:  # Workday's "Something went wrong, refresh the page" can break a click mid-step: reload, go on
             try:
@@ -1853,6 +1856,9 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                     if nxt and not sub:
                         sig = (snap.url, getattr(adapter, "page_no", "") or tuple(f["label"] for f in snap.fields))  # Koch puts the error into the label: 20 rounds on one page
                         stuck = stuck + 1 if sig == last_sig else 0
+                        turns[again := re.sub(r"\d+", "#", str(sig)) if snap.errors and not getattr(adapter, "page_no", "") else str(sig)] += 1  # "attempt 3 of 5"
+                        if turns[again] > SAME_PAGE:
+                            raise Failed(f"网页在几页之间来回转，同一页已经过了 {SAME_PAGE} 次：" + "；".join(snap.errors[:2]))
                         if stuck == 1 and not _plain_phone(page, snap):
                             _type_again(page, snap)
                         if stuck >= 2:
@@ -1892,6 +1898,10 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                     if (problems := adapter.check_before_submit(page, ctx)):
                         shot("before-submit")
                         raise Failed("提交前检查没通过，没有提交：" + "；".join(problems))
+                    # before the two checks, which ask the model each time; page_no: the pages of one step (Avature)
+                    turns[page_now := ("submit", snap.url, getattr(adapter, "page_no", "") or tuple(f["label"] for f in snap.fields))] += 1
+                    if turns[page_now] > 2:
+                        raise Failed("提交按钮点过了，又回到同一页，不再点")
                     adapter.resume_read(page)
                     ahead = None
                     if ctx.reviewer is not None:  # both checks read the same form: ask them at the same time

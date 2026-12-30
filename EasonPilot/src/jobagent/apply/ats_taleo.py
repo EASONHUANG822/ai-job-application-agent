@@ -150,7 +150,10 @@ class Taleo(TaleoForm):
             secret.fill(temporary)
         except PlaywrightError:  # its text would quote the password
             raise Blocked(f"{here.name} 的登录框填不进去") from None
-        click_button(page, next(b for b in snap.buttons if re.match(r"(?i)^(log|sign) ?in$", caption(b))))
+        if page.evaluate(accounts._FORMS_JS).get("signin"):  # Schneider's says "Returning user", and its header has a "Login"
+            accounts._press(page, "in-go")
+        else:
+            click_button(page, next(b for b in snap.buttons if re.match(r"(?i)^(log|sign) ?in$", caption(b))))
         settle(page, 4000)
 
     def _new_password(self, page: Page, ctx, here: accounts.Site) -> None:

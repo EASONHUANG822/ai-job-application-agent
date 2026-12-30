@@ -204,7 +204,8 @@ _FORMS_JS = r"""() => {
   const out = {};
   const mark = (e, name) => { if (e) e.setAttribute('data-ja-acc', name); return !!e; };
   // the one below the password first: Freeman's whole page is one form, and the "Sign In" of its header, a link, comes before the
-  // form's own button. Pressing it only opened the same page again, "the password doesn't work" (SuccessFactors, 2026-12-28)
+  // form's own button. Pressing it only opened the same page again, "the password doesn't work" (SuccessFactors, 2026-12-28).
+  // Schneider's own button says "Returning user", and the page's header has a "Login" (Taleo, 2026-12-30)
   const press = (scope, rx, after) => [...scope.querySelectorAll('button, input[type="submit"], input[type="button"], [role="button"], a')]
     .filter((b) => vis(b) && rx.test((b.innerText || b.value || b.getAttribute('aria-label') || '').trim()))
     .sort((a, b) => !(after.compareDocumentPosition(a) & 4) - !(after.compareDocumentPosition(b) & 4));
@@ -212,7 +213,9 @@ _FORMS_JS = r"""() => {
     const s = box(old), names = [...s.querySelectorAll('input')].filter((i) => ['text', 'email', '', 'tel'].includes(i.type) && vis(i));
     mark(old, 'in-pass');
     mark(names.find((i) => MAIL.test(words(i)) && !AGAIN.test(words(i))) || names[0], 'in-mail');
-    const b = press(s, /^(sign|log) ?(in|on)$/i, old)[0] || press(s, /^(continue|submit|next)$/i, old)[0];
+    const under = (b) => old.compareDocumentPosition(b) & 4, own = press(s, /^(sign|log) ?(in|on)$/i, old), send = press(s, /^(continue|submit|next)$/i, old);
+    const back = press(s, /^returning user$/i, old).filter((b) => under(b) && b.tagName !== 'A' && b.getAttribute('role') !== 'tab');
+    const b = own.find(under) || back[0] || own[0] || send[0];
     out.signin = mark(b, 'in-go');
   }
   if (fresh) {

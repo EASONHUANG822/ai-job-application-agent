@@ -206,9 +206,9 @@
       return { scope: jazz, members: Array.from(jazz.querySelectorAll('.resumator-questionnaire-checkbox')), key: '|' + (jazz.dataset.jaId || tagId(jazz, 'g')) };
     }
     // ApplicantStack too
-    const stacked = type === 'checkbox' && input.matches('.inputcheck') && input.closest('[data-ja-named]');
+    const stacked = type === 'checkbox' && input.closest('[data-ja-named]');
     if (stacked) {
-      return { scope: stacked, members: Array.from(stacked.querySelectorAll('input.inputcheck')), key: '|' + (stacked.dataset.jaId || tagId(stacked, 'g')) };
+      return { scope: stacked, members: Array.from(stacked.querySelectorAll('input[type="checkbox"]')), key: '|' + (stacked.dataset.jaId || tagId(stacked, 'g')) };
     }
     // Oracle's boxes have no name: without their row, every box of the section was one question
     const row = !input.name && input.matches('.input-row__hidden-control') && input.closest('.input-row');

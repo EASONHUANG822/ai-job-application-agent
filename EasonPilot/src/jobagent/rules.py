@@ -95,6 +95,7 @@ _ATS = [
     ("icims", r"[?&]icims=1\b|\.jibeapply\.com/"),  # Jibe: iCIMS's career pages on the employer's domain
     ("avature", r"/(?-i:JobDetail|FolderDetail)(/|\?jobId=)"),  # An employer, EA, IBM; Taleo writes jobdetail.ftl
     ("eightfold", r"[?&]ats=eightfold\b"),
+    ("phenom", r"^[^#]*[?&]ats=phenom(?![\w-])"),  # its own form on the employer's address, marked by the finder
     ("teamtailor", r"[?&]ats=teamtailor\b"),  # on the employer's own address the finder marks it; nothing else in the link tells
     ("pinpoint", r"^https?://[^/?#]+/[a-z]{2}(-[a-z]{2})?/postings/[0-9a-f]{8}-[0-9a-f-]{27}"),
 ]

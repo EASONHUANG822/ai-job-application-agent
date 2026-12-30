@@ -416,9 +416,9 @@ def test_refill_looks_beyond_the_known_boards_first(monkeypatch, tmp_path):
     monkeypatch.setattr(manager, "ready", lambda b, plan=None: left[0])
     assert manager._refill() == 0
     names = [Path(c[0]).name for c in ran]
-    assert names == ["boards.py", "more_boards.py", "find_jobs.py", "tag.py", "big_list.py", "ask_ahead.py"] and ran[1][1:] == ["--fresh"]
+    assert names == ["boards.py", "more_boards.py", "fronts.py", "find_jobs.py", "tag.py", "big_list.py", "ask_ahead.py"] and ran[1][1:] == ["--fresh"] and ran[2][1:] == []
     left[0] = 5  # 不够 200：整个翻一遍，四小时内只翻一次
-    assert manager._refill() == 0 and ran[7][1:] == ["--sites", "0"] and manager._refill() == 0 and ran[13][1:] == ["--fresh"]
+    assert manager._refill() == 0 and ran[8][1:] == ["--sites", "0"] and ran[9][1:] == ["--whole"] and manager._refill() == 0 and ran[15][1:] == ["--fresh"]
 
 
 def test_the_public_data_set_is_read_once_a_day(monkeypatch, tmp_path):

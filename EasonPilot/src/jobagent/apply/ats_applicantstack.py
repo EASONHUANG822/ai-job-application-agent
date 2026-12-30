@@ -1,11 +1,35 @@
 """ApplicantStack (<employer>.applicantstack.com/x/detail/<id>): one page of table rows, no account."""
 from __future__ import annotations
 
+import contextlib
 import re
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from .ats_tidy import TidyAdapter
+
+REFUSED = re.compile(r"please (?:correct|fix) the (?:(?:following|highlighted) )?(?:(?:submission|form) )?errors?\b", re.I)
+# what stands after these words: the list under them, or the text up to the first question. Never the form: its lists and the applicant's data went into the reason
+_WRONG = r"""(e, says) => {
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT), rx = new RegExp(says, 'i');
+  let before = '', on = false, out = '', list = null;
+  const seen = (x) => !!x && x.getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden';
+  w.currentNode = e;
+  for (let n = w.nextNode(); n && out.length < 300; n = w.nextNode()) {
+    if (list && !list.contains(n)) break;
+    if (n.nodeType === 1) {
+      if (on && n.matches('input:not([type="hidden"]), select, textarea, button, label, legend, fieldset, form, .question, .qtable_q, .qtable')) break;
+      if (on && !list && n.matches('ul, ol')) list = n;
+    } else if (seen(n.parentElement) && !n.parentElement.closest('script, style')) {
+      if (on) { out += ' ' + n.data; continue; }
+      before += n.data.replace(/\s+/g, ' ');
+      const m = rx.exec(before);
+      if (m) { on = true; out = before.slice(m.index + m[0].length).replace(/^[^:•]{0,80}:/, ''); }
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim().slice(0, 300);
+}"""
 
 
 class ApplicantStack(TidyAdapter):
@@ -122,3 +146,26 @@ class ApplicantStack(TidyAdapter):
 
     def form_url(self, page: Page, row) -> str:
         return re.sub(r"/x/detail/", "/x/apply/", page.url.split("?")[0], count=1)
+
+    _page, _stood = None, ""
+
+    def open(self, page: Page, row, ctx, snapshot) -> None:
+        self._page = page
+        super().open(page, row, ctx, snapshot)
+
+    def check_before_submit(self, page: Page, ctx) -> list[str]:
+        self._stood = self._red_list(page)
+        return super().check_before_submit(page, ctx)
+
+    def turned_away(self) -> str:
+        """The form comes back with a red list over it. Beacon Mental Health wanted three references and a supervisor's phone number, none of them
+        starred, and the job stood as unconfirmed."""
+        said = self._red_list(self._page) if self._page else ""
+        return "" if said == self._stood else said  # there before the click: it says nothing about it
+
+    @staticmethod
+    def _red_list(page: Page) -> str:
+        with contextlib.suppress(PlaywrightError):
+            for said in page.get_by_text(REFUSED).filter(visible=True).all():
+                return said.evaluate(_WRONG, REFUSED.pattern) or "网站说有要改的地方，没写是哪里"
+        return ""
