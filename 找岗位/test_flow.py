@@ -124,7 +124,7 @@ def test_a_system_on_hold_is_not_stuck(w, monkeypatch, capsys):
     """Workday 今晚先停：没试填的不算空转，没投成的、挡住几家的也不算。公司自己的网址跳到 Workday 的一样。"""
     ids = [w.job("Direct", ats="workday"), w.job("Failed", board.FAILED, 60, ats="workday"), w.job("Through", trial="12-23 19:41 试填没完成")]
     w.job("Queued", board.QUEUED, 60, ats="workday")
-    w.tried(ids[1], 60, "failed", "Workday 页面上找不到 Apply 按钮"), w.tried(ids[2], 60, "failed", "Workday 页面上找不到 Apply 按钮")
+    w.tried(ids[1], 15, "failed", "Workday 页面上找不到 Apply 按钮"), w.tried(ids[2], 15, "failed", "Workday 页面上找不到 Apply 按钮")
     w.adb.conn.execute("UPDATE attempts SET final_url = 'https://x.wd1.myworkdayjobs.com/a'"), w.adb.commit()
     assert {f["key"][:3] for f in w.found()} == {"没人投", "空转", "没投成", "同一个"}
     assert "以前不算卡着" in run(monkeypatch, capsys, "pause", "workday", (datetime.now() + timedelta(minutes=2)).strftime("%H:%M"), "访问太多") and w.found() == []
