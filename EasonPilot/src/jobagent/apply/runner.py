@@ -1026,6 +1026,29 @@ def _plain_phone(page: Page, snap: forms.Snapshot) -> bool:
     return done
 
 
+_WANTED_PAY = re.compile(r"(?i)^(?!.*\b(current(ly)?|present(ly)?|existing|last|previous(ly)?|prior|past|former|history|recent|final|ending|earned|paid|bonus|were|was|did)\b).*\b(salary|salaries|pay|wages?|compensation|rate|earnings?)\b", re.S)
+
+
+def _plain_pay(page: Page, snap: forms.Snapshot, ctx: ApplyContext) -> bool:
+    """"The field "What are your salary requirements?" contains an invalid value.": "Negotiable" stood in a box that
+    takes a number. The figure goes in, and the record and the last check get what the box shows now."""
+    named = {forms.norm(m) for e in snap.errors for m in re.findall(r'(?i)\bthe field "([^"]{3,300})" contains an invalid value', e)}
+    done = False
+    for f in snap.fields:
+        if f["kind"] not in ("text", "number") or forms.norm(f.get("label")) not in named or not _WANTED_PAY.search(f["label"]) or not (
+                pay := answers.pay_number(f["label"], f.get("value"), ctx.profile) or answers.bare_pay(f["label"], f.get("value"))):
+            continue
+        if forms.fill_field(page, f, pay, lambda v: None):
+            continue
+        page.keyboard.press("Tab")
+        log.info("   「%s」只收数字，填了 %s", f["label"][:50], pay)
+        for q in (*ctx.qa, *ctx.seen):
+            if q.get("label") == f["label"] and q.get("nth", 0) == f.get("nth", 0):
+                q["value"] = pay
+        done = True
+    return done
+
+
 def _called_empty(snap: forms.Snapshot) -> list[str]:
     """Workday lists what is missing in one box at the top. An employer's whole drug policy is one of its "questions": that box is too
     long to be among snap.errors."""
@@ -1881,6 +1904,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                             raise Failed(f"网页在几页之间来回转，同一页已经过了 {SAME_PAGE} 次：" + "；".join(snap.errors[:2]))
                         if stuck == 1:  # both: the page may mind the phone number and call another box empty, and there is no third try
                             _plain_phone(page, snap)
+                            _plain_pay(page, snap, ctx)
                             _type_again(page, snap)
                         if stuck >= 2:
                             detail = snap.errors[:3] or [f"{x[:80]}（网页说是空的）" for x in _called_empty(snap)[:3]] or forms.missing_required(snap.fields)[:3]

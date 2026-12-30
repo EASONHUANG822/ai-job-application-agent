@@ -21,7 +21,7 @@ from pypdf import PdfReader
 
 from .. import config
 from ..llm import LLM
-from ..resume import description, details, knowledge
+from ..resume import description, details, knowledge, job_title
 from ..resume import structured as structured_resume
 from . import resume_fill
 from .forms import _MAJOR_LABEL, CHOICE_KINDS, PAST_EVENT, TEXT_KINDS, _tenant, asks_school, best_option, heard_option, is_empty, major_pick, norm, own_site_option, school_named
@@ -1661,7 +1661,11 @@ def _deterministic(f: dict, profile: dict, row) -> Item | None:
         if len(fits) == 1:
             return Item(f, fits[0], "posting")
     if not f.get("required") and re.search(r"^(desired )?(salary|pay) (range|type)$|^to$", label):
-        # Paylocity's optional "Salary Range [ ] to [ ]" takes amounts only: "Negotiable" there blocks the page
+        # Paylocity's optional "Salary Range [ ] to [ ]" takes amounts only: "Negotiable" there blocks the page.
+        # "From 04/2026 To 07/2026" of a job is no pay: the end of all three internships was to be emptied
+        if label == "to" and re.search(r"^\s*(\d{1,2}\s*/\s*(\d{1,2}\s*/\s*)?\d{2}(\d\d)?|\d{1,2}\s*[.-]\s*(\d{1,2}\s*[.-]\s*)?(19|20)\d\d|(19|20)\d\d(\s*[/.-]\s*\d{1,2}){0,2})\s*$"
+                                       r"|\b(jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\b\.?,? *(\d{1,2},? *)?(19|20)?\d\d\b|^\W*(present|current|now)\b", str(f.get("value") or ""), re.I):
+            return None
         return Item(f, "", "clear" if not is_empty(f) and f["kind"] in TEXT_KINDS else "default")
     if f["kind"] == "checkbox_single" and re.search(r"preferred name", label):
         # ticking it reveals a second "First Name / Last Name" pair that can't be told apart from the legal one
@@ -2021,8 +2025,8 @@ def _experience_by_company(fields: list[dict], row) -> dict[str, Item]:
             continue
         value = f.get("value") if isinstance(f.get("value"), str) else ""
         if m.group(2) in ("job title", "title"):
-            if job.get("title") and norm(value) != norm(job["title"]):
-                out[f["id"]] = Item(f, job["title"], "resume")
+            if (title := job_title(job, f.get("maxlength"))) and norm(value) != norm(title):
+                out[f["id"]] = Item(f, title, "resume")
         elif job.get("bullets"):
             lead = norm(job["bullets"][0])[:40]
             if not norm(value).startswith(lead):

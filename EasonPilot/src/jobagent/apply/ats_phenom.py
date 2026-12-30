@@ -11,10 +11,10 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from .. import config
-from .adapters import Skip, Stalled, Unconfirmed, already_applied_reason, settle
+from .adapters import Skip, Stalled, Unconfirmed, already_applied_reason, entry_problems, settle
 from .answers import _PLACEHOLDER
 from .ats_tidy import TidyAdapter
-from .forms import Snapshot, norm, own_site_option
+from .forms import Snapshot, close_calendars, norm, own_site_option
 
 log = logging.getLogger("jobagent")
 SEQ = re.compile(r"(?i)/job/([A-Z0-9]+)(?:/|$)")  # CUWCUPUS80863EXTERNALENUS
@@ -90,6 +90,15 @@ class Phenom(TidyAdapter):
         did = set(g, 'data-ja-named', '1') || did;
         call(g, 'ja-says-' + g.id, words(l).replace(/[\s*]+$/, ''));
         if (/\*\s*$/.test(words(l)) || l.querySelector('.required') || ticks.some((t) => t.required)) did = set(g, 'aria-required', 'true') || did;
+      }
+      // three times "From" and "To" with nothing to tell the jobs apart (Brooks, 2026-12-30): "Work Experience 2 — To", as everywhere else.
+      // An open calendar's name for its box is "Date picker opened. No date currently selected."
+      for (const e of form.querySelectorAll('[id^="experienceData["], [id^="educationData["]')) {
+        const m = e.matches('input:not([type="hidden"]), select, textarea') && e.id.match(/^(experience|education)Data\[(\d+)\]\.(?:\w+\.)*(\w+)$/);
+        if (!m) continue;
+        const l = form.querySelector(`label[for="${CSS.escape(e.id)}"]`), own = ((l && words(l)) || e.getAttribute('aria-label') || '').replace(/[\s*]+$/, '');
+        const name = { companyName: 'Company', schoolName: 'School or University' }[m[3]] || own;  // "Most recent employer", of the second job as well
+        if (name) call(e, 'ja-entry-' + e.id, `${m[1] === 'education' ? 'Education' : 'Work Experience'} ${+m[2] + 1} — ${name}`);
       }
       // the box for the resume has no name, and LinkedIn's button left the words of its own program beside it. A box for another file isn't it
       const boxes = [...root.querySelectorAll('.resume-upload-wrapper')].filter((w) => w.querySelector('input[type="file"]'));
@@ -206,6 +215,7 @@ class Phenom(TidyAdapter):
         """Beside the phone it only says "should match pattern …", at Viega "Please enter a valid phone number": the same number as digits, or with
         the country's code. Viega's Submit did nothing while that stood there, and the job counted as unconfirmed."""
         wrong = []
+        close_calendars(page)
         for f in snap.fields:
             digits = re.sub(r"^1(?=\d{10}$)", "", re.sub(r"\D", "", str(f.get("value") or "")))  # the country's code has a list of its own
             if f["kind"] not in ("text", "tel") or len(digits) != 10 or not re.search(r"(?i)\b((tele|cell)?phone|mobile|cell(ular)?)\b", f.get("label") or "") \
@@ -232,7 +242,8 @@ class Phenom(TidyAdapter):
                 elif not says["pattern"]:  # nothing marks the box as wrong and the words never go: they only say how to write it
                     box.fill(f["value"])
                     box.press("Tab")
-        return wrong + super().check(page, snap, ctx)
+        numbered = any(re.match(r"(Work Experience|Education) \d+ — ", f.get("label") or "") for f in snap.fields)
+        return wrong + (entry_problems(snap, ctx) if numbered and "resume" in ctx.row.keys() else []) + super().check(page, snap, ctx)
 
     @staticmethod
     def _taken(page: Page, box) -> bool:

@@ -373,6 +373,7 @@
   }
 
   for (const el of root.querySelectorAll('input, select, textarea, [role="combobox"], button[aria-haspopup="listbox"]')) {
+    if (el.closest('.react-datepicker')) continue;  // the list of years in an open calendar was a question of its own: "To" (Brooks, 2026-12-30)
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (tag === 'input' && ['hidden', 'submit', 'button', 'reset', 'image'].includes(type)) continue;
@@ -399,7 +400,7 @@
         const m = members[0];
         const own = ownLabel(m);
         const q = containerLabel(m);
-        const label = own && q && own !== q ? `${q} — ${own}` : own || q;
+        const label = own && q && own !== q && !/^(Education|Work Experience) \d+ — /.test(own) ? `${q} — ${own}` : own || q;
         fields.push({ id: tagId(m), kind: 'checkbox_single', label: stripMarks(label), required: isRequired(m, label, null), value: m.checked, options: [] });
         continue;
       }
@@ -559,7 +560,7 @@
         base.codeField = true;
         base.codeLength = el.maxLength > 0 ? el.maxLength : null;
       }
-      if (el.maxLength >= 60 && ['', 'text'].includes(type)) base.maxlength = el.maxLength;  // short ones are phone parts and codes
+      if ((el.maxLength >= 60 || el.maxLength >= 15 && /\bjob title\b|(^|— )(position )?title$/i.test(base.label || '')) && ['', 'text'].includes(type)) base.maxlength = el.maxLength;  // short ones are phone parts and codes
       if (el.dataset.jaDate) {  // a plain box for a whole date; the adapter has found out how the page wants it written (Cornerstone)
         fields.push({ ...base, kind: 'date_parts', format: el.dataset.jaDate, typed: true, part_ids: [base.id], value: el.value });
         continue;

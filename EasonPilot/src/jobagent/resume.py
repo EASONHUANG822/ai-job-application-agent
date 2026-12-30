@@ -191,6 +191,20 @@ def description(job: dict, maxlength: int | None = None) -> str:
     return "\n".join(lines)
 
 
+_SHORTER = (("Assistant", "Asst."), ("Associate", "Assoc."), ("Department", "Dept."), ("Development", "Dev."), ("Engineering", "Eng."), ("Management", "Mgmt."), ("Technology", "Tech."))
+
+
+def job_title(job: dict, maxlength: int | None = None) -> str:
+    """The title in a box that cuts it off: "Investment Assistant Inte" is stopped by the last check. The usual
+    short forms, as few as it takes; one that still doesn't fit is left as it is, for that check to see."""
+    title = short = job.get("title") or ""
+    for word, brief in _SHORTER:
+        if not maxlength or len(short) <= maxlength:
+            return short
+        short = re.sub(rf"\b{word}\b", brief, short)
+    return short if len(short) <= maxlength else title
+
+
 def knowledge_path(profile: dict | None = None) -> Path | None:
     kb = (profile or config.profile()).get("knowledge_base") or {}
     return config.ROOT / kb["file"] if kb.get("file") else None

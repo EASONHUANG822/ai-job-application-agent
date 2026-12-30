@@ -11,7 +11,7 @@ from datetime import date
 from itertools import takewhile
 
 from .. import config
-from ..resume import description
+from ..resume import description, job_title
 from .forms import _STATES as STATES
 from .forms import _FIELD_AFTER, CHOICE_KINDS, TEXT_KINDS, best_option, broader_majors, names_a_field, norm, own_major, same_school, shared_option, strict_major, strict_option
 
@@ -364,7 +364,7 @@ def home_country(school: dict) -> str | None:
 
 def _work_value(f: dict, base: str, job: dict):
     if _WORK["title"].match(base):
-        return job.get("title")
+        return job_title(job, f.get("maxlength")) or None
     if _WORK["company"].match(base):
         return job.get("company")
     if _WORK["location"].match(base):

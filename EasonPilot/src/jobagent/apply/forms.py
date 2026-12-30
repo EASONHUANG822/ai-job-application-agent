@@ -1833,6 +1833,45 @@ def _write_in_editor(loc, value: str) -> str | None:
     return None if not value.strip() or kept.strip() else "填了，但网站自己那一格还是空的"
 
 
+def close_calendars(page: Page) -> None:
+    """React's date picker opens as soon as the cursor is in its box and stays open over the boxes and the button below it; a press beside it closes it."""
+    if page.evaluate("""() => { const open = !!document.querySelector('.react-datepicker-popper');
+          if (open) document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return open; }"""):
+        page.wait_for_timeout(150)
+
+
+def _another_date(shown: str, value: str) -> bool:
+    """Both can be read, and they are not the same year or month."""
+    if re.fullmatch(r"(19|20)\d\d", value) and re.fullmatch(r"\d{4}", shown):
+        return shown != value
+    return bool((a := iso_date(shown, "month")) and (b := iso_date(value, "month")) and a != b)
+
+
+def _pick_in_calendar(page: Page, loc, value: str) -> None:
+    """A calendar of years that takes no typing: "Start Year" in Phenom's education entries. Twelve years at a time."""
+    year = re.fullmatch(r"\s*((?:19|20)\d\d)\s*", value)
+    if not year or not loc.evaluate("e => !!e.closest('.react-datepicker-wrapper')"):
+        return
+    close_calendars(page)  # the one of the box before lay over the years of this one
+    loc.click(timeout=5000)
+    years = page.locator(".react-datepicker__year-text:visible")
+    if not years.count():
+        page.wait_for_timeout(300)
+    for _ in range(8):
+        shown = [int(t) for t in years.all_inner_texts() if t.strip().isdigit()]
+        if not shown:
+            return
+        if int(year[1]) in shown:
+            one = years.nth(shown.index(int(year[1])))
+            if "--disabled" not in (one.get_attribute("class") or ""):
+                one.click(timeout=5000)
+            return
+        turn = page.locator(f".react-datepicker__navigation--{'previous' if int(year[1]) < shown[0] else 'next'}:visible")
+        if not turn.count() or "--disabled" in (turn.first.get_attribute("class") or ""):
+            return
+        turn.first.click(timeout=5000)
+
+
 def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | None]) -> str | None:
     """Set one field. Returns an error message (instead of raising) when this field can't be set."""
     kind, loc = f["kind"], _loc(page, f["id"])
@@ -1855,18 +1894,36 @@ def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | 
                 value = " ".join(str(value).split("\n"))
             if (t := clock(str(value))) and loc.get_attribute("type") == "time":  # hours for each weekday
                 value = t
+            if picker := loc.evaluate("e => !!e.closest('.react-datepicker-wrapper')", timeout=5000):
+                close_calendars(page)
+                loc.click(timeout=5000)  # it has to be open while the text goes in: it shows what was typed until it closes
             loc.fill(str(value), timeout=8000)
+            if picker:
+                close_calendars(page)  # and what it can't read is gone only then
             if str(value) and not loc.input_value():
                 # Paylocity's "Available to Start" stayed empty and was recorded as filled: once the cursor is in it, it is
                 # the browser's own date box. A box with a mask takes typing only.
                 if loc.get_attribute("type") == "date" and (day := iso_date(str(value), "date")):
                     loc.fill(day, timeout=8000)
                 else:
+                    close_calendars(page)
                     loc.click(timeout=5000)
                     loc.press_sequentially(str(value), delay=30)
+                    if picker:
+                        close_calendars(page)
+                if not loc.input_value():
+                    _pick_in_calendar(page, loc, str(value))
                 loc.blur()
                 if not loc.input_value():
                     return "填了但网页上还是空的"
+            elif picker and _another_date(had := loc.input_value(), str(value)):  # the date that stood there came back
+                _pick_in_calendar(page, loc, str(value))
+                if re.fullmatch(r"\d\d/\d{4}", had) and (month := iso_date(str(value), "month")):
+                    loc.click(timeout=5000)
+                    loc.fill(f"{month[5:]}/{month[:4]}", timeout=8000)  # "April 2026" where the box writes 04/2026
+                    close_calendars(page)
+                if _another_date(loc.input_value(), str(value)):
+                    return f"日历里选不到 {value}（网页上是 {loc.input_value()}）"
         elif kind == "select":
             listed, opt = major_pick(f, value, f.get("options") or [])
             if not listed:

@@ -142,3 +142,70 @@ def test_another_layout_is_left_alone(site):  # noqa: F811
     """A state's job portal has a short form of its own without the box around it."""
     with pytest.raises(Stalled):
         Phenom().prepare(site("<form><label>First name<input></label></form>"), job(row=ROW))
+
+
+# Brooks: three jobs and two schools whose boxes have the same names, and React's calendars. The one of years takes no typing.
+CALENDAR = """<div class="react-datepicker-wrapper"><div class="react-datepicker__input-container"><input type="text" id="%s" value="%s"
+ aria-labelledby="%s-live" onfocus="openIt(this)" onclick="openIt(this)" oninput="YEARS"></div></div>"""
+ENTRIES = """<div class="phenom-form-container"><div class="resume-upload-wrapper"><input type="file"></div><form class="rjsf"><fieldset id="experienceData"><legend>Experience</legend>
+%s</fieldset><fieldset id="educationData"><legend>Education</legend>%s</fieldset><button type="button">Next</button></form></div>
+<script>
+function openIt(e) { const w = e.closest('.react-datepicker-wrapper'); if (w.nextElementSibling) return; let from = 2017;
+  const p = document.createElement('div'); p.className = 'react-datepicker-popper'; p.style = 'position:absolute;z-index:9;background:#fff;width:300px;height:300px'; w.after(p);
+  const draw = () => { p.innerHTML = '<div class="react-datepicker"><button type="button" class="react-datepicker__navigation react-datepicker__navigation--previous">&lt;</button>'
+      + (/Year|education/.test(e.id) ? [...Array(12).keys()].map((i) => '<div class="react-datepicker__year-text' + (from + i > 2027 ? ' react-datepicker__year-text--disabled' : '') + '">' + (from + i) + '</div>').join('')
+        : '<select><option>2026</option></select>') + '</div>';
+    p.querySelector('button').onclick = () => { from -= 12; draw(); };
+    p.querySelectorAll('.react-datepicker__year-text').forEach((y) => { y.onclick = () => { if (!/disabled/.test(y.className)) { e.value = e.dataset.held = y.textContent; p.remove(); } }; }); };
+  draw(); }
+document.addEventListener('mousedown', (ev) => { if (ev.target === document.body) document.querySelectorAll('.react-datepicker-popper').forEach((p) => p.remove()); });
+</script>"""
+
+
+def entries(start=""):
+    def box(kind, n, key, label, value="", years=False):
+        name = f"{kind}Data[{n}].{key}"
+        plain = f'<input type="text" id="{name}" value="{value}" required>'
+        dated = CALENDAR.replace("YEARS", "this.value = this.dataset.held || ''" if years else "") % (name, value, name)
+        return f'<div class="field"><label for="{name}">{label}<span>*</span></label>{dated if "fromTo" in key else plain}</div>'
+    jobs = "".join(f'<fieldset id="experienceData[{n}]">' + box("experience", n, "companyName", "Most recent employer", c) + box("experience", n, "title", "Job Title", "Intern") + box("experience", n, "fromTo.startDate", "From", a)
+                   + box("experience", n, "fromTo.endDate", "To", b) + f'<div class="daterangepicker-checkbox"><input type="checkbox" id="experienceData[{n}].fromTo.currentlyWorkHere"'
+                   ' aria-label="Current Employer?"><span>Current Employer?</span></div></fieldset>' for n, (c, a, b) in enumerate([("Acme", "04/2026", "07/2026"), ("Beta", "06/2024", "09/2024")]))
+    schools = "".join(box("education", n, "schoolName", "School or University", s) + box("education", n, "fromTo.startDate", "Start Year", start, True)
+                      + box("education", n, "fromTo.endDate", "End Year", "2027") for n, s in enumerate(["Example University", "Other University"]))
+    return ENTRIES % (jobs, schools)
+
+
+def test_every_job_and_school_has_its_own_boxes(site):  # noqa: F811
+    page, a = site(entries()), Phenom()
+    page.focus('[id="experienceData[1].fromTo.endDate"]')  # an open calendar brings a list of years with it, which is no question
+    a.tidy(page)
+    assert not page.evaluate("window.__jaTidyError || ''")
+    names = [f["label"] for f in forms.snapshot(page, a.root).fields if f["kind"] != "file"]
+    assert names == [f"Work Experience {n} — {x}" for n in (1, 2) for x in ("Company", "Job Title", "From", "To", "Current Employer?")] + \
+        [f"Education {n} — {x}" for n in (1, 2) for x in ("School or University", "Start Year", "End Year")]
+
+
+@pytest.mark.parametrize("held, want, now, wrong", [("", "2026", "2026", ""), ("", "2003", "2003", ""), ("2020", "2022", "2022", ""), ("2020", "2028", "2020", "2028"), ("", "2028", "", "空")])
+def test_a_calendar_of_years_is_clicked(site, held, want, now, wrong):  # noqa: F811
+    page, a = site(entries(held)), Phenom()
+    page.evaluate("(v) => document.querySelectorAll('input').forEach((e) => { if (/educationData.*start/.test(e.id)) e.dataset.held = v; })", held)
+    a.tidy(page)
+    fields = {f["label"]: f for f in forms.snapshot(page, a.root).fields}
+    page.focus('[id="educationData[0].schoolName"]')
+    page.focus('[id="experienceData[1].fromTo.endDate"]')  # left open, it lies over the next boxes
+    for n in (1, 2):
+        said = forms.fill_field(page, fields[f"Education {n} — Start Year"], want, lambda v: None)
+        assert (wrong in said) if wrong else said is None
+        assert page.input_value(f'[id="educationData[{n - 1}].fromTo.startDate"]') == now
+    a.check(page, forms.snapshot(page, a.root), job(row=ROW))
+    assert not page.locator(".react-datepicker-popper").count()
+
+
+def test_the_end_of_a_job_is_no_pay_range():
+    """"To" with "07/2026" in it was taken for the second half of "Salary Range [ ] to [ ]", and the ends of three internships were to be emptied."""
+    from jobagent.apply.answers import _deterministic
+    of = lambda value: _deterministic({"id": "f1", "label": "To", "kind": "text", "value": value, "required": False}, config.profile(), None)  # noqa: E731
+    assert of("07/2026") is None and of("Jul 2026") is None and of("2026") is None
+    assert of("Negotiable") is None or of("Negotiable").basis == "clear"
+    assert of("60000").basis == "clear"
