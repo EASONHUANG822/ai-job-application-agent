@@ -238,15 +238,15 @@ def sponsorship_offer(posting: str) -> str:
 
 
 _PER = r"(?P<per%d>hour|hr|year|yr|annum)\b|(?P<ly%d>hourly|annually|annual(?=\s*(?:$|\n|[.,;)]|(?:base )?(?:salary|pay|compensation|wage)))|yearly)\b"
-_AMOUNT = r"\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?(?:\s*(?:-|–|—|to|and)\s*\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?)?"
+_AMOUNT = r"\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?(?:(?:\s*USD(?=\s*(?:-|–|—|to|and)\s*(?:(?:USD|US)?\s*\$|[\d,.]+\s*k?\s*USD)))?\s*(?:-|–|—|to|and)\s*(?:(?:USD|US)\s*(?=\$))?\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?)?"  # "USD $75,000 to USD $102,000"
 # "$23.00 per hour", "$23 - $25 an hour", "$90,000–$110,000 annually"; or the other way round, "Hourly rate: $23.00"
 _PAID = (re.compile(rf"(?i){_AMOUNT}(?:\s*USD)?\s*(?:/|\(|per |an? |paid )?\s*(?:{_PER % (1, 1)})"),
          re.compile(rf"(?i)\b(?:(?P<ly1>hourly|annual|yearly)|(?P<per1>hour|year))\b[^$.\n]{{0,60}}{_AMOUNT}"))
 # also as a heading with the figures on the lines below: "Hourly Pay Range\n$27\n—\n$34 USD" (Greenhouse), "Hiring Range\n------\n$16.00 - $18.00"
 # , "The annual salary for this role is USD $21.37 - $28.84" (INITECH)
 _PAY_RANGE = re.compile(r"(?i)\b(?:(?:(?:pay|salary|compensation|wage|hiring)(?: rate)? (?:range|scale|band)|hourly (?:[\w']+ ){0,2}(?:pay|rate)|(?:salary|pay) for (?:this|the) (?:role|position) is)\b"
-                        r"(?:[^$.\d]|U\.S\.|(?<!\d)\d(?!\d)){0,60}|(?:salary|compensation)\b[\s*:_-]{0,12})\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?\s*(?:-|–|—|to)\s*"
-                        r"\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?(?![\d.,]*\d)")
+                        r"(?:[^$.\d]|U\.S\.|(?<!\d)\d(?!\d)){0,60}|(?:salary|compensation)\b[\s*:_-]{0,12})\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?(?:\s*USD(?=\s*(?:-|–|—|to)\s*(?:(?:USD|US)?\s*\$|[\d,.]+\s*k?\s*USD)))?\s*(?:-|–|—|to)\s*"
+                        r"(?:(?:USD|US)\s*(?=\$))?\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?(?![\d.,]*\d)")
 # the same line says it is something else: "$200.00 - $250.00/day", "Weekly pay range", "range for the sign-on bonus"
 _NOT_BASE_PAY = re.compile(r"(?i)\b(days?|daily|diem|(bi-?)?week(s|ly)?|(semi-?)?month(s|ly)?|shifts?|sessions?|credits?|semesters?|terms?|stipends?|bonus(es)?|sign-?on|signing|"
                            r"housing|relocation|allowances?|commissions?|equity|project|class|course|visit)\b")
@@ -256,7 +256,7 @@ _LIKELY = {"hour": (7, 300), "year": (20_000, 400_000)}   # not a stipend, a bon
 # "Undergraduate: $23.15-$29.18 / Graduate: $39.07-$40.22", "Masters $27–33 per hour": the applicant is a master's student
 _MASTERS = re.compile(r"(?i:\b(?:master'?s?|(?<!under[ -])grad(?:uate)?s?)\b)|(?<!, )\bM\.?S\.?\b")
 _ANY_LEVEL = re.compile(r"(?i:\b(?:master'?s?|(?:under[ -]?)?grad(?:uate)?s?|freshm[ae]n|sophomores?|juniors?|seniors?|bachelor'?s?|ph\.?\s?d|doctora\w+|associate'?s)\b)|\b[BM]\.?S\.?\b")
-_NEXT_LEVEL = re.compile(r"[\s*•·;,|/-]*(?P<who>[^$\n]{2,60})\s*\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?\s*(?:-|–|—|to)\s*\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?")
+_NEXT_LEVEL = re.compile(r"[\s*•·;,|/-]*(?P<who>[^$\n]{2,60})\s*\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?(?:\s*USD)?\s*(?:-|–|—|to)\s*(?:(?:USD|US)\s*(?=\$))?\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?")
 
 
 # "$25.00 - $35.00 for undergraduates and …", "$22.75/hour undergrad; $25/hour grad" (Strada); in "$25/hour/ Graduate: $40/hour" it names the next one
@@ -348,12 +348,15 @@ def pay_number(label: str, value, profile: dict) -> str:
 
 def bare_pay(label: str, value) -> str:
     """"$23 per hour" for a box that takes a number only: 23. "" when it isn't one figure by
-    the hour, or the question asks for another period."""
+    the hour or the year, or the question asks for another period."""
     figures = re.findall(r"\d[\d,]*(?:\.\d+)?", str(value or ""))
     if not re.search(r"(?i)\b(salary|pay|wages?|compensation|rate)\b", label or "") or re.search(
             r"(?i)\b(annual\w*|year(ly)?|yr|per annum|p\.\s?a\b|(semi-?|bi-?)?month(ly)?|(bi-?)?week(ly)?|dai?ly|day|range|current(ly)?|present|existing|recent|history|past|former|last|previous|prior|"
             r"starting|ending|final|bonus|thousands?)\b", label):
         return ""
+    if len(figures) == 1 and re.search(r"(?i)(\bper |/ ?|\ba )(year|annum)\b|\b(annually|yearly)\b", str(value)) and not re.search(
+            r"(?i)\b(hours?|hourly|hrs?|hrly|rate|mo|mos|months|weeks|days|period|frequency|k|years)\b|\$\s?k\b", label) and float(figures[0].replace(",", "")) >= 1000:
+        return figures[0].replace(",", "").removesuffix(".00")  # "$88500 per year" under a bare "Salary Expectations"
     return figures[0] if len(figures) == 1 and re.search(r"(?i)(\bper |/ ?|\ban )(hour|hr)\b|\bhourly\b", str(value)) else ""
 
 
@@ -2327,10 +2330,10 @@ _PLACEHOLDER = re.compile(r"(?i)^\s*((please )?(select|choose)( (one|an? option|
 _OTHER_FOLLOWUP = re.compile(r"(?i)^if you (selected|answered|chose|picked)\W{0,3}other\b")
 
 
-_ADDRESS_1 = re.compile(r"^(street )?address line 1$|^street address$|^street$")
+_ADDRESS_1 = re.compile(r"^(street )?address line 1$|^(street )?address 1$|^street address$|^street$")
 # the street alone only when the apartment has a box of its own: "Current Home Address" above "Address Line 2"
 _HOME_ADDRESS = re.compile(r"^((current|present|permanent|home|mailing|residential|street) )*address$")
-_ADDRESS_2 = re.compile(r"^address line 2|^(apt|apartment|suite|unit)\b")
+_ADDRESS_2 = re.compile(r"^address line 2|^street address line 2\b|^(street )?address 2\b(?!.*\b(city|town|state|province|zip|postal|code|country|county|years?|from|to|since|dates?|previous|prior|former|different)\b)|^(apt|apartment|suite|unit)\b")  # Hexion: "Street Address", "Street Address 2"
 _NO_NAME = {"university", "college", "institute", "school"}  # all that some sites read of the school in the resume
 
 

@@ -446,8 +446,13 @@ class Box:
         return m[1] if (m := pattern.search(self.body)) else None
 
 
-@pytest.mark.parametrize("moves_on", [True, False])
-def test_teamtailor_opens_the_link_it_was_sent(page, monkeypatch, moves_on):
+ON = "https://careers.acme.com/jobs/708927-supply-chain-intern/applications/verify_email/tok123"
+
+
+@pytest.mark.parametrize("moves_on, onward, pressed", [(True, "", True), (False, "", True), (False, ON, True),  # A link, and it was left there
+                                                       (False, "https://evil.example/jobs/708927-supply-chain-intern/applications/verify_email/tok123", False),
+                                                       (False, ON.replace("708927", "7089271"), False)])
+def test_teamtailor_opens_the_link_it_was_sent(page, monkeypatch, moves_on, onward, pressed):
     """MacLean-Fogg's second posting: "Please click the verification link in the email to complete your application"."""
     link = "https://careers.acme.com/jobs/708927-supply-chain-intern/applications/confirm_email/tok123?candidate_uuid=1&amp;x=2"
     box = Box("https://careers.acme.com/privacy-policy https://careers.acme.com/jobs/7089271-other/applications/confirm_email/bad "
@@ -458,12 +463,13 @@ def test_teamtailor_opens_the_link_it_was_sent(page, monkeypatch, moves_on):
 
     def confirm(route):
         opened.append(route.request.url)
-        route.fulfill(content_type="text/html", body=f"<h1>Confirm your application</h1><button onclick=\"{go}\">Complete application</button>" + (f"<script>setTimeout(() => {{ {go} }}, 500)</script>" if moves_on else ""))
+        route.fulfill(content_type="text/html", body="<h1>Confirm your application</h1>" + (f"<a href='{onward}' onclick=\"{go}; return false\">Complete application</a>" if onward else
+                                                               f"<button onclick=\"{go}\">Complete application</button>") + (f"<script>setTimeout(() => {{ {go} }}, 500)</script>" if moves_on else ""))
     page.route("**/confirm_email/**", confirm)
     a, ctx = Teamtailor(), SimpleNamespace(profile=config.profile())
     snap = at(page, a, HELD, "<h1>Verify your email</h1>")
     try:
-        assert a.finish_by_mail(page, snap, ctx, None) and a.is_success(forms.snapshot(page, None))
+        assert a.finish_by_mail(page, snap, ctx, None) and a.is_success(forms.snapshot(page, None)) is pressed
     finally:
         page.unroute("**/confirm_email/**")
     assert opened == ["https://careers.acme.com/jobs/708927-supply-chain-intern/applications/confirm_email/tok123?candidate_uuid=1&x=2"]

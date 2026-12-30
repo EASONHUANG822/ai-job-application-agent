@@ -355,12 +355,19 @@ def _said(page: Page, site: Site, before: set[str]) -> str:
     return "\n".join([_errors(page, site), *sorted(_lines(page) - before)])[:5000]
 
 
+# "Current employee? Apply here" beside "New Applicant? Apply here": the link itself says the same in both
+_HERE = re.compile(r"(?i)^\W*apply here\b")
+_STAFF = re.compile(r"(?i)(?<!not )(?<!not a )(?<!not an )(?<!not a current )(?<!not an existing )(?<!not current )(?<!not currently an )\b(?:(?:current|existing|active|internal) )?(?:employees?|associates?|team members?|staff|colleagues?|internal (?:applicants?|candidates?))"
+                    r"(?: (?:of|at) (?:[\w&.'’-]+ ?){1,4}| only)?\W*(?:(?:please|can|may|should|must) )*$")
+_BEFORE_JS = """e => { const r = document.createRange(); r.setStart(document.body, 0); r.setEndBefore(e); return r.toString().replace(/\\s+/g, ' ').slice(-120); }"""
+
+
 def _follow(page: Page, rx: re.Pattern) -> bool:
     """Press the link, tab or button with these words ("Create an account", "Sign in")."""
     for loc in page.locator('a, button, [role="tab"], [role="link"], [role="button"], input[type="button"]').filter(visible=True).all():
         try:
             t = " ".join((loc.inner_text(timeout=1000) or loc.get_attribute("aria-label") or loc.get_attribute("value") or "").split())
-            if t and len(t) < 60 and rx.match(t) and not loc.get_attribute("data-ja-acc"):
+            if t and len(t) < 60 and rx.match(t) and not loc.get_attribute("data-ja-acc") and not (_HERE.match(t) and _STAFF.search(loc.evaluate(_BEFORE_JS))):
                 look = lambda: (page.url, page.locator('input[type="password"]:visible').count())  # noqa: E731
                 before = look()
                 _click(page, loc, 8000)
@@ -582,11 +589,15 @@ def _own_value(f: dict, profile: dict):
 _NARROWEST = re.compile(r"(?i)\bonly\b.*\b(appl(y|ied)|this|specific)\b|\b(this|the) (job|position|application|vacancy) only\b|"
                         r"\bexclusively for (the )?(jobs?|positions?|vacanc(y|ies))\b.*\b(appl(y|ied|ying))\b")  # An employer; the other choice is its talent pool
 _WIDER = re.compile(r"(?i)\bnot (only|exclusively|just|limited)\b|\btalent (pool|community|network)\b|\bothers?\b|\bfuture\b|\bsimilar\b|\balso\b|\badditional\b|\bincluding\b|\bas well\b")
+# "Only L&P recruiters managing jobs I apply to (this section is not recommended and limits your chances of being considered for other L&P jobs)"
+_LIMITS = r"(?:limits?|reduces?|lowers?|limiting|reducing) your (?:chances?|opportunit(?:y|ies))(?: (?:of being|to be) considered)?(?: for (?:any |all )?(?:other|future|similar|additional) (?:[\w&'’-]+ ){0,3}?(?:jobs?|positions?|roles?|openings?|vacancies|opportunities))?"
+_ADVICE = re.compile(rf"(?i)\(\s*(?:(?:choosing |selecting )?(?:this|the) (?:section|option|choice|setting)(?: is)? )?(?:(?:is )?not recommended(?: by (?:the |our )?[\w&]+)?(?:,? (?:and|as|because|since)(?: it)? {_LIMITS})?|(?:this |it |which )?{_LIMITS})\s*\.?\s*\)")
 
 
 def narrowest(option: str) -> bool:
     """This choice lets the profile be used for the applicant's own applications and nothing else."""
-    return bool(_NARROWEST.search(option)) and not _WIDER.search(option)
+    said = _ADVICE.sub(" ", option)
+    return bool(_NARROWEST.search(said)) and not _WIDER.search(said) and not re.match(r"(?i)\W*(any|all|every)\b", said)  # "All recruiters (choosing only jobs you apply to is not recommended)"
 
 
 def fill_new_account(page: Page, ctx, site: Site, address: str, password: str, every: bool = True) -> None:

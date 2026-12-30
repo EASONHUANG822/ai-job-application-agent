@@ -510,6 +510,7 @@ def test_newer_registration_page_is_filled_with_the_least(page):
     page.goto(SF)
     site = SuccessFactors().site(page, ctx)
     assert site.create_link.match("Don't have an account yet?") and site.create_link.match("Create an account")
+    assert site.create_link.match("Apply here") and not site.create_link.match("Current Employees Apply Here") and not site.create_link.match("Apply")  # CalPortland
     page.set_content(NEWER)
     assert not SuccessFactors().account_in_form(page)  # two password boxes, but this is the registration, not the application
     accounts.fill_new_account(page, ctx, site, MAIL, SECRET)
@@ -593,11 +594,14 @@ def test_workdays_password_box_error_does_not_quote_the_password(page, monkeypat
 
 def test_the_narrowest_use_of_the_profile():
     """Its talent pool, or only the jobs applied for."""
-    for own in ("exclusively for positions for which I am actively applying.", "Only recruiters managing jobs I apply to", "This application only"):
+    for own in ("exclusively for positions for which I am actively applying.", "Only recruiters managing jobs I apply to", "This application only",
+                "Only L&P recruiters managing jobs I apply to (this section is not recommended and limits your chances of being considered for other L&P jobs)"):  # Leggett & Platt
         assert accounts.narrowest(own), own
     for wide in ("in addition for other suitable positions and inclusion in the BMW Group Talent Pool", "exclusively for positions for which I am applying and for the Talent Pool",
                  "not exclusively for positions for which I am actively applying, but also for the Talent Pool", "not only for the position I applied to, but also for other positions",
-                 "Exclusively for positions within the Group, including those I have not applied for", "exclusively for positions I applied for and future openings", "Any recruiter worldwide"):
+                 "Exclusively for positions within the Group, including those I have not applied for", "exclusively for positions I applied for and future openings", "Any recruiter worldwide",
+                 "Any L&P recruiters worldwide (choosing this option is highly recommended by the company)", "Only recruiters managing jobs I apply to (and other jobs in the Group)",
+                 "Only recruiters managing jobs I apply to, and future openings (not recommended)"):
         assert not accounts.narrowest(wide), wide
 
 

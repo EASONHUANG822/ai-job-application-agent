@@ -1544,6 +1544,8 @@ def test_apartment_goes_in_line_2_or_else_line_1(monkeypatch):
         {"1": "123 Main St, Apt 4B", "c": "Baltimore City"}
     assert got(f("1", "Address Line 1"), f("2", "Address Line 2")) == {"1": "123 Main St", "2": "Apt 4B"}
     assert got(f("1", "Current Home Address"), f("2", "Address Line 2"), f("3", "Email Address")) == {"1": "123 Main St", "2": "Apt 4B"}  # An employer
+    assert got(f("1", "Street Address"), f("2", "Street Address 2")) == {"1": "123 Main St", "2": "Apt 4B"}  # The apartment stood in both
+    assert got(f("1", "Street Address"), f("2", "Street Address Line 2")) == got(f("1", "Street Address"), f("2", "Address 2")) == {"1": "123 Main St", "2": "Apt 4B"}
     assert got(f("1", "Current Home Address")) == {}, "one box may want all of it"
     others = [f("4", "Address"), f("5", "Home Address"), f("6", "Mailing Address"), f("7", "Address Line 2")]  # an employer's, a contact's
     assert "4" not in (g := got(f("1", "Current Home Address"), f("2", "Address Line 2"), *others)) and "5" not in g and "6" not in g and g["1"] == "123 Main St"

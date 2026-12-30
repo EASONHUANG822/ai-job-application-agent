@@ -118,7 +118,14 @@ class Teamtailor(TidyAdapter):
             raise Blocked(f"点了提交，但要点网站发来的邮件里的链接才算交上；{MAIL_WAIT} 秒内没有收到这封邮件，申请没有交上：收到后请本人点一下，不要重投")
         page.goto(html.unescape(url), wait_until="domcontentloaded", timeout=45000)
         settle(page, 5000)  # "If you are not automatically redirected, please click the button below to complete your application"
-        done = page.get_by_role("button", name=re.compile(r"^\s*complete application\s*$", re.I)).locator("visible=true")
+        words = re.compile(r"^\s*complete application\s*$", re.I)
+        done = page.get_by_role("button", name=words).locator("visible=true")
+        # Primergy's is a link. Only one that stays with this posting
+        onward = re.compile(rf"(?i)^https://{re.escape(host)}(?:/[a-z]{{2}}(?:-[a-z]{{2}})?)?/jobs/{number}(?!\d)[^/?#]*/applications/verify_email/")
+        there = page.get_by_role("link", name=words).locator("visible=true")
+        with contextlib.suppress(PlaywrightError):  # it may be leaving the page just now
+            if not done.count() and there.count() == 1 and onward.match(str(there.evaluate("e => e.href", timeout=3000) or "")):
+                done = there
         if "/confirm_email/" in page.url and done.count() == 1:
             dismiss_cookies(page, snapshot(page, None))
             with contextlib.suppress(PlaywrightError):  # it may be leaving the page just now

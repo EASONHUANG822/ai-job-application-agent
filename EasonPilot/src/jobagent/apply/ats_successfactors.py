@@ -26,8 +26,9 @@ log = logging.getLogger("jobagent")
 
 DOMAINS = ("successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu", "sapsf.cn", "ns2cloud.com")  # the last: an employer
 
-# the newer sign-in page asks "Don't have an account yet?" instead of offering "Create an account"
-_CREATE = re.compile(accounts.Site.create_link.pattern + r"|(?i:^\W*don.t have an account( yet)?\W*$)")
+# the newer sign-in page asks "Don't have an account yet?" instead of offering "Create an account"; CalPortland's
+# says "New Applicant? Apply here", and "Current Employees Apply Here" in its menu, which isn't this
+_CREATE = re.compile(accounts.Site.create_link.pattern + r"|(?i:^\W*(don.t have an account( yet)?|apply here)\W*$)")
 
 # error lines of the account page; its help text about passwords is not one of them
 _ERRORS_JS = """() => [...document.querySelectorAll('[id^="fbclc_"][id$="_error"], [id*="visibility_options_error"], .rcmErrorMessage, .globalMessageError, .gigya-error-msg-active, [id*="errorMsg" i]')]

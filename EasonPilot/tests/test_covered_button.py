@@ -120,6 +120,43 @@ def test_usercentrics_is_closed_whatever_it_offers(page, where, buttons, hit):
     assert page.evaluate("window.sent") == 1
 
 
+TRUSTARC = """<div id="truste-consent-track" role="dialog" aria-modal="true" aria-label="Cookie Consent Banner" style="position:fixed;inset:0;background:#0008;z-index:9">
+  Continued use of this website means you consent to all cookies. %s</div><script>
+  document.querySelectorAll('#truste-consent-track button').forEach((x) => x.onclick = () => { window.hit = x.id; x.parentElement.style.display = 'none'; });</script>"""
+
+
+@pytest.mark.parametrize("buttons, hit", [
+    ('<button id="truste-consent-button" style="display:none">Accept All</button><button id="truste-consent-required" style="display:none">Only Strictly Necessary</button>'
+     '<button id="truste-show-consent">Cookies Settings</button><button id="truste-consent-close">Close</button>', "truste-consent-close"),
+    ('<button id="truste-consent-button">Accept All</button><button id="truste-consent-required">Only Strictly Necessary</button><button id="truste-consent-close">×</button>',
+     "truste-consent-required")])
+def test_trustarcs_banner_is_closed_too(page, buttons, hit):
+    page.set_content("<button onclick='window.made = 1'>Create an account</button>" + TRUSTARC % buttons)
+    accounts._click(page, page.locator("button", has_text="Create"), timeout=700)
+    assert page.evaluate("[window.hit, window.made]") == [hit, 1]
+    assert adapters.deny_usercentrics(page) is False
+    page.set_content("<button onclick='window.made = 1'>Create an account</button>" + TRUSTARC % '<button id="truste-consent-button">Accept All</button>')
+    with pytest.raises(PlaywrightError):  # nothing but yes: not ours to press here
+        accounts._click(page, page.locator("button", has_text="Create"), timeout=700)
+
+
+# Nothing in sight says no. The × is "accept all", and "Decline All" comes with "Cookies Settings"
+SETTINGS = TRUSTARC % ('<button id="truste-consent-button" class="trustarc-acceptall-btn" aria-label="close">×</button><button id="truste-consent-reject-all" style="display:none">Reject All</button>'
+                       '<button id="truste-show-consent">Cookies Settings</button>') + """<div id=prefs style="display:none;position:fixed;inset:0;background:#fff;z-index:10">
+  <button class="submit">Submit Preferences</button>%s</div><script>
+  document.getElementById('truste-show-consent').onclick = () => setTimeout(() => { document.getElementById('prefs').style.display = 'block'; }, 300);
+  document.querySelectorAll('#prefs button').forEach((x) => x.onclick = () => { window.hit = x.innerText; for (const i of ['prefs', 'truste-consent-track']) document.getElementById(i).style.display = 'none'; });</script>"""
+
+
+def test_no_is_said_behind_cookies_settings(page):
+    page.set_content("<button onclick='window.made = 1'>Create an account</button>" + SETTINGS % '<button class="btn trustarc-declineall-btn submit">Decline All</button>')
+    accounts._click(page, page.locator("button", has_text="Create"), timeout=700)
+    assert page.evaluate("[window.hit, window.made]") == ["Decline All", 1]
+    page.set_content("<button onclick='window.made = 1'>Create an account</button>" + SETTINGS % "" + "<script>window.hit = null</script>")
+    assert adapters.deny_usercentrics(page) is False  # no way to say no: nothing is agreed to
+    assert page.evaluate("window.hit") is None
+
+
 def test_create_an_account_under_it_is_pressed_too(page):
     page.set_content("<button onclick='window.made = 1'>Create an account</button>" + WINDOW % ("usercentrics-cmp-ui", "usercentrics-cmp-ui", "<button>OK</button>"))
     accounts._click(page, page.locator("button", has_text="Create"), timeout=700)

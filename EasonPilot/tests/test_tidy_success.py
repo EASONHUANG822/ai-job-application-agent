@@ -18,6 +18,13 @@ def test_the_words_over_the_form_are_no_confirmation(words):
     assert Paycor().is_success(snap(words))
 
 
+def test_paycors_own_confirmation_page_counts_whatever_the_employer_wrote_on_it():
+    """Sent, and taken for unsure. All 53 confirmed applications ended on this address."""
+    words, done = "We appreciate your interest in joining the team and the effort you put into your application.", "https://recruitingbypaycor.com/career/ShowConfirmation.action"
+    assert Paycor().is_success(snap(words, url=done)) and Paycor().is_success(snap(words, url=done + "?x=1"))
+    assert not Paycor().is_success(snap(words)) and not Paycor().is_success(snap(words, "Submit", url=done))
+
+
 def test_teamtailor_goes_by_its_address():
     there = "https://x.teamtailor.com/jobs/1-a/applications/00000000-0000-0000-0000-000000000000/thanks"
     assert Teamtailor().is_success(snap("", "Submit application", url=there))

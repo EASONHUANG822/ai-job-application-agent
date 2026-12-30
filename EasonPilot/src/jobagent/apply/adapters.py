@@ -231,6 +231,58 @@ def dismiss_cookies(page: Page, snap: Snapshot) -> None:
     close_cookie_window(page)
 
 
+_SAYS_YES = re.compile(r"(?i)\b(accept|agree|allow|consent|enable|ok|okay|got it)\b")
+_ONLY_NEEDED = re.compile(r"(?i)\b(only|without|not|don.t|reject|decline|deny)\b|\b(accept|allow) (strictly )?(required|necessary|essential)( cookies)?\W*$")
+_REFUSE_ALL = re.compile(r"^\s*(decline|reject) all( cookies)?\s*$", re.I)  # the flag apart: the browser knows no (?i)
+# what lies over the page at five points: marked before the settings are opened, put away afterwards when it is new and theirs
+_OVER_PAGE_JS = """(away) => {
+  let left = 0;
+  for (const [x, y] of [[.5, .5], [.25, .3], [.75, .3], [.25, .7], [.75, .7]]) {
+    let top = null;
+    for (let e = document.elementFromPoint(innerWidth * x, innerHeight * y); e && e !== document.body && e !== document.documentElement; e = e.parentElement)
+      if (getComputedStyle(e).position === 'fixed' || e.matches('dialog')) top = e;
+    if (!top) continue;
+    if (!away) top.setAttribute('data-ja-over', '');
+    else if (!top.hasAttribute('data-ja-over') && /truste|trustarc|\bcookies?\b/i.test(top.outerHTML.slice(0, 20000)) && !top.querySelector('input[type="text"], input[type="email"], input[type="file"], input[type="password"], textarea')) {
+      left++;
+      if (away === 'hide') top.style.setProperty('display', 'none', 'important');
+    }
+  }
+  return left;
+}"""
+
+
+def _no_behind_settings(page: Page, more) -> bool:
+    """Open TrustArc's settings and press "Decline All", on the page or in the frame it uses on other sites. Without one the settings
+    are put away again, with nothing agreed to: left open they lie over a page whose narrow bar was in nobody's way."""
+    page.evaluate(_OVER_PAGE_JS, "")
+    more.click(timeout=3000)
+    pressed = False
+    for _ in range(8):
+        page.wait_for_timeout(500)
+        for where in [page, *(f for f in page.frames if f != page.main_frame)]:
+            try:
+                if where is not page and not re.search(r"(?i)truste|trustarc", f"{where.url} {where.frame_element().get_attribute('class')} {where.frame_element().get_attribute('id')}"):
+                    continue
+                no = where.locator("button.trustarc-declineall-btn:visible" if where is page else "a:visible, button:visible").filter(has_text=_REFUSE_ALL)
+                if no.count():
+                    no.first.click(timeout=2000)
+                    pressed = True
+                    break
+            except PlaywrightError:
+                continue  # a frame still loading
+        if pressed:
+            break
+    page.wait_for_timeout(500 if pressed else 0)
+    if page.evaluate(_OVER_PAGE_JS, "look"):
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        page.evaluate(_OVER_PAGE_JS, "hide")
+    if not pressed:
+        log.info("   Cookie 设置里没有“全部拒绝”，收起来了，什么都没同意")
+    return pressed
+
+
 def deny_usercentrics(page: Page) -> bool:
     """An employer: Usercentrics lays its cookie window over the page some seconds after it has loaded, from inside a
     shadow root, where the page reader doesn't look. For visitors from the U.S. it may have nothing to refuse, only "OK". True if a window was closed."""
@@ -241,6 +293,19 @@ def deny_usercentrics(page: Page) -> bool:
                 b.first.click(timeout=3000)
                 page.wait_for_timeout(500)
                 return True
+        # TrustArc does the same, with a dark layer over the page. No, else its
+        # "Close". Theirs shows neither: the × there is "accept all", and no is said behind "Cookies Settings"
+        for b in (page.locator(f"#truste-consent-track #truste-consent-{x}:visible") for x in ("reject-all", "required", "close")):
+            if b.count():
+                said = " ".join(" ".join((b.first.inner_text(timeout=1000), *(b.first.get_attribute(x) or "" for x in ("aria-label", "title")))).split())
+                if _SAYS_YES.search(said) and not _ONLY_NEEDED.search(said):
+                    continue  # each site words them itself: "Accept and close" on the ×
+                b.first.click(timeout=3000)
+                page.wait_for_timeout(500)
+                return True
+        more = page.locator("#truste-consent-track:visible #truste-show-consent:visible")
+        if more.count() and page.evaluate("() => { const e = document.documentElement, first = !e.hasAttribute('data-ja-truste'); e.setAttribute('data-ja-truste', ''); return first; }"):  # once on a page
+            return _no_behind_settings(page, more.first)
     except PlaywrightError as e:
         log.info("   Cookie 窗口没关掉：%s", str(e).splitlines()[0][:120])
     return False

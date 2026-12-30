@@ -17,6 +17,10 @@ from jobagent.apply.answers import UNKNOWN
     ("Salary range: $90,000 – $110,000 annually", ("100000", "year")),
     ("The annual base salary is $95k - $120k.", ("107500", "year")),
     ("Between $90 - $121k per year", ("105500", "year")),
+    ("the salary range for this role is USD $75,000 to USD $102,000 annually.", ("88500", "year")),  # The upper end was typed
+    ("Pay: $27.65 USD - $33.65 USD per hour", ("31", "hour")),
+    ("Salary range: US $90,000 - US $110,000 a year", ("100000", "year")),
+    ("Pay Range: $20.00 USD - $30.00 USD", ("25", "hour")),
     ("Interns earn $30 per hour ($62,400 per year).", ("30", "hour")),
     ("$27.50 per hour", ("27.50", "hour")),
     ("$30 per hour with a $250 monthly housing stipend", ("30", "hour")),

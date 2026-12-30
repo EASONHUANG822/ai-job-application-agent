@@ -5,6 +5,7 @@ The pages were first described in atsfill's docs/adapters/paycor.md (github.com/
 from __future__ import annotations
 
 import logging
+import re
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -17,6 +18,9 @@ from .forms import Snapshot
 
 log = logging.getLogger(__name__)
 CAREER = "https://recruitingbypaycor.com/career/"
+_WENT_WRONG = re.compile(r"(?i)\berror (has )?(occurred|while|processing)|\b(an|unexpected|server|system|internal) error\b|\bwent wrong\b|\bnot (been |yet )*(submitted|received|processed|accepted|completed?)\b|"
+                         r"\b(unable to|could ?n.t|could not|cannot|can.t) (be )?(process|submit|complet|accept|sav|receiv)\w*|\bsession (has )?(expired|timed out)|\b(please|and) try again\b|\b(service|page|site|temporarily) (is )?unavailable\b|"
+                         r"\balready (applied|submitted|been submitted)\b")
 LOAD_SECONDS, UPLOAD_SECONDS = 45, 70  # it gives an upload up after 60 itself
 # its script has run, or the page is complete and it never will (ten looks after that)
 _DRAWN_JS = """() => { const own = window.gnewton_fieldsMap || {};
@@ -149,6 +153,11 @@ class Paycor(TidyAdapter):
       }
       for (const b of root.querySelectorAll('#saveBtn')) did = set(b, 'role', 'button') || did;
       return did;"""
+
+    def is_success(self, snap: Snapshot) -> bool:
+        """The page after it, whatever the employer wrote there: "We appreciate ... the effort you put into your application"."""
+        there = urlsplit(snap.url).path.endswith("/ShowConfirmation.action") and self.submit_button(snap) is None
+        return there and bool(snap.text.strip()) and not snap.errors and not _WENT_WRONG.search(snap.text) or super().is_success(snap)
 
     def start_url(self, row) -> str:
         """m=t: Paycor's own layout. Without it the page goes on to the employer's site, which shows this one in a frame."""

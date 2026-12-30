@@ -176,7 +176,9 @@ def test_a_gpa_box_gets_the_number_alone(monkeypatch, label, said, typed):
 @pytest.mark.parametrize("label, said, typed", [
     ("Desired Salary", "$23 per hour", "23"), ("Salary Desired", "$22.50/hour", "22.50"), ("Desired Annual Salary", "$23 per hour", ""), ("Desired Salary", "$20-$25 per hour", ""),
     ("Desired Salary", "Negotiable", ""), ("Current salary", "$23 per hour", ""), ("Desired Salary", "$60,000", ""), ("Hours per week", "23 per hour", ""), ("Desired monthly pay", "$23 per hour", ""),
-    ("Desired Biweekly Pay", "$23 per hour", ""), ("Most recent salary", "$23 per hour", ""), ("Desired pay in thousands", "$23 per hour", "")])
+    ("Desired Biweekly Pay", "$23 per hour", ""), ("Most recent salary", "$23 per hour", ""), ("Desired pay in thousands", "$23 per hour", ""),
+    ("Salary Expectations", "$88500 per year", "88500"), ("Salary Expectations", "$88,500 annually", "88500"), ("Hourly rate expected", "$88500 per year", ""),
+    ("Desired monthly pay", "$88500 per year", ""), ("Desired pay in thousands", "$88500 per year", ""), ("Salary Expectations", "$75,000 - $102,000 per year", "")])
 def test_a_box_for_numbers_only_gets_the_hourly_figure(label, said, typed):
     """"$23 per hour" was an "Invalid number."."""
     assert answers.bare_pay(label, said) == typed
