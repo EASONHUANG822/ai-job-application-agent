@@ -286,3 +286,58 @@ def test_school_year_jobs_near_home_are_found_and_kept(wants):
     assert [j["title"] for j in m.sift(near, wants, PLAN, get)[0]] in (["Data Co-Op"], ["Data Intern"])
     far = [{**near[0], "url": "https://job-boards.greenhouse.io/far/jobs/1", "company": "Far", "location": "Boston, MA"}]
     assert not m.sift(far, wants, PLAN, get)[0]
+
+
+# 官网链接要跟着 freehire 那一跳拿的几个系统
+
+
+class Hop:
+    """freehire 的“去官网”链接：只回一个要跳去的地址。"""
+    def __init__(self, to, code=302): self.headers, self.status_code, self.asked = {"location": to} if to else {}, code, []
+
+    def get(self, url, **kw):
+        assert kw["allow_redirects"] is False
+        self.asked.append(url)
+        return self
+
+
+@pytest.mark.parametrize("system, to, url", [
+    ("paycor", "https://recruitingbypaycor.com/career/JobIntroduction.action?clientId=8a7&id=8b1&utm_source=freehire.me", "https://recruitingbypaycor.com/career/JobIntroduction.action?clientId=8a7&id=8b1"),
+    ("applicantpro", "https://acme.applicantpro.com/jobs/4318668?utm_source=freehire.me", "https://acme.applicantpro.com/jobs/4318668"),
+    ("taleo", "https://acme.taleo.net/careersection/7/jobdetail.ftl?utm_source=freehire.me&job=263468&lang=en", "https://acme.taleo.net/careersection/7/jobdetail.ftl?job=263468&lang=en"),
+    ("teamtailor", "https://careers.acme.com/jobs/1-data-intern?utm_source=freehire.me", "https://careers.acme.com/jobs/1-data-intern?ats=teamtailor"),
+    ("teamtailor", "https://acme.na.teamtailor.com/jobs/1", "https://acme.na.teamtailor.com/jobs/1"),
+    ("avature", "https://careers.acme.com/job/1", ""),        # 认不出是哪种系统，投不了
+    ("paycor", "http://recruitingbypaycor.com/career/x", ""),  # 不是 https
+    ("paycor", "", "")])
+def test_the_hop_gives_the_employers_own_link(monkeypatch, system, to, url):
+    monkeypatch.setitem(m.NAP, "freehire", 0)
+    monkeypatch.setattr(m.http, "session", lambda **kw: Hop(to))
+    assert m.hop("https://freehire.me/api/v1/go/x?src=web", system) == url
+
+
+def test_a_refused_hop_stops_and_says_so(monkeypatch):
+    monkeypatch.setitem(m.NAP, "freehire", 0)
+    monkeypatch.setattr(m.http, "session", lambda **kw: Hop("", 429))
+    with pytest.raises(m.Stopped):
+        m.hop("https://freehire.me/api/v1/go/x", "paycor")
+
+
+def test_systems_that_need_the_hop_are_found_filtered_first_and_read(wants, monkeypatch):
+    """先筛再问：不合要求的不去跳、不去读。官网读不到正文的，按编号读转载；转载也没有就下次再看。"""
+    hits = [{"external_id": f"acme:{n}", "title": t, "company": "Acme", "location": "Boston, MA", "public_slug": f"s{n}", "apply_url": f"https://freehire.me/api/v1/go/s{n}?src=web"}
+            for n, t in ((1, "Data Analyst Intern"), (2, "Registered Nurse Intern"), (3, "Data Scientist Intern"), (4, "Data Engineer Intern"))] + [{"external_id": "acme:5", "title": "Data Intern", "company": "Acme"}]
+
+    def get(site, url, body=None, **p):
+        return {"data": hits if p["source"] == "taleo" and p.get("seniority") and not p["offset"] else [], "meta": {"total": len(hits)}}
+    found = list(m.search("taleo", get=get))
+    assert [j["slug"] for j in found] == ["s1", "s2", "s3", "s4"] and found[0]["url"].startswith("https://freehire.me/")  # 没有链接的不要
+    hops = []
+    monkeypatch.setattr(m, "hop", lambda url, system: hops.append(url) or f"https://acme.taleo.net/careersection/2/jobdetail.ftl?job={url.split('/s')[1][0]}&lang=en")
+    monkeypatch.setitem(m.NAP, "site", 0)
+    monkeypatch.setattr(m.find_jobs, "read_job", lambda j: {"open": None, "jd": JD if j["url"].split("job=")[1][0] == "1" else "", "location": "", "problem": "要浏览器"})
+    copies = {"s3": {"description": " ".join([JD] * 8), "title": "Data Scientist Intern", "company": "Acme", "location": "Boston, MA"}}
+    monkeypatch.setattr(m.http, "get_public_json", lambda url: {"data": copies.get(url.rsplit("/", 1)[1])})
+    new, pages, why = m.sift(iter(found), wants, PLAN)
+    assert [(j["title"], j["url"]) for j in new] == [("Data Analyst Intern", "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=1&lang=en"), ("Data Scientist Intern", "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=3&lang=en")]
+    assert len(hops) == 3 and why["没能核对，下次再看"] == 1 and all(j["jd"] for j in new)

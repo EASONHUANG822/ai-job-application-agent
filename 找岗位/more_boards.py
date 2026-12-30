@@ -45,6 +45,9 @@ FREEHIRE = "https://freehire.me/api/v1/jobs/search"
 SYSTEMS = ("greenhouse", "ashby", "oracle", "paylocity", "breezy", "successfactors", "workday")  # 程序真能自动投的。早就能投，五千多个美国实习从来没从这里找过
 ON_SITE = {"paylocity", "breezy", "successfactors", "oracle"}  # 正文到官网的岗位页上读（find_jobs.read_job），没有现成的接口
 DEEPEST = 9900  # 它最多翻到第 10,000 个；多了就按类别拆成两半问
+# 程序后来打通了，这里一直没问，三千多个美国实习没找过（那天从 Paycor 挑出 70 个新的）。官网链接拼不出来（Avature、Pinpoint 的网址里有岗位名），跟着 freehire 给的“去官网”那一跳拿；
+# Taleo、Cornerstone 的官网要浏览器才显示正文，读 freehire 上的转载，和 Workday 一样。ClearCompany 的（它叫 hrmdirect）是另一种编号，Dayforce 一天投不了几个，都不在这里找
+BY_HOP = ("paycor", "applicantpro", "taleo", "cornerstone", "avature", "pinpoint", "teamtailor")
 NAP = {"freehire": 0.6, "greenhouse": 1.0, "ashby": 1.0, "workday": 6.0, "site": 1.0}  # 问完一次歇几秒
 SITES = 40  # 每次问几家 Workday
 STATE = find_jobs.HERE / "招聘页_workday.json"  # 每家 Workday 上次几点问的
@@ -110,8 +113,10 @@ def search(system: str, days: int | None = None, get=ask):
             for j in d["data"]:
                 if j["external_id"] not in done and not j.get("closed_at"):
                     done.add(j["external_id"])
-                    yield {"ats": system, "company": (j.get("company") or "").strip(), "title": " ".join(j["title"].split()), "url": link(system, j["external_id"]), "location": j.get("location") or "",
-                           "posted": j.get("posted_at") or "", "us": True, "from": "freehire.me 公开职位搜索"}
+                    if system in BY_HOP and not (j.get("apply_url") and j.get("public_slug")):
+                        continue
+                    yield {"ats": system, "company": (j.get("company") or "").strip(), "title": " ".join(j["title"].split()), "url": j["apply_url"] if system in BY_HOP else link(system, j["external_id"]),
+                           "location": j.get("location") or "", "posted": j.get("posted_at") or "", "us": True, "from": "freehire.me 公开职位搜索"} | ({"slug": j["public_slug"]} if system in BY_HOP else {})
             offset += 100
             if offset >= DEEPEST or not d["data"]:
                 break
@@ -237,6 +242,43 @@ def on_site(j: dict) -> dict | None:
     return {**j, "jd": d["jd"], "location": place, "us": not place or bool(here and j.get("us"))}
 
 
+_TAG = re.compile(r"(?<=[?&])utm_\w+=[^&#]*&?")  # freehire 在官网链接后面加的来源标记：留着就和总表里的对不上
+
+
+def hop(url: str, system: str) -> str:
+    """freehire 的“去官网”链接 → 官网链接，只看它要跳去哪里，不跟过去。"""
+    try:
+        r = http.session(retry_429=False).get(url, allow_redirects=False, timeout=20)
+    except requests.RequestException:
+        return ""
+    finally:
+        time.sleep(NAP["freehire"])
+    if r.status_code in (401, 403, 429):
+        raise Stopped(f"freehire 返回 {r.status_code}")
+    to = _TAG.sub("", r.headers.get("location") or "").rstrip("?&")
+    if system == "teamtailor" and to and rules.detect_ats(to) != system:  # 公司自己的网址看不出是哪种系统，?ats= 让程序认出来
+        to += f"{'&' if urlsplit(to).query else '?'}ats=teamtailor"
+        return to if to.startswith("https://") else ""
+    return to if to.startswith("https://") and rules.detect_ats(to) == system else ""
+
+
+def by_hop(j: dict) -> dict | None:
+    """先拿官网链接，再读官网上的正文；读不到的读转载。已经关了是 None。"""
+    if not (url := hop(j["url"], j["ats"])):
+        raise LookupError("没拿到官网链接")
+    j = {**j, "url": url}
+    try:
+        return on_site(j)
+    except LookupError:
+        try:
+            d = jd._copy_detail(http.get_public_json(f"{jd.FREEHIRE}/jobs/{quote(j['slug'])}").get("data") or {})
+        except (requests.RequestException, http.RateLimited, ValueError):
+            d = None
+        if not d:
+            raise
+        return {**j, "jd": d.text, "location": j["location"] or d.location}
+
+
 def site_name(url: str) -> str:
     """招聘网站自己写的公司名（搜索里有的只写了网址 careers.aecc.com）。"""
     try:
@@ -249,6 +291,8 @@ def site_name(url: str) -> str:
 
 def read(j: dict, get=ask) -> dict | None:
     """官网现在的样子：正文、地点、公司名。已经关了是 None。"""
+    if j["ats"] in BY_HOP:
+        return by_hop(j)
     if j["ats"] in ON_SITE:
         return on_site(j)
     if j["ats"] == "workday":  # 正文只读 freehire 上的转载，不去问官网（settings.yaml 的 workday_direct: false）
@@ -284,6 +328,8 @@ def _site(url: str) -> str:
 
 def page_of(j: dict) -> tuple[str, str]:
     """这个岗位在哪个招聘页上：名单里的（ats，board）。"""
+    if j["ats"] in BY_HOP:
+        return j["ats"], j["company"]
     if j["ats"] in ON_SITE:
         return j["ats"], urlsplit(j["url"]).hostname if j["ats"] != "paylocity" else j["company"]
     if j["ats"] == "workday":
@@ -361,7 +407,7 @@ def _grow(pages: dict, source: str) -> int:
     have = {(m["ats"], m["board"].lower()): m for m in old}
     n = 0
     for (ats, name), p in pages.items():
-        if ats in ON_SITE:
+        if ats in ON_SITE or ats in BY_HOP:
             continue
         if m := have.get((ats, name.lower())):
             m["focus"] = m.get("focus", False) or p["focus"]
@@ -407,7 +453,7 @@ def workday_turn(plan: dict, n: int = SITES) -> list[dict]:
 
 def look(days: int | None, sites: list[dict], get=ask):
     """两个来源的全部实习。哪个网站拒绝了，就跳过它，别的照样看。"""
-    for source in (around(get), *(search(system, days, get) for system in SYSTEMS)):
+    for source in (around(get), *(search(system, days, get) for system in SYSTEMS + BY_HOP)):
         try:
             yield from source
         except Stopped as e:
