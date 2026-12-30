@@ -2228,6 +2228,17 @@ def test_a_question_that_counts_student_visas_as_sponsorship():
      "Curricular Practical Training (CPT)), you will require sponsorship in the future to continue working when your current work authorization expires.", False),  # An employer
     ("Will you now or in the future require employer sponsorship for employment authorization (for example, H-1B, O-1, TN), including after the expiration of any "
      "student work authorization such as OPT or CPT?", False),  # Lamb Weston
+    ("Will you now or in the future require sponsorship for employment visa status? (Note: This also includes circumstances where your current work authorization is temporary or "
+     "tied to an educational program-such as F-1 OPT or CPT, and you will eventually require employer sponsorship to continue working. If this applies to you, please answer 'Yes'.)", False),  # Tudor
+    ("Will you require sponsorship? This also includes work authorization that is temporary or tied to an educational program such as F-1 OPT or CPT.", True),
+    ("Will you require sponsorship? This includes circumstances where your work authorization is tied to an educational program such as F-1 OPT or CPT, or you will eventually require "
+     "employer sponsorship.", True),
+    ("Will you require sponsorship? It includes cases where your work authorization is tied to an educational program such as F-1 OPT, and you will eventually require employer "
+     "sponsorship, and it includes CPT.", True),
+    ("Will you now or in the future require \"sponsorship for an immigration-related employment benefit?\" For purposes of this question, it means \u201cthe submission by the Family "
+     "Office to U.S. immigration or consular officials of forms requesting approval of: *an H-1B visa petition, *TN status, *any employment-based visa petition on behalf of an individual in "
+     "F-1, F-2, J-1, L-1, L-2, or any other nonimmigrant visa status, and *\u2018job flexibility benefits\u2019", False),  # OceanX
+    ("Will you require sponsorship, such as a petition on behalf of an individual in H-1B status, or support for F-1 CPT?", True),
     ("2. Will you need Snap to sponsor you for a visa to work legally in the United States, now or in the future (meaning you will need visa sponsorship by an employer in order "
      "to work in the United States)?* * Candidates in F1 OPT/CPT status should answer \"Yes\" to Question 3 when they anticipate they will require sponsorship to continue "
      "employment beyond their OPT/CPT status. Candidates eligible to renew employment authorization without Snap’s sponsorship should answer “No” to Question 2.", False),

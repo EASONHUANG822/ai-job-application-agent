@@ -58,3 +58,34 @@ def test_a_question_the_other_way_round_is_left_alone(p):
     f = field("Yes, I can (F-1 CPT/OPT included)", "No, I require sponsorship", label="Can you work in the U.S. without sponsorship now or in the future?")
     before = _sensitive_conflict(f, "Yes, I can (F-1 CPT/OPT included)", p)
     assert _sensitive_conflict({**f, "options": []}, "Yes, I can (F-1 CPT/OPT included)", p) == before
+
+
+TUDOR = ("(Note: This also includes circumstances where your current work authorization is temporary or tied to an educational program-such as F-1 OPT or CPT, and you will "
+         "eventually require employer sponsorship to continue working. If this applies to you, please answer 'Yes'.)")
+OCEANX = ("For purposes of this question, \u201csponsorship for an immigration-related employment benefit\u201d means \u201cthe submission by the Family Office to U.S. immigration or consular "
+          "officials of forms or supporting documents requesting approval of: *an H-1B visa petition, *an O-1 visa petition, *an E-3 visa petition, *TN status, *any employment-based visa "
+          "petition on behalf of an individual in F-1, F-2, J-1, L-1, L-2, or any other nonimmigrant visa status, and *\u2018job flexibility benefits\u2019 for long-delayed applications.\u201d "
+          "(Please ask us if you are uncertain whether you may need sponsorship.)")
+
+
+@pytest.mark.parametrize("label, note", [("Will you now or in the future require sponsorship for employment visa status?", TUDOR),
+                                         ("Will you now or in the future require \"sponsorship for an immigration-related employment benefit?\"", OCEANX)])
+def test_small_print_about_a_later_petition_goes_by_the_employer(p, label, note):
+    """F-1 named as where somebody stands who needs the employer later, not as sponsorship itself: No where none is offered, Yes where it is."""
+    f = field("Yes", "No", label=label, note=note)
+    assert _sensitive_conflict(f, "No", p) is None and _sensitive_conflict(f, "Yes", p)
+    p["work_authorization"] |= {"requires_sponsorship_now_or_future": True, "requires_sponsorship_undated": True}
+    assert _sensitive_conflict(f, "Yes", p) is None and _sensitive_conflict(f, "No", p)
+
+
+VESTWELL = ("If you require visa-based work authorization (e.g., F-1 CPT/OPT, J-1, or similar) will you be able to obtain and maintain valid work authorization for the full duration "
+            "of the internship without employer sponsorship?")
+
+
+def test_cpt_as_the_permission_the_school_gives(p):
+    """Whether the applicant can get CPT without the employer; Yes was stopped as if CPT were the sponsorship asked about."""
+    f = field("Yes", "No", label=VESTWELL)
+    assert _sensitive_conflict(f, "Yes", p) is None and _sensitive_conflict(f, "No", p)
+    # CPT counted as the sponsorship itself stays what it was
+    f = field("Yes", "No", label="Will you be able to work for the full duration of the internship without employer sponsorship (e.g., F-1 CPT/OPT, H-1B)?")
+    assert _sensitive_conflict(f, "Yes", p) and _sensitive_conflict(f, "No", p) is None

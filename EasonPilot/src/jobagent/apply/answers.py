@@ -425,8 +425,16 @@ _STATUS_WORDS = (r"(?:(?:my|your|the|any|an?|and|or|current|existing|present|ini
 # F-1 or CPT named only as where somebody stands today who "will require company sponsorship in the future", "upon the exhaustion of this
 # status, will be seeking sponsorship for an H1-B": that asks about later, not about F-1. No, unless the posting offers it
 _STATUS_THEN_NEED = re.compile(
+                               # Tudor: "your current work authorization is temporary or tied to an educational program-such as F-1 OPT or CPT, and you will eventually require employer sponsorship"
+                               r"(?i)\b(?:where |if )?(?:your |the )?(?:(?:current|present) )?(?:work |employment )?authori[sz]ation is (?:temporary or )?(?:tied|linked) to an? (?:educational|academic|school|degree) program\b[^?.]{0,12}\b(?:such as|like|e\.g\.,?|including) "
+                               r"(?:(?:f[- ]?1|opt|cpt)\b[\s,/]*(?:(?:or|and) )?){1,4},? ?and (?:you )?will (?:eventually|later|ultimately) (?:require|need) (?:an? )?(?:employer|company)(?:'s|’s)? sponsorship\b|"
+                               # Vestwell: "If you require visa-based work authorization (e.g., F-1 CPT/OPT, J-1, or similar) will you be able to obtain and maintain valid work
+                               # authorization … without employer sponsorship?": CPT is the permission asked about there, and the school gives it
+                               r"\b(?:visa|student)[- ]based (?:work |employment )?authori[sz]ation \([^()?]{0,60}\)(?=,? ?(?:will|would|can|are) you (?:be )?able to (?:obtain|get|secure)\b[^?]{0,140}\bwithout (?:an? )?(?:employer |company |our )?sponsorship\b)|"
+                               # OceanX: sponsorship "means the submission by [the employer] … of forms … requesting approval of … any employment-based visa petition on behalf of an individual in F-1, F-2 …"
+                               r"\bpetitions? on behalf of (?:an |any )?(?:individual|person|employee|worker|candidate|applicant)s? in (?:[a-z]{1,2}-?\d[a-z]?\b[\s,/]*(?:(?:or|and) )?){1,9}|"
                                # Snap: 'Candidates in F1 OPT/CPT status should answer "Yes" … when they anticipate they will require sponsorship to continue employment beyond their OPT/CPT status'
-                               r"(?i)\b(f[- ]?1|opt|cpt)\b[^.?]{0,60}\bshould (?:answer|select|choose) \W?yes\b[^.?]{0,30}\b(?:when|if|only if) (?:they|you) (?:anticipate|expect|believe|think)\b[^.?]{0,20}\b(?:they|you) (?:will|would|may) (?:require|need) (?:(?!(?:f1|opt|cpt|student)\b)\w+ ){0,2}sponsorship\b[^.?]{0,60}\b(?:beyond|after|past) (?:their|your|the) (?:(?:f[- ]?1|opt|cpt)\b[/ ]?)+(?:status|period|employment authori[sz]ation)?|"
+                               r"\b(f[- ]?1|opt|cpt)\b[^.?]{0,60}\bshould (?:answer|select|choose) \W?yes\b[^.?]{0,30}\b(?:when|if|only if) (?:they|you) (?:anticipate|expect|believe|think)\b[^.?]{0,20}\b(?:they|you) (?:will|would|may) (?:require|need) (?:(?!(?:f1|opt|cpt|student)\b)\w+ ){0,2}sponsorship\b[^.?]{0,60}\b(?:beyond|after|past) (?:their|your|the) (?:(?:f[- ]?1|opt|cpt)\b[/ ]?)+(?:status|period|employment authori[sz]ation)?|"
                                r"\b(f[- ]?1|opt|cpt)\b[^?]{0,140}\b(but will (require|need)|in the future will (require|need)|will be seeking)\b[^?]{0,60}\bsponsor|"
                                # An employer: "even if you currently have U.S. employment authorization (for example, through F-1 … (OPT) or … (CPT)), you will require sponsorship in the future"
                                r"\beven if you currently (have|hold)\b(?:(?!sponsor)[^?]){0,120}\b(f[- ]?1|opt|cpt)\b(?:(?!sponsor|\bor (?:you|if)\b)[^?]){0,60}\byou will (require|need) ((employment |work )?visa |employer |company |employment )?sponsorship in the future\b|"
@@ -2082,7 +2090,7 @@ _NO_BECAUSE = re.compile(r"(?i)^\W*no\b.*\b(authori[sz]ation|permit|visa|sponsor
 _CLAIMS_VETERAN = re.compile(r"(?i)\bidentify as (a|one or more)\b.*veteran|\bi am a (protected )?veteran\b")
 
 
-_ABOUT_SELF = re.compile(r"(?i)\b(gender|sex|hispanic|latin[oax]|race|ethnicity)\b")
+_ABOUT_SELF = re.compile(r"(?i)\b(gender|sex|hispanic|latin[oax]|race|ethnicity|racial|ethnic)\b")  # Paylocity: "What is your ethnic/racial identity?"
 _I_AM = r"(i (am|identify as) (an? )?)?"
 _TELLS = re.compile(rf"(no )?{_I_AM}((not|non) )?(of )?(hispanic|latin[oax])\b.*|{_I_AM}(cis(gender)? )?(male|female|man|woman|[mf]$)\b.*|(\w )?{_I_AM}((south ?)?east(ern)? |south )?(asian|chinese)\b.*")
 _HISPANIC = re.compile(r"(?i)\b(hispanic|latin[oax])\b(?!\W+(\w+\W+){0,3}(student|professional|engineer|organi[sz]ation|association|society|institution|serving|conference|network|fund|chamber|applicant)s?\b)")
@@ -2095,7 +2103,7 @@ def _told_unasked(f: dict, value, profile: dict) -> bool:
     label, v = f.get("label") or "", norm(value[0] if isinstance(value, list) and len(value) == 1 else value) if value else ""
     if f.get("required") or f["kind"] not in CHOICE_KINDS or not (m := _ABOUT_SELF.search(label)):
         return False
-    topic = {"gender": "gender", "sex": "gender", "race": "race", "ethnicity": "race"}.get(m[1].lower(), "hispanic_or_latino")
+    topic = {"gender": "gender", "sex": "gender", "race": "race", "ethnicity": "race", "racial": "race", "ethnic": "race"}.get(m[1].lower(), "hispanic_or_latino")
     if not re.search(r"(?i)declin|prefer not", str(profile["eeo"].get(topic) or "")):
         return False
     return bool(_TELLS.fullmatch(v)) or v in ("yes", "no") and bool(_HISPANIC.search(label)) and len(label) < 120  # "Race/Ethnicity - Hispanic or Latino?" as well

@@ -68,6 +68,12 @@
     const wrap = el.closest('label');
     if (wrap && text(wrap)) return labelText(wrap, el);
     if (el.getAttribute('aria-label') && el.getAttribute('aria-label') !== el.dataset.uwHiddenControl) return clean(el.getAttribute('aria-label'));
+    // Paylocity's list of races: its words are a <label> right before the widget that points at nothing, and inside the widget
+    // "Select an Item", later the choice itself, stands nearer
+    // (not a label around a box of its own, nor over two boxes: that is the question before, or a heading)
+    const list = el.closest('[type="dropdown-wrapper"]'), before = list?.previousElementSibling;
+    if (before?.tagName === 'LABEL' && !before.htmlFor && !before.control && !before.querySelector(CONTROL) && list.querySelectorAll('input:not([type="hidden"]), select, textarea').length === 1
+        && text(before)) return text(before);
     // a box followed by its words in a plain <span> (Breezy's text-message consent)
     const next = (el.type === 'checkbox' || el.type === 'radio') && el.nextElementSibling;
     return next && !next.matches(CONTROL) && !next.querySelector(CONTROL) && text(next).length < 600 ? text(next) : '';
