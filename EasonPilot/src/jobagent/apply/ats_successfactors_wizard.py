@@ -96,18 +96,36 @@ def _names_the_employer(step: str, company: str) -> bool:
     return not set(names) <= _STEP_WORDS and words[:len(names)] == names and len(words) > len(names)
 
 
+def about_this_employer(title: str, company: str) -> bool:
+    """A list for the jobs one has had at this very employer: "Snohomish County PUD Work Experience", "Work Experience with Precision / Grey Wolf
+    or Affiliates", "Previous employment with us". Not "Work Experience with other employers"."""
+    if _names_the_employer(title, company):
+        return True
+    if not (said := re.search(r"(?i)\b(?:with|at|for|by)\s+(?:the\s+)?(\S.*)", title or "")):
+        return False
+    if re.match(r"(?i)((our|this) (company|organi[sz]ation|employer)\b|(us|company)\s*($|[/(,:]|(or|and)\b))", said[1]):  # not "with US companies"
+        return True
+    names = [w for w in re.findall(r"[a-z0-9]+", (company or "").lower()) if w != "the"][:1]
+    words = re.findall(r"[a-z0-9]+", said[1].lower())
+    return bool(names) and names[0] not in _STEP_WORDS and words[:1] == names and not {"employer", "employers", "companies"} & set(words[1:2])
+
+
+def had_a_job_here(ctx) -> bool:
+    from ..resume import structured
+    jobs = (structured(ctx.row["resume"]) or {}).get("experience") or []
+    return any(_names_the_employer(f"{j.get('company') or ''} job", ctx.row["company"]) for j in jobs)
+
+
 def _only_this_employer(page: Page, snap: Snapshot, ctx) -> bool:
     """"Snohomish County PUD Work Experience" asks for the jobs one has had at this very employer; the others go into a step of their
     own, "Previous Employment". Without such a step the title is only the employer's way of naming its one list, and the jobs belong there."""
-    from ..resume import structured
     company = ctx.row["company"]
-    if not _names_the_employer(snap.wizard.get("title"), company):
+    if not about_this_employer(snap.wizard.get("title"), company):
         return False
     steps = page.evaluate("() => [...document.querySelectorAll('[ui5-wizard-step]')].map((s) => s.titleText || '')")
-    if not any(re.search(r"(?i)employment|work|experience", s) and not _names_the_employer(s, company) for s in steps):
+    if not any(re.search(r"(?i)employment|work|experience", s) and not about_this_employer(s, company) for s in steps):
         return False
-    jobs = (structured(ctx.row["resume"]) or {}).get("experience") or []
-    if any(_names_the_employer(f"{j.get('company') or ''} job", company) for j in jobs):
+    if had_a_job_here(ctx):
         raise Failed(f"「{snap.wizard['title']}」问的是在本公司干过的经历，简历上有，请自己填这一步")
     return True
 

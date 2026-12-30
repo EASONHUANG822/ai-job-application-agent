@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .models import Posting
-from .rules import detect_ats, job_id
+from .rules import detect_ats, job_id, real_site
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -101,7 +101,7 @@ class DB:
         """Insert or refresh a posting. Returns True if it is new. Pipeline state is never touched."""
         jid, now = job_id(p.url), _now()
         fields = dict(
-            source=p.source, company=p.company, title=p.title, url=p.url, ats=detect_ats(p.url),
+            source=p.source, company=p.company, title=p.title, url=real_site(p.url), ats=detect_ats(p.url),
             category=p.category, locations=json.dumps(p.locations, ensure_ascii=False),
             date_posted=p.date_posted, active=int(p.active), sponsorship=p.sponsorship,
             degrees=json.dumps(p.degrees), terms=json.dumps(p.terms),

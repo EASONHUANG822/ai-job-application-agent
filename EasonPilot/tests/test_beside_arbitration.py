@@ -40,3 +40,41 @@ def test_nothing_is_promised(text):
     "The losing party shall pay the costs. Have you received any disciplinary action in the last 6 months?"])
 def test_a_promise_still_stops(text):
     assert answers.binding_sentences(f"{ARB}\n{text}")
+
+
+GOOD = ["We do not, currently, disclose such information to third parties for their direct marketing purposes. If we change this policy, we will update this provision and provide instructions on how you may "
+        "make a request for such details.",
+        "YOU UNDERSTAND THAT SUBMISSION OF THIS FORM DOES NOT GUARANTEE EMPLOYMENT OR AN INTERVIEW AND DOES NOT REPLACE THE HIRING PROCESS.",
+        "It will not be sold to other companies nor will it be shared with Greystar associates not involved in recruiting, screening, hiring, record-keeping, legal compliance, or human resource management.",
+        "We will not sell or share your personal information.", "Your information will not be sold to third parties.", "The Company does not disclose personal data to other organizations.",
+        "Submission of this application does not constitute an offer of employment.",
+        "We do not discriminate in hiring or employment against any individual on the basis of race, color, gender, national origin, ancestry, religion, physical or mental disability, age, veteran status, "
+        "sexual orientation, gender identity, marital status or any other status protected by law.",
+        "I understand that a false statement, a false answer, an omission or a misleading statement may result in a decision not to hire me, the withdrawal of any offer of employment, or the termination of my "
+        "employment with the Company regardless of when it is discovered.",
+        "I understand that if any false information is given, or any material fact suppressed, I will not be employed, or, if I am already employed when the information becomes known, my employment may be terminated."]
+
+
+@pytest.mark.parametrize("text", GOOD)
+def test_the_employer_s_word_about_itself(text):
+    """Greystar's privacy statement and terms, the four sentences that would have stopped it one after the other."""
+    assert not answers.binding_sentences(f"{ARB}\n{text}")
+
+
+@pytest.mark.parametrize("text", [
+    "We will not disclose your information and you will not disclose ours.", "We do not disclose such information to third parties, nor will the applicant disclose the information of the Company.",
+    "It is not to be disclosed to third parties.", "It shall not be disclosed.", "This information shall not be disclosed to any other companies.", "It will not be sold or disclosed to other companies.",
+    "You will not disclose such information to third parties.", "Such information is not disclosed to third parties by candidates.",
+    "Your information will not be sold to third parties and you will not disclose ours.",
+    "We will not share your information with Competitors nor will Applicant share Company Information with third parties.",
+    "We do not disclose such information to third parties, and all claims must be filed within 6 months.",
+    "If we change this policy, we will update this provision and you will be bound by it.",
+    "If we change this policy, we will update this provision and provide instructions on how you may make a request for arbitration.",
+    "We do not discriminate in hiring, and you will not disclose what you learn.", "We do not discriminate in hiring; I agree not to compete.",
+    "Acme does not discriminate in hiring but claims must be filed within 180 days.", "I shall not discriminate or hire away employees.",
+    "I understand that a false statement may result in a decision not to hire me and that I will not work for a competitor.",
+    "I understand that false information means I will not be hired and I shall pay the costs.", "You will not discriminate, recruit or hire our people.",
+    "I will not hire or solicit any employee of the Company.", "I understand that I will not be employed unless I sign the agreement not to compete.",
+    "Employees shall not recruit, hire or discriminate."])
+def test_a_duty_of_his_beside_it_still_stops(text):
+    assert answers.binding_sentences(f"{ARB}\n{text}")

@@ -1822,12 +1822,25 @@ def clock(v: str) -> str | None:
     return f"{int(m[1]) % 12 + 12 * (m[3].lower() == 'p'):02d}:{m[2] or '00'}" if m else None
 
 
+def _write_in_editor(loc, value: str) -> str | None:
+    """TinyMCE: the words go into the page inside the frame, and the site sends what its own box behind it holds."""
+    body = loc.content_frame.locator("body")
+    body.scroll_into_view_if_needed(timeout=5000)
+    body.fill(value, timeout=8000)
+    kept = loc.evaluate("""(frame) => { const id = frame.id.replace(/_ifr$/, ''), own = window.tinymce && tinymce.get(id);
+      if (own) own.save();
+      const box = document.getElementById(id); return box ? box.value : ''; }""")
+    return None if not value.strip() or kept.strip() else "填了，但网站自己那一格还是空的"
+
+
 def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | None]) -> str | None:
     """Set one field. Returns an error message (instead of raising) when this field can't be set."""
     kind, loc = f["kind"], _loc(page, f["id"])
     try:
         if f.get("ui5") and kind != "combobox":
             return ui5.fill(page, f, value, resolve_file)
+        if f.get("rich"):
+            return _write_in_editor(loc, str(value))
         if kind in TEXT_KINDS:
             if kind in ("date", "month"):
                 value = iso_date(str(value), kind) or value

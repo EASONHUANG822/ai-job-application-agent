@@ -225,7 +225,8 @@
 
   // Toggle-button questions (Ashby Yes/No): >=2 sibling buttons with aria-pressed, plus a hidden checkbox.
   const consumed = new Set();
-  const toggleParents = new Set(Array.from(root.querySelectorAll('button[aria-pressed]')).map((b) => b.parentElement));
+  // not an editor's own Bold and Align left
+  const toggleParents = new Set(Array.from(root.querySelectorAll('button[aria-pressed]')).filter((b) => !b.closest('[role="toolbar"], .tox')).map((b) => b.parentElement));
   for (const parent of toggleParents) {
     const btns = Array.from(parent.querySelectorAll(':scope > button[aria-pressed]')).filter(visible);
     if (btns.length < 2) continue;
@@ -370,7 +371,10 @@
     if (el.closest('#onetrust-consent-sdk') || el.matches('.cookiecheckbox')) continue;  // SuccessFactors' own banner (CRH)
     // An employer's job alerts, ticked beforehand: the adapter switches them off (SuccessFactors._account_boxes)
     if (/^fbclc_(campaignE|e)mailEnabled$/.test(el.id)) continue;
-    if (type !== 'file' && type !== 'radio' && type !== 'checkbox' && hiddenProxy(el)) continue;
+    // An employer's "Job Duties": TinyMCE hides the text box and types into a little page of its own beside it
+    const frame = tag === 'textarea' && el.id && !visible(el) ? document.getElementById(`${el.id}_ifr`) : null;
+    const editor = frame && frame.tagName === 'IFRAME' && visible(frame) && frame.contentDocument && frame.contentDocument.body ? frame : null;
+    if (type !== 'file' && type !== 'radio' && type !== 'checkbox' && !editor && hiddenProxy(el)) continue;
 
     if (tag === 'input' && (type === 'radio' || type === 'checkbox')) {
       const g = groupOf(el);
@@ -465,7 +469,7 @@
       continue;
     }
 
-    if (!visible(el)) continue;
+    if (!visible(el) && !editor) continue;
     // Workday dropdown buttons announce themselves as "Select One Required": that's a caption, not the question
     const own = ownLabel(el);
     // ...and once picked, as "No Required" / "F-1 OPT Required": the current value, not the question
@@ -524,6 +528,8 @@
       const searches = !!real && Array.from(real.options).filter((o) => o.value && !o.selected).length === 0;
       const known = el.dataset.jaOptions ? JSON.parse(el.dataset.jaOptions) : [];  // an adapter has read its list from the page (ats_teamtailor)
       fields.push({ ...base, kind: 'combobox', editable: tag === 'input' && !el.readOnly, options: known, ...(known.length ? { option_count: known.length } : {}), value, ...(searches ? { searches } : {}) });
+    } else if (editor) {
+      fields.push({ ...base, id: tagId(editor), kind: 'textarea', rich: true, value: editor.contentDocument.body.innerText.replace(/\u00a0/g, ' ').trim(), maxlength: null });
     } else if (tag === 'textarea') {
       fields.push({ ...base, kind: 'textarea', value: el.value, maxlength: el.maxLength > 0 ? el.maxLength : null });
     } else if (tag === 'input') {

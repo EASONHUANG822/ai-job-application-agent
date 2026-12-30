@@ -225,6 +225,17 @@ def test_a_step_about_jobs_at_this_very_employer(step, company, own):
     assert wizard._names_the_employer(step, company) == own
 
 
+@pytest.mark.parametrize("title, company, own", [
+    ("Work Experience with Precision / Grey Wolf or Affiliates", "Precision Drilling Corporation", True), ("Snohomish County PUD Work Experience", "Snohomish County PUD", True),
+    ("Previous Employment with us", "Acme", True), ("Employment at our company", "Acme", True), ("Prior Employment with the Company", "Acme", True),
+    ("Work Experience at The Acme Company", "The Acme Company, Inc.", True), ("PREVIOUS EMPLOYMENT WITH US (IF ANY)", "Acme", True),
+    ("Previous Employment", "Precision Drilling Corporation", False), ("Work Experience with other employers", "Other World Computing", False),
+    ("Work Experience with US companies", "Acme", False), ("Work Experience with the company you work for now", "Acme", False),
+    ("Employment for the last 10 years", "Acme", False), ("Work Experience with Acme competitors", "Borealis", False), ("Work Experience", "", False), (None, None, False)])
+def test_a_list_for_jobs_at_this_very_employer(title, company, own):
+    assert wizard.about_this_employer(title, company) == own
+
+
 TITLES = "document.querySelectorAll('[ui5-wizard-step]')"
 
 

@@ -88,6 +88,21 @@ def test_which_button_may_send_the_application(site, html, want):
     assert buttons(*site("ApplicationForm?jobId=7", {"ApplicationForm": html})) == want
 
 
+@pytest.mark.parametrize("at, first, want", [
+    (4, "<button id=3125-save>Save</button>", ("Save", None)), (5, "<button id=3125-save>Save</button>", (None, "Save")), (4, "<button id=keep>Save</button>", (None, None))])
+def test_save_goes_on_to_the_next_page(site, at, first, want):
+    """An employer's fourth step of five has "Save" and "Save as Draft" and nothing that says Next."""
+    form = f"{bar(at, 5)}<form onsubmit='return false'><input type=hidden name=currentStepIndex value=3>{NAME}{first}<button id=3125-partialSave>Save as Draft</button></form>"
+    assert buttons(*site("ApplicationForm?jobId=7", {"ApplicationForm": form})) == want
+
+
+@pytest.mark.parametrize("after, want", [("ApplicationReview", ("Save", None)), ("Success", (None, "Save"))])
+def test_save_in_a_draft_without_a_bar(site, after, want):
+    """The same page in a draft: no bar over it, but the form says that the review comes next."""
+    form = wizard(NAME, after, at=1).replace("<button type=button onclick='sent()'>Continue</button>", "<button id=3125-save>Save</button><button id=3125-partialSave>Save as Draft</button>")
+    assert buttons(*site("ApplicationForm?jobId=7", {"ApplicationForm": form})) == want
+
+
 def click_submit(page, a, ctx, text):
     a.check(page, forms.snapshot(page, None), ctx)
     return runner._submit(page, a, a.submit_button(forms.snapshot(page, None)), ctx, [], [], lambda tag: None)
@@ -708,6 +723,30 @@ def test_a_draft_offered_on_the_posting_is_gone_on_with(site):
 def test_a_draft_on_the_posting_starts_with_the_resume_where_it_can(site):
     page, a, ctx = site("JobDetail/7", {"7": f"<a href='{K}ContinueApplication?folderId=7'>Complete application</a>", "ApplicationMethods": "<label>Resume<input type=file></label>"})
     assert a.handle_auth(page, forms.snapshot(page, None), ctx) is True and page.url.endswith("/ApplicationMethods?folderId=7") and a.drafted
+
+
+def test_a_draft_offered_as_the_form_itself_starts_with_the_resume_too(site):
+    """Its "Complete Application" leads to the fourth step of five. An "Apply" to the same address is no draft."""
+    page, a, ctx = site("JobDetail/7", {"7": f"<a href='{K}ApplicationForm?jobId=7'> Complete Application </a>", "ApplicationMethods": "<label>Resume<input type=file></label>"})
+    assert a.handle_auth(page, forms.snapshot(page, None), ctx) is True and page.url.endswith("/ApplicationMethods?jobId=7") and a.drafted
+    page.set_content(f"<a href='{K}ApplicationForm?jobId=7'>Apply</a>")
+    fresh = adapters.adapter_for("avature", JOB)
+    assert fresh.handle_auth(page, forms.snapshot(page, None), ctx) is not True and not fresh.drafted
+
+
+KNOWN = ("<h1>Thank you for your interest in Acme.</h1><p>Alex, since you have already submitted your personal information, the application process will be simpler. "
+         "After clicking Apply, you'll also have the option to upload an updated resume.</p><a href='{0}ApplicationMethods?jobId=7'>Apply</a><a href='{0}Profile'>My Profile</a>").format(K)
+
+
+@pytest.mark.parametrize("words, goes_on", [(KNOWN, True), (f"<h1>Thank you for applying.</h1><a href='{K}ApplicationMethods?jobId=9'>Apply</a>", False)])
+def test_the_page_that_greets_a_known_applicant_is_gone_through_once(site, words, goes_on):
+    """An employer's second posting: Apply led to a page with an Apply of its own, and the program saw no form."""
+    page, a, ctx = site("ApplicationConfirmation?jobId=7", {"ApplicationConfirmation": words, "ApplicationMethods": "<label>Resume<input type=file></label>"})
+    assert not a.is_success(forms.snapshot(page, None)) or not goes_on
+    assert (a.handle_auth(page, forms.snapshot(page, None), ctx) is True and "/ApplicationMethods" in page.url) == goes_on
+    if goes_on:
+        page.goto(K + "ApplicationConfirmation?jobId=7")
+        assert a.handle_auth(page, forms.snapshot(page, None), ctx) is not True
 
 
 @pytest.mark.parametrize("shown, noted", [("CV / Resume * <b>Resume_Alex_SDE.pdf</b>", 1), ("CV / Resume *", 0)])

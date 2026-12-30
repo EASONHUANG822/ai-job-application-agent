@@ -21,6 +21,8 @@ from .forms import Snapshot, snapshot
 log = logging.getLogger("jobagent")
 
 _VERIFY_FIRST = re.compile(r"(?i)account has been (successfully )?created\.?\s.{0,80}\bverify your e-?mail( address)?\b", re.S)
+_COMPLETE = re.compile(r"^\s*complete( (my|your))? application\s*$", re.I)
+_KNOWN_HERE = re.compile(r"(?i)\balready submitted your personal information\b.{0,400}\bafter clicking apply\b", re.S)
 _MAY_BE_DRAFT = re.compile(r"(?i)\bcontinue your application\b")
 # what a page says itself, without its menus: "Already registered? Log in" can stand above every one
 _OWN_WORDS_JS = """() => { let t = document.body.innerText;
@@ -49,6 +51,7 @@ class Avature(AvatureForm):
     tenant = ""       # "siemens" of siemens.avature.net
     portal = ""       # "externaljobs" of siemens.avature.net/en_US/externaljobs/JobDetail/1
     drafted = False   # went on with an application that was begun earlier
+    applied_again = False  # pressed the Apply of the page that greets an applicant the site knows
     begun_again = False  # from the resume on once more, after the site said there is an account
 
     def already_applied(self, snap: Snapshot) -> str | None:
@@ -68,16 +71,23 @@ class Avature(AvatureForm):
         if super().already_applied(snap) is not None and _MAY_BE_DRAFT.search(snap.text[:3000]):
             return self._go_on_with_draft(page, ctx)
         path = urlsplit(page.url).path
-        if not self.drafted and re.search(r"/JobDetail\b", path) and (link := page.locator('a[href*="/ContinueApplication?"]:visible').first).count():
-            # An employer says so on the posting itself. The draft goes on after the resume, which the last check then misses: give it again
-            draft = link.evaluate("e => e.href")
-            page.goto(draft.replace("/ContinueApplication?", "/ApplicationMethods?"), wait_until="domcontentloaded", timeout=45000)
+        begun = page.locator('a[href*="/ContinueApplication?"]:visible').or_(page.locator('a[href*="/ApplicationForm?"]:visible').filter(has_text=_COMPLETE)).first
+        if not self.drafted and re.search(r"/JobDetail\b", path) and begun.count():
+            # Several employers say so on the posting itself. The draft goes on after the resume, which the last check then misses: give it again
+            draft = begun.evaluate("e => e.href")
+            page.goto(re.sub(r"/(ContinueApplication|ApplicationForm)\?", "/ApplicationMethods?", draft), wait_until="domcontentloaded", timeout=45000)
             settle(page, 1500)
             if re.search(r"/ApplicationMethods\b", urlsplit(page.url).path) and page.locator("input[type=file]").count():
                 self.drafted = True
                 log.info("   网站上有一份上次没交的草稿，从传简历开始重新填")
                 return True
             return self._from_its_first_page(page, draft)
+        if not self.applied_again and not ctx.qa and re.search(r"/ApplicationConfirmation$", path) and _KNOWN_HERE.search(snap.text) and \
+                (again := page.locator("a:visible, button:visible").filter(has_text=re.compile(r"^\s*Apply\s*$")).first).count():
+            self.applied_again = True  # An employer's second posting: a page between Apply and the form, with an Apply of its own
+            again.click(timeout=10000)
+            settle(page, 2500)
+            return True
         if re.search(r"/Error$", path):  # A posting that is still shown, but none of the ways to apply opens
             raise Failed("招聘网站报错（Page not found），这个岗位的申请页打不开，多半已经关了")
         if (re.search(r"(?i)/ApplicationMethods\b", path) or page.locator("form#manualRegisterMethodsForm").count()) and self._sign_in_first(page, ctx, here):  # An employer: /Job-Application

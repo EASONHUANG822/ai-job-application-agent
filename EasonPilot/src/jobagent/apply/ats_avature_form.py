@@ -34,7 +34,7 @@ _PAGE_JS = """() => { const n = document.querySelector('input[name="currentStepI
   return n ? `${location.pathname.split('/').pop()} ${n.value}` : ''; }"""
 _AFTER_JS = """() => { const n = document.querySelector('input[name="currentStepIndex"]'), r = n && n.form && n.form.querySelector('input[name="referer"]');
   try { return new URL(JSON.parse(r.value)).pathname.split('/').pop(); } catch { return ''; } }"""
-_MORE_PAGES = re.compile(r"(?i)^(AdditionalQuestions|Questionnaire|ApplicationForm|Register|Compliance|SelfId|Voluntary|EEO|Review)\w*$")
+_MORE_PAGES = re.compile(r"(?i)^(AdditionalQuestions|Questionnaire|ApplicationForm|ApplicationReview|Register|Compliance|SelfId|Voluntary|EEO|Review)\w*$")
 
 
 # the site's own names for things on the resume
@@ -121,6 +121,8 @@ class AvatureForm(Adapter):
 
     def _where(self, page: Page) -> None:
         self.step, self.after, self.page_no = page.evaluate(_STEPS_JS), page.evaluate(_AFTER_JS), page.evaluate(_PAGE_JS)
+        if re.fullmatch(r"(?i)(application)?review", self.after) and self.page_no.split(" ")[0] == self.after:
+            self.after = ""  # the review itself: nothing comes after it, and its button sends the application
 
     def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
         self._where(page)
@@ -154,7 +156,12 @@ class AvatureForm(Adapter):
                     q.update(value=pay, error=None)
 
     def next_button(self, snap: Snapshot) -> dict | None:
-        return super().next_button(snap) if self._more_to_come(snap) else None
+        if not self._more_to_come(snap):
+            return None
+        # An employer's fourth step of five goes on with "Save", beside a "Save as Draft". In a draft there is no bar: the page after it is the review
+        goes_on = self.step and 0 < self.step[0] < self.step[1] or re.match(r"(?i)(application)?review", self.after)
+        return super().next_button(snap) or (next((b for b in snap.buttons if b["text"] == "Save" and re.fullmatch(r"\d+-save", b.get("dom") or "") and not b.get("overlay")), None)
+                                             if goes_on else None)
 
     def submit_button(self, snap: Snapshot) -> dict | None:
         named = super().submit_button(snap)

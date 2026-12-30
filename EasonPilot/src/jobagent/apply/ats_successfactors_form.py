@@ -50,11 +50,16 @@ def _sent(title: str, text: str) -> bool:
 
 
 # sections of jobs and schools: how many rows each has, and its Add button and rows tagged for the calls below
-_ROWS_JS = """() => { const out = {};
+_JOB_LISTS_JS = """() => [...document.querySelectorAll('.rcmFormSection')].filter((s) => s.querySelector('.addRowButton'))
+  .map((s) => ((s.querySelector('.rcmFormSectionTitle') || {}).innerText || '').trim())
+  .filter((name) => !/education/i.test(name) && /employment|work|experience/i.test(name))"""
+
+# "here": titles of the lists for jobs at this very employer (_here)
+_ROWS_JS = """(here) => { const out = {};
   for (const s of document.querySelectorAll('.rcmFormSection')) {
     const add = s.querySelector('.addRowButton'), title = s.querySelector('.rcmFormSectionTitle');
     const name = ((title && title.innerText) || '').trim();
-    const kind = /education/i.test(name) ? 'edu' : /employment|work|experience/i.test(name) ? 'work' : '';
+    const kind = (here || []).includes(name) ? 'here' : /education/i.test(name) ? 'edu' : /employment|work|experience/i.test(name) ? 'work' : '';
     if (!add || !kind || out[kind] !== undefined) continue;
     s.setAttribute('data-ja-rows', kind);
     out[kind] = s.querySelectorAll('[id$=":_rowNum"]').length;
@@ -336,12 +341,23 @@ class SuccessFactorsForm(Adapter):
             if (kind and want[kind] or _PRESENT.match(f["label"])) and f["kind"] in ("text", "textarea") and f.get("value"):
                 page.locator(f'[data-ja-id="{f["id"]}"]').first.fill("", timeout=5000)
 
+    def _here(self, page: Page, ctx) -> list[str]:
+        """Precision Drilling asks for "Work Experience with Precision / Grey Wolf or Affiliates" first and for "Previous Employment" after it.
+        The applicant's three jobs were opened in the first, as if they had been there. Where it is the only list, the jobs belong in it."""
+        lists = page.evaluate(_JOB_LISTS_JS)
+        here = [name for name in lists if wizard.about_this_employer(name, ctx.row["company"])]
+        if not here or len(here) == len(lists):
+            return []
+        if wizard.had_a_job_here(ctx):
+            raise Failed(f"「{here[0][:80]}」问的是在本公司干过的经历，简历上有，请自己填这一段")
+        return here
+
     def _own_rows(self, page: Page, ctx) -> bool:
         """As many rows of jobs and schools as the resume has. The site read three jobs and one of the two schools."""
-        want, changed = resume_targets(ctx), False
-        for kind, n in page.evaluate(_ROWS_JS).items():
+        want, changed, here = {**resume_targets(ctx), "here": 0}, False, self._here(page, ctx)
+        for kind, n in page.evaluate(_ROWS_JS, here).items():
             for _ in range(20):
-                if not want[kind] or n == want[kind]:
+                if not want[kind] and kind != "here" or n == want[kind]:
                     break
                 section = page.locator(f'[data-ja-rows="{kind}"]').first
                 if n < want[kind]:
@@ -350,8 +366,8 @@ class SuccessFactorsForm(Adapter):
                     section.locator('[title="Delete Row"]').last.click(timeout=8000)
                 page.wait_for_timeout(500)
                 _still(page)
-                if (now := page.evaluate(_ROWS_JS).get(kind)) == n:
-                    raise Failed(f"{'工作' if kind == 'work' else '教育'}经历的行数改不了（现在 {n} 行，简历上 {want[kind]} 条）")
+                if (now := page.evaluate(_ROWS_JS, here).get(kind)) == n:
+                    raise Failed(f"{'教育' if kind == 'edu' else '工作'}经历的行数改不了（现在 {n} 行，简历上 {want[kind]} 条）")
                 n, changed = now, True
         return changed
 

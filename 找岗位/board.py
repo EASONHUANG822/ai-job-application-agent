@@ -116,8 +116,10 @@ class Board:
 
     def add(self, j: dict) -> bool:
         """加入新岗位，或刷新已有岗位的资料。不动已有岗位的状态。返回是不是新的。"""
+        from jobagent.rules import real_site  # 用的时候才读：这个文件也单独当网页跑
         t = now()
         info = {k: j.get(k) or "" for k in ("category", "company", "title", "location", "url", "ats", "site", "source", "stage", "note", "problem")}
+        info["url"] = real_site(info["url"])  # 甲骨文的测试网站换成正式的：投到那里公司收不到
         info |= {"posted": j.get("posted") or 0, "fit": j.get("fit"), "applied_before": int(bool(j.get("applied"))), "checked_at": t}
         if j.get("jd"):
             info["jd"] = j["jd"]  # 这次没读到，就留着以前读到的

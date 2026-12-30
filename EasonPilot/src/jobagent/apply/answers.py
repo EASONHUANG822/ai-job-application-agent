@@ -1064,6 +1064,53 @@ _SURVEY_NOTICE = re.compile(r"(?i)^\W*(?:whatever your decision,? it will not be
 _WORDS_OF_SURVEY = frozenset("a accordance all and any applicable assist be by confidence confidential confidentially consistent considered decisions employment equal file files for hiring in is kept law laws "
                              "maintained manner not only opportunities opportunity or organization our private process promoting record recorded records regulations remain separate separately strict strictly that "
                              "the thereafter this throughout to treated used us ways when will with your application from".split())
+# The employer about itself, on the same pages: "We do not, currently, disclose such information
+# to third parties for their direct marketing purposes." Who may do what stands in the first words; the rest has to come from these lists, so
+# nothing about him, money, claims or the job can hide in it
+_KEEPS_IT = re.compile(r"(?i)^\W*(?:(?:we|(?:the )?company) (?:do(?:es)?|will|shall) not,? (?:(?:currently|presently|knowingly|ever),? )?(?:sell|rent|share|disclose|trade)|"
+                       r"(?:it|(?:your|this|such|the) personal (?:information|data)|your (?:information|data)) will not be (?:sold|rented|traded)(?!.*\bdisclos))\b(.*)$")  # "It shall not be disclosed" may be meant for him
+_WORDS_OF_PRIVACY = frozenset("a affiliated and any anyone associates companies compliance data direct disclose except for hiring human in information involved "
+                              "keeping legal management marketing not of or organizations other outside own parties personal privacy purpose purposes record record-keeping recruiting recruitment rent rented resource resources screening "
+                              "sell share shared sold such their third to trade traded unaffiliated with will your".split())
+_CHANGES_NOTICE = re.compile(r"(?i)^\W*if we (?:change|update|amend|revise) (?:this|our|the) (?:privacy )?(?:policy|statement|notice),? we will (?:update|revise) (?:this|the) (?:provision|section|statement|notice|page)"
+                             r"(?: and (?:provide|post) (?:instructions|information|details) (?:on|about) how you (?:may|can) (?:make|submit) (?:a|such a) request(?: for such (?:details|information))?)?\W*$")
+_IS_NO_OFFER = re.compile(r"(?i)^\W*(?:(?:i|you) (?:further |also )?understand that )?(?:the )?(?:submission|submitting|completion|completing|filing) (?:of )?(?:this|an|the|my|your) (?:online )?(?:form|application)"
+                       r"(?:(?: and| or|,)* does not (?:guarantee|constitute|create|mean|promise|imply|replace) (?:(?:an?|the|any) )?(?:offer of |contract of )?(?:employment|interview|job|position|hiring process|contract)"
+                       r"(?: or (?:(?:an?|the|any) )?(?:offer of )?(?:employment|interview|job|position))?)+\W*$")
+# "not … hiring", "not … hire" in the two commonest sentences of an application: equal opportunity, and what a false answer leads to. With any other word in them they are read like the rest
+_NO_BIAS = re.compile(r"(?i)^\W*(?!(?:i|you|my|employees?|applicants?|candidates?|the (?:employee|applicant|candidate|undersigned))\b)(?:we|it is (?:our|the) policy|(?:[\w&.,'’()/“”\"-]+ ){1,30}?)\s?(?:do(?:es)?|will|shall)? ?not (?:to )?(?:unlawfully )?discriminate\b")
+_FALSE_ANSWERS = re.compile(r"(?i)^\W*(?:i|you) (?:(?:further|also|fully) )?(?:understand|acknowledge)(?: and (?:agree|understand|acknowledge))? that\b.*\b(?:false\w*|falsif\w*|misleading|misrepresent\w*|omissions?|omitted|suppressed|"
+                            r"incomplete|inaccurate|untrue)\b.*\b(?:not to hire me|(?:i|you) (?:will|may|shall) not be (?:hired|employed))\b")
+# What may stand in them, word by word: a list of bad words let 21 of 25 made-up sentences through ("… does not discriminate, and you forfeit any remedy")
+_WORDS_OF_BIAS = frozenset("a actual affectional affiliation against age all among an ancestry and anti-discrimination any applicable applicant applicants application appropriate appearance are arrest as associated attribute attributes background based bases basis because being belief beliefs benefits birth breastfeeding "
+                           "by candidate candidates care caregiver caste category characteristic characteristics childbirth citizenship civil classification classifications color colour compensation condition conditions conviction covered creed criminal culture decision decisions discharge "
+                           "disabilities disability disabled domestic due employee employees employment ethnic ethnicity expression factor factors familial family federal for gender genetic genetics hair handicap health "
+                           "height hiring history hiv identity immigration impairment in including individual individuals information its job lactation law laws leave legally legally-protected local marital medical member membership mental military national nationality non-disqualifying non-merit nondiscrimination "
+                           "of on opportunities or ordinance ordinances orientation origin other our parental partner partnership perceived person persons physical political practices predisposing predisposition pregnancy pregnancy-related privileges procedures prohibited promotion protected provincial qualified "
+                           "race recognized recruitment regard regarding regulation regulations related religion religious reproductive respect sensory service sex sexual social stalking state status statuses stereotypes such terms texture the their to training trait traits transgender "
+                           "under uniform uniformed upon veteran veterans victim vietnam-era violence weight who with".split())
+_WHO_IS_FAIR = frozenset("a affiliate affiliates an and are as at-will celebrate collectively b committed company d divers diverse diversity does employer employers employment equal equal-opportunity equity herein in inclusion inclusive is it its "
+                         "of opportunities opportunity our policy proud referred subsidiaries subsidiary that the their to we".split())
+_WORDS_OF_FALSE_ANSWERS = frozenset("a acknowledge act agree already also am an and answer answers any application at be become becomes been by cause company decision discharge discharged discovered dismissal dismissed disqualification disqualified employed employment erroneous extent fact facts false "
+                                    "falsification falsified falsify for found further given grounds has have hire hired i if immediate immediately in inaccurate incomplete incorrect information interview interviews is it known later law lead made material may me misleading "
+                                    "misrepresent misrepresentation misrepresentations my not of offer offers omission omissions omit omitted on or permitted provided regardless rejected rejection result resume statement statements such suppressed terminated "
+                                    "termination that the this time to understand untrue when whenever will was were withdrawal withdrawn with you your".split())
+_A_WORD = re.compile(r"[A-Za-z](?:[A-Za-z'’-]*[A-Za-z])?")
+
+
+def _only_that(s: str) -> bool:
+    """The equal opportunity sentence or the one about false answers, with nothing else in it."""
+    if re.search(r"[\d$%]", s):
+        return False
+    if m := _NO_BIAS.match(s):
+        # the employer's name has capitals; "class" and "group" only as "any other class protected by law"
+        rest = re.sub(r"(?i)\b(?:(?:protected|ethnic|covered) (?:class(?:es)?|groups?)|(?:class(?:es)?|group) (?:protected|covered))\b", " ", s[m.end():])
+        return not {re.sub(r"['’]s$", "", w.lower()) for w in _A_WORD.findall(rest)} - _WORDS_OF_BIAS and \
+            not {w for w in _A_WORD.findall(m[0]) if w[0].islower()} - _WHO_IS_FAIR - {"do", "will", "shall", "not", "unlawfully", "discriminate"}
+    # "my employment with Shepherd Electric Company"
+    return not {w.lower() for w in _A_WORD.findall(re.sub(r"\b((?:employment|employed) (?:with|by))(?: (?:the|[A-Z][\w&.'’-]*,?))+", r"\1 ", s))} - _WORDS_OF_FALSE_ANSWERS
+
+
 _DECLINES_IT = re.compile(r"(?i)^\W*(?:i )?(?:choose|prefer|wish) not to disclose(?: this information)?(?: \([a-z ]{2,40}\))?\W*$")
 _OF_OTHERS = re.compile(r"(?i)^\W*(?:question body )?(?:do|did|have|are|were) you (?:(?:now|currently|ever|previously|presently|also)[ ,]+)*(?:or have you (?:in the past|ever),? )?"
                         r"(?:have|had|work(?:ed)?|been|signed|entered into|a |an |under|subject to|prohibited|received)\b[^?]*\?\W*(?:required\W*)?$")
@@ -1075,6 +1122,9 @@ _SAYS_YES_TO = re.compile(r"(?i)\b(?:agree(?!ments?\b)|consent|accept(?!ance of 
 
 def _promises_nothing(s: str) -> bool:
     """One of the harmless sentences that stand on the same page as an agreement."""
+    if m := _KEEPS_IT.match(s):
+        rest = re.sub(r"\b[A-Z][\w&-]*(?:['’]s)? (?=associates\b)", " ", re.sub(r"(?i)\bnor will (?:it|they) be\b", " ", m[1]))  # "nor will it be shared with Greystar associates"
+        return not {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z'’-]*", rest)} - _WORDS_OF_PRIVACY and not re.search(r"\d", m[1])
     if m := _SURVEY_NOTICE.match(s):
         # names have a capital: "maintained by Target". Whom it speaks to may not be among them, and a word all in capitals is read like any other
         words = re.findall(r"[A-Za-z][A-Za-z'’-]*", m[1])
@@ -1082,7 +1132,9 @@ def _promises_nothing(s: str) -> bool:
         return not {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z'’-]*", re.sub(names, " ", m[1]))} - _WORDS_OF_SURVEY \
             and not re.search(r"(?i)\b(?:you|i|me|my|applicants?|candidates?|undersigned|employees?|part(?:y|ies)|recipients?|readers?|sign(?:ers?|ator\w+)|persons?)\b|\b(?:be|not) to\b|\b(?:is|are) (?:not )?to\b", m[1]) \
             and not re.match(r"(?i)\W*(?:(?:the|any|this) )?information is\b", s)
-    return bool(_DECLINES_IT.match(s) or _OF_OTHERS.match(s) and not _SAYS_YES_TO.search(s))
+    if _NO_BIAS.match(s) or _FALSE_ANSWERS.match(s):
+        return _only_that(s)
+    return bool(_DECLINES_IT.match(s) or _CHANGES_NOTICE.match(s) or _IS_NO_OFFER.match(s) or _OF_OTHERS.match(s) and not _SAYS_YES_TO.search(s))
 
 
 def _worse_beside(text: str) -> re.Match | None:

@@ -630,3 +630,12 @@ def test_a_lane_stops_between_jobs_when_the_program_changed(b, monkeypatch):
     assert len(calls) == 1 and [b.get(i)["status"] for i in ids].count(board.QUEUED) == 1
     apply_jobs.run("submit", 99)
     assert len(calls) == 2
+
+
+def test_a_test_site_becomes_the_real_one(b):
+    """公司的甲骨文测试网站：放进总表和以后再刷新，都是正式网站的地址。"""
+    at = "https://ejko{}.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_3/job/14781"
+    assert job_id(at.format("-dev5")) == job_id(at.format(""))
+    for _ in range(2):
+        b.add({"id": "ora1", "company": "Acme", "title": "Intern", "url": at.format("-dev5")})
+        assert b.get("ora1")["url"] == at.format("")

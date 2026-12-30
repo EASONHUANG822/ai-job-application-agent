@@ -16,8 +16,17 @@ BUSINESS_CATEGORIES = {"Finance", "Business", "Product"}
 _TRACKING = re.compile(r"^(utm_\w+|ref|gh_src)$", re.I)
 
 
+_TEST_SITE = re.compile(r"(?i)^(https?://[\w-]+?)-(?:test|dev)\d*(?=[.-][\w.-]*(?<=\.)oraclecloud\.com(?:[:/?#]|$))")
+
+
+def real_site(url: str) -> str:
+    """The employer's own site for a link to its Oracle test site (ejko-dev5.fa.us2.oraclecloud.com): a web search and CoAwp gave
+    23 of those, and what is sent there never reaches the employer."""
+    return _TEST_SITE.sub(r"\1", url.strip())
+
+
 def normalize_url(url: str) -> str:
-    p = urlsplit(url.strip())
+    p = urlsplit(real_site(url))
     query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k)]
     path = re.sub(r"/(apply|application)/?$", "", p.path).rstrip("/")
     return urlunsplit((p.scheme.lower() or "https", p.netloc.lower(), path, urlencode(query), ""))

@@ -1,7 +1,10 @@
 from jobagent.models import Posting
 from datetime import date
 
-from jobagent import config
+import pytest
+
+from jobagent import config, rules
+from jobagent.db import DB
 from jobagent.rules import (blocked_company, canonical_key, detect_ats, hard_filter, is_us_location, job_id,
                             pick_resume)
 from jobagent.screen import cover_letter_required, required_free_text
@@ -439,3 +442,22 @@ def test_titles_that_also_name_graduates_or_summer_stay():
     for t in ["Undergrad Software Engineering Intern - Grad Year: Spring 2028", "Undergraduate Intern - Technical", "2027 Undergraduate Data Internships", "Software Intern - Fall 2027", "Data Intern - Summer/Fall 2026",
               "Undergraduate Data Intern - 2028 Graduates", "Undergraduate Intern (May 2028 graduates)", "Mastercard Undergraduate Internship", "Undergraduate Intern - Graduate School of Business"]:
         assert why(t), t
+
+
+@pytest.mark.parametrize("url, real", [
+    ("https://ejko-dev5.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_3/job/14781", "https://ejko.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_3/job/14781"),
+    ("https://fa-espx-test-saasfaprod1.fa.ocs.oraclecloud.com/hcmUI/1", "https://fa-espx-saasfaprod1.fa.ocs.oraclecloud.com/hcmUI/1"),
+    ("https://jpmc-dev6.fa.oraclecloud.com/hcmUI/1", "https://jpmc.fa.oraclecloud.com/hcmUI/1"),
+    ("https://acme.fa.us2.oraclecloud.com/hcmUI/1?utm=-test.oraclecloud.com", None), ("https://load-test1.example.com/oraclecloud.com/jobs/2", None),
+    ("https://devon-tester.fa.us2.oraclecloud.com/hcmUI/1", None), ("https://acme-test.notoraclecloud.com/hcmUI/1", None), ("https://acme-test.oraclecloud.com.example.com/1", None)])
+def test_an_oracle_test_site_is_the_employers_real_one(url, real):
+    """Ford, JPMorgan and Blue Cross of Michigan came with links to their test sites, where nobody reads an application."""
+    assert rules.real_site(url) == (real or url)
+    assert rules.job_id(url) == rules.job_id(real or url)
+
+
+def test_the_real_site_is_the_one_kept(tmp_path):
+    db = DB(tmp_path / "a.db")
+    url = "https://jpmc-dev6.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/7"
+    db.upsert(Posting("CoAwp", "Acme", "Intern", url))
+    assert db.get(rules.job_id(url))["url"] == url.replace("-dev6", "")

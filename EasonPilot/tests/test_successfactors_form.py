@@ -130,6 +130,42 @@ def test_long_form_is_opened_uploaded_and_filled_with_the_resume_s_own_words(for
     assert page.evaluate("sent") == 0
 
 
+# "Work Experience with Precision / Grey Wolf or Affiliates" stands before "Previous Employment"
+TWO_LISTS = LONG.replace("section('work', 'Previous Employment'", """section('here', HERE, rows.here.map((w, i) => row('here', i, box('Position Title', 'VFLD1') + box('Department/Rig', 'VFLD2'))).join('') +
+    '<div class=addRowButton role=button onclick="rows.here.push([]); draw()">Add</div>') + section('work', LIST""") \
+    .replace("let n = 30,", "let HERE = 'Work Experience with Acme / Zenith or Affiliates', LIST = 'Previous Employment', n = 30,") \
+    .replace("rows = {work: [], edu: []}", "rows = {here: [[], []], work: [], edu: []}").replace("rows = {work: [['Data", "rows = {here: rows.here, work: [['Data") \
+    .replace("'me','work'", "'me','here','work'")
+
+
+def jobs(page):
+    return page.evaluate("[rows.here.length, rows.work.length, rows.edu.length]")
+
+
+def test_jobs_go_into_the_list_for_other_employers(form):
+    page, ctx, a = form
+    ctx.row["company"] = "Zenith Corporation"
+    page.set_content(TWO_LISTS.replace("Acme / Zenith", "Zenith / Acme"))
+    assert a.prepare(page, ctx) and jobs(page) == [0, 2, 2]
+    seen = read(page, a)
+    assert "Work Experience 2 — Company" in seen and not any("Rig" in label for label in seen)
+    assert not a.prepare(page, ctx) and not [e for e in a.check(page, forms.snapshot(page, a.root), ctx) if "行" in e]
+
+
+def test_the_only_list_is_filled_even_when_it_names_the_employer(form):
+    page, ctx, a = form
+    ctx.row["company"] = "Zenith"
+    page.set_content(LONG.replace("'Previous Employment'", "'Zenith Work Experience'"))
+    assert a.prepare(page, ctx) and page.evaluate("rows.work.length") == 2
+
+
+def test_a_job_had_at_this_employer_is_left_to_the_person(form):
+    page, ctx, a = form  # the resume's first job is at Acme
+    page.set_content(TWO_LISTS)
+    with pytest.raises(Failed, match="请自己填"):
+        a.prepare(page, ctx)
+
+
 NOT_THERE = "Education %d — College/University/School：下拉框里找不到 'City College'（看到的选项：ABE College）"
 # its paged list: a search brings up the hits, or shuts the list and says "There were no results" beside the box
 SEARCHED = """
