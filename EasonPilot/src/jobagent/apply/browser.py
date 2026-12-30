@@ -24,6 +24,7 @@ from . import timing
 
 log = logging.getLogger("jobagent")
 STUCK_SECONDS, LOOK_SECONDS, ANSWER_SECONDS = 45, 5, 10
+CLOSE_SECONDS = 30
 STILL_SECONDS, WHOLE_SECONDS = 290, 900  # Never more than 5 minutes stuck in one place; then the next job
 # What Playwright itself starts Chrome with (1.5x), so that a hidden window behaves like a visible one. --enable-automation
 # belongs here too: Playwright's own start tells sites that the browser is automated (navigator.webdriver), and so does this.
@@ -166,6 +167,30 @@ class BrowserSession:
         return page
 
     def __exit__(self, *exc) -> None:
+        """Closing has no time limit of its own. Applied Materials' application was in, Chrome was gone, and Playwright's helper
+        program never answered: the job stayed "being filled" and kept every other Workday job waiting. After
+        CLOSE_SECONDS that helper is ended; nothing on a page depends on it any more."""
+        closed, cut = threading.Event(), []
+        if helper := _helper_pid(self._pw):
+            def end_helper() -> None:
+                if not closed.wait(CLOSE_SECONDS):
+                    cut.append(helper)
+                    log.warning("   浏览器 %d 秒没关掉，直接结束它", CLOSE_SECONDS)
+                    with contextlib.suppress(OSError):
+                        os.kill(helper, signal.SIGKILL)
+            threading.Thread(target=end_helper, daemon=True).start()
+        try:
+            self._close()
+        except Exception as e:  # noqa: BLE001 - what the ended helper leaves behind
+            if not cut:
+                raise
+            log.debug("关浏览器时：%s", e)
+        finally:
+            closed.set()
+            if cut and (pid := chrome_pid(self.profile_dir)):
+                _quit(pid, wait=5)
+
+    def _close(self) -> None:
         self._over.set()
         shown.discard(self)
         try:
@@ -182,6 +207,14 @@ class BrowserSession:
                 self._pw.stop()
             if self.behind and (pid := self.pid or chrome_pid(self.profile_dir)):
                 _quit(pid, wait=5)
+
+
+def _helper_pid(pw) -> int:
+    """The program through which Playwright talks to this one browser; 0 when it can't be told."""
+    try:
+        return int(pw._impl_obj._connection._transport._proc.pid)
+    except (AttributeError, TypeError, ValueError):
+        return 0
 
 
 def chrome_pid(folder: Path) -> int:

@@ -325,6 +325,11 @@ def heard_option(want: str, options: list[str]) -> str | None:
     applicant's answer, "Social Media - Facebook" isn't. The company's own site stays that, whatever follows."""
     if not _PEOPLE.search(want):  # "Direct Applicant/Employee Referral", "Job Sites and Career Fairs": half of it isn't so
         options = [o for o in options if not _PEOPLE.search(o)]
+    if re.fullmatch(_PLATFORM, want.strip(), re.I):  # a platform he named himself: "LinkedIn", "Job Board - LinkedIn", "LinkedIn Job Posting"; not "Indeed / LinkedIn"
+        named = re.compile(rf"(?i)\b{re.sub(r'(?i)^linked ?in$', 'linked ?in', re.escape(want.strip()).replace(chr(92) + ' ', ' '))}\b")
+        rest = {o: set(norm(named.sub(" ", o)).split()) for o in options if named.search(o)}
+        return next((o for o, left in sorted(rest.items(), key=lambda x: len(x[1]))
+                     if left <= {"job", "jobs", "board", "boards", "posting", "post", "ad", "advertisement", "social", "media", "com", "www", "site", "website", "online", "internet", "network", "search", "page"}), None)
     if (spelled := {re.sub(r"(?i)\bweb site\b", "website", o): o for o in options}).keys() != set(options):  # "Company Web Site": an employer
         return spelled.get(heard_option(want, list(spelled)))
     if re.search(r"(?i)\b(web ?site|careers?|page)\b", want):
@@ -975,7 +980,8 @@ def _own_picks(f: dict, value: str, merged: bool = True) -> list[tuple[str, Call
     if _HEARD_LABEL.search(label):
         picks = [(v, lambda texts, v=v: heard_option(v, texts)) for v in f.get("heard") or config.heard_options()]
         # the list is often read only while filling, one level after the other: the employer's own site is known there too
-        return picks + [(who, lambda texts: own_site_option(who, texts, url)) for who, url in [f.get("employer_site") or ("", "")] if who]
+        own = [(who, lambda texts: own_site_option(who, texts, url)) for who, url in [f.get("employer_site") or ("", "")] if who]
+        return picks + own + [(v, lambda texts, v=v: heard_option(v, texts)) for v in f.get("heard_last") or []]
     if _MAJOR_LABEL.search(label) and (alts := config.major_alternatives(value)):
         shared = [(v, lambda texts, v=v: shared_option(v, texts, alts)) for v in alts] if merged else []
         if value in alts:  # already one of the replacements: "Business" is not "Agricultural Business and Management" (Seagate)

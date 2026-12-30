@@ -81,6 +81,7 @@ defaults:
   how_did_you_hear: Online job board / GitHub
   how_did_you_hear_other: Online job board   # written under "Please specify" after the source was answered Other
   # how_did_you_hear_options: [Job Board, Other]   # optional: the only picks allowed, in order; none offered → left to you
+  # how_did_you_hear_last: [LinkedIn]        # optional: picked last of all, after the employer's own website
   willing_to_relocate: "Yes"
   previously_worked_here: "No"
   salary_expectation: "Negotiable"           # every salary / pay expectation question gets this / 所有期望薪资题都填这个

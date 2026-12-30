@@ -491,7 +491,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             forms.close_list(page)
             page.wait_for_timeout(600)
             f = same.get((it.field["id"], it.field["label"])) or fresh.get((it.field["kind"], it.field["label"], it.field.get("nth", 0)), it.field)
-            f.update({k: it.field[k] for k in ("heard", "employer_site") if it.field.get(k)})
+            f.update({k: it.field[k] for k in ("heard", "employer_site", "heard_last") if it.field.get(k)})
             if f is not it.field and f["kind"] != "file" and isinstance(f.get("value"), str) and isinstance(it.value, str) \
                     and f["value"] and forms.best_option(it.value, [f["value"]], fuzzy=False):
                 qa[qa_index]["error"] = None  # the redrawn field already holds the wanted value (e.g. auto-selected)
@@ -616,7 +616,7 @@ def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict
         for f, it, _ in lost:
             adapter.clear_way(page, ctx)
             f["options"] = f.get("options") or it.field.get("options") or []
-            f.update({k: it.field[k] for k in ("heard", "employer_site") if it.field.get(k)})
+            f.update({k: it.field[k] for k in ("heard", "employer_site", "heard_last") if it.field.get(k)})
             forms.fill_field(page, f, it.value, lambda v: None)
         page.wait_for_timeout(1500)
     for f, it, n in lost:

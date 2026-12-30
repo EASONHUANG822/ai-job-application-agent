@@ -86,6 +86,11 @@ def heard_options(company: str = "") -> list[str]:
     return out
 
 
+def heard_last() -> list[str]:
+    """profile defaults.how_did_you_hear_last: picked only when a list has none of heard_options() and not the employer's own site."""
+    return list((profile().get("defaults") or {}).get("how_did_you_hear_last") or [])
+
+
 def _words(s) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", str(s or "").lower()))
 

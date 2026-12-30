@@ -502,8 +502,11 @@ def test_a_no_needs_no_name_and_a_yes_says_what_was_sent(tmp_path, monkeypatch):
         assert said([dict(ask, label=other), box], "Example Motors") == {}
     for label in ("If yes, list location and supervisor", "If yes, please provide your candidate ID", "If yes, what was the outcome?", "If yes, date (MM/DD/YYYY)", "If so, how many times?"):
         assert said([ask, dict(box, label=label)], "Example Motors") == {}, label                               # nothing the record says
-    for label in ("If yes, when and what position?", "If yes, please give the date(s) and details:", "If so, for which job?", "If yes:"):
+    for label in ("If yes, when and what position?", "If yes, please give the date(s) and details:", "If so, for which job?", "If yes:",
+                  'If "Yes", please provide dates and position(s):', "If “yes”, when?"):  # Chartway put N/A beside a Yes
         assert said([ask, dict(box, label=label)], "Example Motors"), label
+    chartway = dict(ask, label="Have you previously applied for employment to Chartway?")
+    assert said([chartway, dict(box, label='If "Yes", please provide dates and position(s):')], "Example Motors")
     assert said([ask, dict(box, maxlength=60)], "Example Motors") == {"b": "Applied before: December 26, 2026: Data Intern"}   # the latest that fit
     assert said([ask, dict(box, maxlength=30)], "Example Motors") == {}
     lately = dict(ask, label="Have you applied for a position here within the past 6 months?")

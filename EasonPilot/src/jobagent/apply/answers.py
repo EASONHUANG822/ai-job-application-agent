@@ -679,7 +679,14 @@ def _county(a: dict) -> str:
 
 
 _GENERAL_YES = {"release_for_background_checks": "releasing the employer and whoever gives it information from liability for background, reference and employment checks",
-                "inventions_belong_to_employer": "inventions made on the job belonging to the employer"}
+                "inventions_belong_to_employer": "inventions made on the job belonging to the employer",
+                "arbitration": "settling disputes with the employer by arbitration instead of in court (an arbitration agreement or policy)",
+                "class_waiver": "an arbitration agreement that also rules out class, collective or representative claims",
+                "arbitration_unread": "an arbitration agreement that is only named or linked, its text not on the page",
+                "sign_later_if_hired": "a statement that he may have to sign a non-compete, non-solicitation or non-disclosure agreement if he is hired (nothing of that kind is signed with the application)"}
+_NOT_COVERED = {"arbitration": "arbitration", "class_waiver": "an arbitration agreement that rules out class, collective or representative claims",
+                "arbitration_unread": "an arbitration agreement whose text isn't on the page", "": "a non-compete or non-disclosure agreement signed now, giving up a jury trial or a class action outside of an arbitration agreement, "
+                "indemnifying anybody, paying the other side's costs or a shorter time to sue"}
 
 
 def facts_text(p: dict) -> str:
@@ -729,8 +736,10 @@ def facts_text(p: dict) -> str:
         f"disability: {e['disability']}; veteran: {e['veteran']}; sexual orientation, gender identity and other voluntary questions: {e['other_voluntary']}",
         f"- How did you hear about us: {d['how_did_you_hear']}. Willing to relocate: {d['willing_to_relocate']}. "
         f"Previously worked at this company: {d['previously_worked_here']}. Salary / compensation / hourly pay expectation (every such question, required or optional): {_pay_wanted({**p, 'posted_pay': None})}",
-        *([f"- Agreements: the applicant agrees to {' and to '.join(said)}. This doesn't cover arbitration, a non-compete, a non-disclosure agreement, "
-           "indemnifying anybody or a shorter time to sue"] if (said := [text for key, text in _GENERAL_YES.items() if (p.get("agreements") or {}).get(key)]) else []),
+        *([f"- Agreements: the applicant agrees to {' and to '.join(said)}. This doesn't cover "
+           + ", ".join(text for key, text in _NOT_COVERED.items() if not (p.get("agreements") or {}).get(key)
+                       and (key not in ("class_waiver", "arbitration_unread") or p["agreements"].get("arbitration")))]
+          if (said := [text for key, text in _GENERAL_YES.items() if (p.get("agreements") or {}).get(key)]) else []),
         *([f"- Small practical questions that no fact here answers: {' '.join(str(d['small_questions']).split())}"] if d.get("small_questions") else []),
         f"- Today's date: {today():%m/%d/%Y} (where the applicant lives; use this one even if your own clock says another day)",
     ]
@@ -875,10 +884,257 @@ _ANY_TIME = re.compile(r"(?i)\b(outside|any time|currently|already|existing|lice
 _WIDER = re.compile(r"(?i)\bwaive (any |all |my )*(and all )?rights? (to|under)\b|(claims?|liabilit\w+|damages?)( of any kind)?,? including\b")
 
 
+# "yes to arbitration from now on" and "a job where I may have to sign a non-compete once hired is fine". What was
+# not put to him and stops as before: less time to file, the other side's costs, remedies or claims given up, a jury waiver that stands on its own
+_ARBITRATES = re.compile(r"(?i)\barbitrat|\barbitrab")
+_NUMBER = r"(?:\d+|an?|one|two|three|four|five|six|nine|ten|twelve|eighteen|thirty|sixty|ninety|(?:one )?hundred(?: and)?(?: eighty)?)"
+_MORE_THAN_ARBITRATION = re.compile(
+    r"(?i)indemnif|\bharmless\b|\bdefend\b|liquidated|reimburse|\brepay|\bdeduct|\breleas\w*\b[^.;?]{0,200}\b(claim|liabilit|damages|demand)|\bdischarg\w* (the|any|all)\b|"
+    r"non-?\s?compet|non-?\s?solicit|non-?\s?disclosure|\bndas?\b|\bnot (to )?(directly or indirectly )?(compete|solicit|disclose|divulge|reveal|work for|accept employment)\b|"
+    # less time than the law gives; "no later than the expiration of the statute of limitations" (BJ's) is the law's own
+    rf"\b(claims?|suits?|lawsuits?|actions?|disputes?|charges?|complaints?|demands?|arbitration|proceedings?)\b[^.;?]{{0,200}}\b(within|no (?:more|later) than|after|before|in)\b[^.;?]{{0,40}}\b{_NUMBER}\b\W{{0,3}}(?:\(\d+\)\W{{0,2}})?(?:calendar |business )?(?:days?|months?|years?)\b|"
+    rf"\b(within|no (?:more|later) than)\b[^.;?]{{0,20}}\b{_NUMBER}\b\W{{0,3}}(?:\(\d+\)\W{{0,2}})?(?:calendar |business )?(?:days?|months?|years?)\b[^.;?]{{0,120}}\b(claims?|suits?|lawsuits?|demands?|request for arbitration|barred|waived)\b|"
+    r"\b(waiv|shorten|reduc|limit)\w*\b[^.;?]{0,80}\b(statutes? of limitations?|limitations? period|time (to|for|limit|period))|"
+    # costs and remedies
+    r"\b(split|shar(e|ed|ing)|divid(e|ed)|equally|half|loser|losing|non-?prevailing|prevailing)\b[^.;?]{0,80}\b(cost|fee|expense)|\b(cost|fee|expense)s?\b[^.;?]{0,80}\b(split|shared|equally|borne by (me|the (employee|applicant|losing))|loser|losing|prevailing)\b|"
+    r"\b(i|employee|applicant|candidate)\b[^.;?]{0,20}\b(shall|will|must|agrees? to|am responsible to|be responsible to) (pay|bear)\b|"
+    r"\b(waiv|giv(e|ing) up|relinquish|forego|forfeit)\w*\b[^.;?]{0,120}\b(damages|remed(y|ies)|relief|fees|appeal|(file|filing) (a |any )?(charge|complaint)|whistle|workers.? comp\w*|unemployment)\b|"
+    r"\b(biometric|facial|photograph|drug|medical exam|wages? (assign|deduct))\w*")
+
+
+# What an arbitration agreement may say about time, money and rights without asking for more than arbitration. Everything else that
+# touches them stops: fifty-odd worse sentences got past a list of the bad ones
+_HARMLESS_PARTS = re.compile(
+    r"(?i)\b(?:the )?(?:company|employer) (?:will|shall|agrees to) (?:pay|bear) (?:for )?(?:all|the)(?: of)?(?: the)?(?: costs? of(?: the)? arbitration,? including)?(?: (?:the|any|all|and|or|arbitration|arbitrators?['’]?s?|administrative|filing|fees?|costs?|expenses?|of|unique|to))+(?=[.,;]|$)(?!,? (?:except|unless|if|provided|up to|over|but|other|less|minus|first))|"
+    r"\b(?:no later than|before|within|prior to) the (?:expiration of the )?(?:applicable )?(?:statutes?|period) of limitations?(?: \(deadline for filing\))?(?: (?:that|period|prescribed|provided) (?:applicable |by )?(?:state or federal |applicable |federal or state )?law(?: prescribes for the claim)?)?(?=[.,;]|$)|"
+    r"\bclass(?:[- ]action)? waivers?\b|\bincluding,? (?:but )?(?:not|without) (?:be(?:ing)? )?limit(?:ed to|ation)\b|\bwithout limitation\b|\bnot be limited to\b|"
+    # the right to go to court, to a jury, or as a class: what arbitration is
+    r"\b(?:waiv\w*|giv(?:e|es|ing) up|relinquish\w*) (?:(?:any|the|a|our|their|my|your|his or her|all|its|respective) )*rights? (?:(?:to|of|that|I|we|they|may|might|have|had|a|an|any|pursue|bring|participate|litigate|sue|claims?|disputes?|such|in|on|court|arbitration|trial|by|jury|judge|as|and|or|before|class|collective|representative|basis|action|actions|proceedings?|member)\b,? ?)+|"
+    r"\bno right or authority for any (?:claim|dispute)[^.;]{0,20}(?:dispute)? covered under this [\w ]{0,30} to be brought, heard,? or arbitrated as a (?:class|collective)|"
+    r"\breceive any recovery from a class, collective,? or representative action|"
+    r"\b(?:full |the same )?(?:authority|power) to award (?:all|any) (?:remed(?:y|ies)|relief)(?: (?:that|which) would (?:otherwise )?be available in (?:a )?court(?: of law)?)|\bexhaust administrative remedies\b|\brendered ineffectual without such relief\b|"
+    # the tax-credit questions that run into the next paragraph without a full stop
+    r"\bTANF payments (?:for|during) (?:at least |any )?(?:the )?(?:past |last )?\d+ (?:months|years)\b|\b18-month period beginning after August 5, 1997\b|\bended during the past 2 years\b|"
+    r"\bremedies awarded by an administrative agency\b|\brelief or remedy sought\b|\bstandards applicable to claims for relief\b|\bexclusive remedy for (?:such|any|all)\b|"
+    r"\bwithin \w+ \(?\d*\)? ?(?:calendar |business )?days following the (?:appointment|selection) of (?:an|the) arbitrator\b|\bfiscal years? \d+\b")
+_N = r"(?:\d+(?:st|nd|rd|th)?|half an?|an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|eighteen|twenty|twenty-four|thirty|forty-five|sixty|ninety|(?:one )?hundred(?: and)?(?: eighty| twenty)?|third|sixth|thirtieth|sixtieth|ninetieth|first|calendar|business)"
+_TIME_MONEY_RIGHTS = (
+    # time
+    rf"\b{_N}\W{{0,3}}(?:\(\d+\)\W{{0,2}})?(?:calendar |business )?(?:days?|weeks?|months?|years?)\b|\b(?:barred|untimely|void(?! or voidable)|appeal(?! procedure)|time limits?|deadlines?|limitations?|promptly|immediately after|expires?)\b|"
+    # money
+    r"\b(?:fees?|costs?|expenses?|50/50|deposit\w*|reimburs\w*|repay\w*|liquidated|penalt(?:y|ies)|withhold\w*|deduct\w*|garnish\w*)\b|\$|\b(?:i|we|parties|party|side|applicant|employee|candidate|you|loser|each)\b[^.;]{0,40}\b(?:pays?|paying|bears?|borne|split\w*|shares? (?:the|equally))\b|\bborne by\b|"
+    # remedies and rights
+    r"\b(?:no|not|never|cannot|without|limit\w*|only|exceed\w*|cap(?:s|ped)?|exclud\w*|restrict\w*|less)\b[^.;]{0,90}\b(?:damages|remed(?:y|ies)|relief|recover\w*|reinstate\w*|back ?pay|front pay|awards?|compensation from)\b|"
+    r"\b(?:damages|remed(?:y|ies)|relief|recover\w*|reinstate\w*|back ?pay|awards?)\b[^.;]{0,60}\b(?:not|no|never|limited|only|capped|exceed\w*|excluded|unavailable|prohibited)\b|"
+    r"\bwaiv\w*|\b(?:giv(?:e|es|ing)|sign\w*) (?:up|away)\b|\b(?:relinquish|forego(?!ing)|forgo|forfeit|surrender|renounc|disclaim|abandon)\w*|\bcovenant\w* not\b|\b(?:not|never) (?:to )?(?:sue|bring|file|pursue)\b|"
+    r"\bi\b[^.;]{0,60}\b(?:not|never|withdraw|dismiss|refrain|drop)\b[^.;]{0,90}\b(?:cooperat\w*|charges?|agency|agencies|eeoc|investigat\w*|complaints?|testify|assist)\b|\b(?:withdraw|drop|dismiss)\w* (?:any|all|my|the) (?:pending )?(?:charge|claim|complaint|suit|lawsuit)|"
+    r"\bliab\w*|\bharmless\b|\babsolv\w*|\bexonerat\w*|\bfree (?:of|from)\b|\bindemn\w*|\bdefend\b|\breleas(?:e|es|ing) (?!date)|\bdischarge (?:the|all|any)\b|"
+    r"\b(?:drug|random|medical|polygraph|psychological)\b[^.;]{0,20}\b(?:test\w*|exam\w*|screen\w*)|\brandom testing\b|\bsearch(?:es)? of (?:my|the|any)\b|\bbiometric\b|\bcredit (?:check|report)\b|\binjunction\b")
+# these stop in the sentences beside the arbitration clause as well: one side only, and promises that aren't about disputes
+_ONE_SIDED = (
+    r"\bonly (?:the )?(?:company|employer) (?:may|can|will|shall)\b|\b(?:company|employer) (?:is|are|will|shall)(?: not|n['’]t) (?:be )?(?:bound|required|obligated)\b|"
+    r"\b(?:company|employer)['’]s (?:decision|determination)\b|\barbitrators? (?:shall|will|may|must|can) be (?:an? )?(?:[\w-]+ ){0,3}(?:employee|officer|director|agent|representative) of the (?:company|employer)\b|\b(?:select|chos|choos|appoint|designat|nam|pick)\w*\b[^.;]{0,30}\bby (?:the )?(?:company|employer|its?)\b|\b(?:company|employer)(?:'s|’s)? (?:sole(?:ly)?|own|choice|choosing)\b|\b(?:company|employer) (?:may|can|will|shall|is free to|retains?|reserves?)\b[^.;]{0,60}\b(?:in court|to court|litigat\w*|(?:sue|amend|modif|chang|revis|terminat|revok|cancel)\w* (?:this|the|me|its|or))|"
+    r"\b(?:not|never|refrain|without)\b[^.;]{0,40}\b(?:compet(?:e|ing)|recruit\w*|hir(?:e|ing)|solicit\w*|work (?:for|with)|work(?:ing)? (?:for|with)|engag\w*|disclos\w*|divulg\w*|reveal\w*|disparag\w*|discuss\w*|talk\w*|join\w*)\b|\bcompetitors?\b|\bcompeting\b|"
+    r"\b(?:keep|hold|maintain|treat|preserve)\w*\b[^.;]{0,60}\b(?:confiden\w*|secre(?:t|cy)\b(?! ballot))|\b(?:keep|hold|treat)\b[^.;]{0,60}\bprivate\b|\b(?:strictly|remain) confidential\b|"
+    r"\bassigns? (?:to|all|any|my)\b|\binventions?\b|\bat-will\b[^.;]{0,30}\bwaive")
+_WORSE = re.compile("(?i)" + _TIME_MONEY_RIGHTS + "|" + _ONE_SIDED)
+# a list of the kinds of claims that go to arbitration, or that don't: its "unfair competition", "limited", "unpaid wages" are names of claims
+_LISTS_CLAIMS = re.compile(r"(?i)^\W*(?:[\w ]{0,40}\bcovered by the agreement )?(?:further, |such |the following |notwithstanding the foregoing, |except for claims [\w ]{0,30}, |claims not covered [\w ]{0,20} )*(?:covered )?(?:disputes?|claims?|this arbitration (?:agreement|provision))\b"
+                           r"[^.;:]{0,140}\b(?:includes?|covers?|appl(?:y|ies) to|(?:are|is) not (?:covered|subject))\b")
+
+
+# Every other word such a sentence may use. A list of bad words never ends ("the arbitrator's bill", "rules the Company may rewrite"), so a
+# word that isn't in the arbitration agreements read so far stops: he is asked, and the word can be added here
+_WORDS_OF_ARBITRATION = frozenset((
+    "see positions already recorded internal globally proprietary disclosure alleged misappropriation gross property negligence retaliate "
+    "contain contains stored genetic trait also underwritten drawn strike striking et seq appeal void voidable implied leave rest job periods medical service due overtime breaks orientation ends covenant references post-termination post-employment military handicap example incidental status "
+    "sue sues charge charges costs resolved submitted administered arbitrated settled adjudicated pertain pertains connection both parties' parties’ "
+    "a about above absent accept acceptance accepts accommodation accordance accrue accrued accurate acknowledge act action actions addition additional "
+    "address addressing adjudicate administer administration administrative administrator administrators adopted affect affiliate affiliated affiliates "
+    "after against age agency agents aggrieved agree agreed agreeing agreement agreements all alleging allowed alter alternately am amendments american "
+    "americans among an and any anything applicability applicable applicant applicant's applicants applicant’s application applied applies apply applying "
+    "appointment appropriate appropriations arbitrability arbitrate arbitrated arbitration arbitrator arbitrator's arbitrators arbitrator’s are arise "
+    "arising arose as ask asking assault asserted assess assigns associate associates association at attn attorney attorney-general august auspices "
+    "authenticate authority available award awarded aware background background-check bar bargaining based basis be because before beginning behalf being "
+    "below benefit benefits between bind binding binds board both bottom bound box breach bring brought but by calendar california can candidate candidates "
+    "cannot capacity carefully case certain cessation change check checking checks city civil claim claims class clearly click clicking club collective "
+    "collectively color combine commencing commerce commercial commission common communications companies company company's company’s compensation "
+    "competent competition complaints concerning conclusions condition conditions conduct conducted connected connection conscionability consent consenting "
+    "consents considering consolidate consolidated constitutional construed consumer contains continue continued continuing contract contractor contractual "
+    "contrary controlling controversy convened copies copy corporation counsel county court cover coverage covered covering covers credit culminate current "
+    "date days deadline decide decided decides deciding decision declare deemed defamation defense delaware delegated department departments describe "
+    "designated despite determination determined did different directors disabilities disability discharge disclosures discontinue discovery discretion "
+    "discriminated discrimination dismissal dispute disputes division divisions do documents dod dodd-frank does during each earliest effect either "
+    "electronic electronically eleven eligible else email employed employee employee's employees employee’s employer employer's employer’s employment "
+    "employment-related end ended enforceability enforceable enforcement engaged enhance enter entered entities entitled entity equal equitable equivalents "
+    "essential etc evaluation event eventual evidences except exception exchange excluded excluding exclusive exclusively exhaust exhibits existence "
+    "existing expenses experienced experts expiration express expressly extent fact facts failure fair family federal fees fiduciaries field fifty filed "
+    "filing final findings first fiscal following follows for foregoing formal formation forms forum from full fullest furnish further future gateway "
+    "general give gives giving govern governed governmental governs group handbook handwritten harassment has have having he hear heard hearing hearings "
+    "hears held her hereby herein hereof hereto hereunder him hire hired hiring his holding home how however human i i'm identify if ii iii implementing "
+    "important imposed in inc include includes including individual individually ineffectual informal information initial initiated initiating injunctive "
+    "instead institution insurance insurer insurers intended intent international internet interpret interpretation interpreted interstate into involving "
+    "is issue it it's its iv joined jointly judge judgment jurisdiction jury knowing knowingly known labor language last later law lawfully laws lawsuit "
+    "lawsuits least legal licensed lieu limitation limitations limited link list lists litigate litigated litigating litigation local location longer ma "
+    "made mail maintained make management mandatory marital materials maximum may me means mediation member members member’s method might miles "
+    "modifications modified modify month months most must mutual mutually my name nation national nature near neutral new no non-bargaining non-union "
+    "nonetheless nor not noted nothing notice notwithstanding now obligation obtained of offer office officers on one online only onto opportunity or "
+    "orders ordinance ordinary organization origin other otherwise our ours out outside over page panel parent parents part participate participating "
+    "parties party party's party’s past pay payments pension per period permits permitted person pertaining place plan plans plans' plans’ pleading please "
+    "policies policy portion position practice pre-dispute predecessors predispute pregnancy preliminary prescribes present presented prior privacy private "
+    "procedure procedures proceed process program prohibited promotion protection provide provided providing provision pub public purpose purposes pursuant "
+    "pursue qualified questions race rather read reason reasonable receive received recovery recruitment reform regarding regardless regular regulation "
+    "regulations rehire related relating relations relationship relief religion remainder remains remedies remedy rendered reporting representative "
+    "representatives represented request requested requests require required requires reside resolution resolve resolving resources respect respective "
+    "retaliated retaliation retired review reviewed revised right rights rule rules rules' same scope screening seat secrets section seek seeking selected "
+    "selection selects sent serve settle settled settlement severability severable severed sex sexual sexual-harassment shall shareholders she should sign "
+    "signature signed signing simple site sole solely sought specifies sponsors standards state stated statements stating statute statutes statutory "
+    "subject submission submit submits submitting subsequent subsequently subsidiaries subsidiary successor successors such system systems take team "
+    "temporary terminated termination terms texas than that the their them then there therein thereof thereto third thirty this those through to today's "
+    "together tort torts touching trade transaction transactions transcript transfer transmitted trial tribunal true typing unconscionability under "
+    "understand understood unemployment unfair union unit university unless unpaid until up upon us used utilizes validity venue venued veteran via "
+    "violation virtue visiting voluntarily voluntary wage wages waive waiver waiving was way we website were what whatsoever when where whether which who "
+    "wholesale whom whose why will with within without witnesses worked workers workers’ worker’s would writing written wrongful year years york you your "
+    "yours "
+).split())
+
+
+def _strange_words(s: str) -> set[str]:
+    """Names are written with a capital and don't count, unless the whole sentence is in capitals."""
+    words = re.findall(r"[A-Za-z][A-Za-z’'-]*[A-Za-z]|\b[a-z]\b", re.sub(r"(?i)\S+@\S+|\b(?:https?://|www\.)\S+|\([a-z0-9]{1,4}\)", " ", s))
+    shouted = sum(w[0].isupper() for w in words) * 2 > len(words)
+    return {w.lower() for w in words if shouted or w[0].islower()} - _WORDS_OF_ARBITRATION
+
+
+def _rest(s: str) -> str:
+    """The sentence without its harmless parts. "I waive any right to pursue claims" alone gives up more than a court and a jury."""
+    return _HARMLESS_PARTS.sub(lambda m: m[0] if re.match(r"(?i)waiv|giv|relinq", m[0]) and not (
+        re.search(r"(?i)\b(class|collective|representative)\b", m[0]) or re.search(r"(?i)\b(court|jury|judge)\b", m[0]) and not re.search(r"(?i)\barbitration\b", m[0])) else " ", s)
+
+
+# Only for oneself, never together with others: most arbitration agreements say so, but the applicant's yes to arbitration was given to
+# "no going to court", so this has a switch of its own
+_AS_A_GROUP = re.compile(r"(?i)(?<!protected )\bclass(?:es)?\b(?:(?:[ ,/-]|and/or|or|and|wide|collective|representative|consolidated|mass|private|attorney|general)*)(?:actions?|claims?|proceedings?|basis|arbitrations?|waivers?|capacity|relief|litigation|members?|lawsuits?|treatment)\b|"
+                         r"\bclass-?wide\b|\bcollective(?:ly)? (?:actions?|claims?|proceedings?|basis|arbitrations?|or)\b|\brepresentative (?:actions?|claims?|proceedings?|basis|capacity)\b|"
+                         r"\bindividual (?:basis|capacity|claims? only)\b|\b(?:claims?|disputes?|arbitrat\w*|brought|proceed\w*|resolved?|pursued?)\b[^.;]{0,60}\bindividually\b|\bindividually\b[^.;]{0,60}\b(?:claims?|disputes?|arbitrat\w*|brought|proceed\w*)\b|"
+                         r"\b(?:consolidat\w*|join(?:ed|der|ing)?|combin\w*|together)\b[^.;]{0,60}\b(?:claims?|disputes?|arbitrations?|other (?:employees?|persons?|applicants?|individuals?|parties|party))\b|"
+                         r"\b(?:group|multi-?party|multi-?plaintiff|class member)\w* (?:actions?|claims?|proceedings?|arbitrations?|basis|in any)\b|\b(?:in|of|as|for|be|join|represent)(?: part of)? (?:a|any) (?:\w+ )?(?:class|collective|group)\b(?! of (?:work|jobs?|positions?|employment))|"
+                         r"\bjoinder\b|\battorneys?[- ]general\b[^.;]{0,20}(?:$|[.;,]|\b(?:act|basis|capacity|actions?|claims?)\b)|\b(?:not|never|no|without|or) (?:\w+ ){0,3}with (?:any )?other (?:employees?|persons?|applicants?|individuals?|people)\b|"
+                         r"\bon behalf of (?:any )?(?:others?|other (?:employees?|persons?|applicants?|individuals?)|the general public)\b")
+
+
+# "By continuing, you agree to the terms & conditions of Target's Mutual Arbitration Agreement" and no more than a link to it
+_BY_NAME = r"(?:arbitration (?:agreement|policy|program|plan)|agreement to arbitrate|(?:dispute|issue) resolution (?:agreement|policy|program|plan))\b(?! (?:set (?:forth|out) )?(?:above|below|herein)\b)"
+_READ_ELSEWHERE = re.compile(
+    r"(?i)\b(?:terms|conditions|provisions)\b[^.;]{0,40}\b(?:of|in|by)\b(?! (?:this|the (?:foregoing|above|preceding|following))\b)[^.;]{0,60}\barbitration (?:agreement|policy|program|procedures?|plan)\b(?! (?:set (?:forth|out) )?(?:above|below|herein)\b)|"
+    # agreed to by its name only: "I agree to the Mutual Arbitration Agreement", "bound by the Company's Arbitration Policy". Not "this …", "the foregoing …"
+    r"\b(?:(?:agree[sd]?|consent|subject|assent) to|accept|(?:bound|governed|abide) by|comply with|read|reviewed|received)\b[^.;]{0,40}?\b(?:the|our|your|its|an?|[\w.&]+['’]s?) (?:(?!(?:this|foregoing|above|preceding|following)\b)[\w&'’-]+ ){0,6}?" + _BY_NAME)
+
+
+# Greystar: "if hired, I will be required to consent to the terms of the … arbitration agreement": he reads it then
+# The whole sentence, or nothing: ", which I accept", "and my application is subject to …" behind it is a promise made now
+_ONLY_IF_HIRED = re.compile(r"(?i)^\W*(?:i (?:also |further )*(?:understand|acknowledge)(?: and (?:understand|acknowledge|agree))?(?: that)?,? )?"
+                            r"(?:if (?:i am |i'm |i’m )?(?:hired|employed|offered (?:a job|a position|employment)|selected)|upon (?:my )?(?:hire|employment)|as a condition of (?:my |any |initial |continued )*employment),? "
+                            r"i (?:will|may|would|shall|must) (?:also )?(?:be (?:required|asked|expected) to|need to|have to) (?:(?:read|review|agree to) and )?(?:sign|execute|consent|agree|enter|accept)\b"
+                            r"(?:(?!\b(?:and|or|but|which|that|whose|whether|while|hereby|now|today|already|also|have|i|me|accept\w*|appl(?:y|ies|ied|ying|icants?|ications?)|candidates?|submi\w*|signing|signature|clicking|continuing)\b)"
+                            r"(?:[^.,;:]|, (?=(?:llc|inc|lp|llp|ltd|corp)\b)|(?<=\binc)\.|(?<=\bcorp)\.)|(?<=\bterms )and(?= conditions\b))*\W*$")
+
+
+def _needs_its_own_yes(s: str) -> bool:
+    """Never as a group; or an agreement that isn't on the page, so nobody has read what else it says (costs, a shorter time to sue)."""
+    yes = config.profile().get("agreements") or {}
+    return bool(_AS_A_GROUP.search(s)) and not yes.get("class_waiver") or not yes.get("arbitration_unread") and bool(_READ_ELSEWHERE.search(_ONLY_IF_HIRED.sub(" ", s)))
+
+
+def _worse_than_arbitration(s: str) -> bool:
+    if _strange_words(s) or _needs_its_own_yes(s):
+        return True
+    s = _rest(s)
+    if _LISTS_CLAIMS.match(s):  # only what he would promise himself
+        s = " ".join(re.findall(r"(?i)[^.;,]*\b(?:i|the parties|each party) (?:agree|will|shall|must|may not|waive|release)\b[^.;]*", s))
+    return bool(_WORSE.search(s))
+
+
+def _worse_beside(text: str) -> re.Match | None:
+    """Next to an arbitration agreement he says yes to: "The losing party shall pay …", "All proceedings must be started within 180 days".
+    Such a sentence has none of the words that used to stop the form, and the agreement above it no longer does."""
+    if not (config.profile().get("agreements") or {}).get("arbitration") or not _ARBITRATES.search(text or ""):
+        return None
+    for m in re.finditer(r"(?:[^.;!?\n]|[.;!?](?!\s|$))+[.;!?]?", text):
+        s = m[0].strip()
+        if (_worse_than_arbitration(s) if _ARBITRATES.search(s) or _PART_OF_IT.search(s) else _needs_its_own_yes(s) or _IN_A_DISPUTE.search(_rest(s))) and not settled(s):
+            return m
+    return None
+
+
+# speaks of the claims or the agreement itself, or is one more thing he may not do: read as strictly as the arbitration clause
+_PART_OF_IT = re.compile(r"(?i)\b(?:claims?|disputes?|(?:a|any|my|your|the|each) demands?|this (?:mutual )?agreement|this provision)\b(?! (?:to be|that i am|on (?:my|this) (?:resume|application)))|\bi (?:agree|promise|undertake) (?:not to|to (?:(?:re)?pay|return|stay|remain))\b|\bi (?:may|must|can|shall|will|would)(?: ?not|['’]t) ")
+_IN_A_DISPUTE = re.compile("(?i)" + _ONE_SIDED + "|"
+    rf"\b(?:claims?|disputes?|proceedings?|actions?|suits?|lawsuits?|demands?|charges?)\b[^.;]{{0,160}}\b{_N}\W{{0,3}}(?:\(\d+\)\W{{0,2}})?(?:calendar |business )?(?:days?|weeks?|months?|years?)\b(?! (?:old|of (?:age|experience)))|"
+    r"\b(?:part(?:y|ies)|sides?|loser|losing|prevailing|i|each|employee|applicant)\b[^.;]{0,60}\b(?:pays?|bears?|shares?|split|responsible for|liable for|borne)\b[^.;]{0,80}\b(?:costs?|fees?|expenses?|charges|bills?)\b|\bentitled to\b[^.;]{0,40}\b(?:costs?|fees?|expenses?)\b|\b(?:costs?|fees?|expenses?|bills?|charges)\b[^.;]{0,60}\b(?:shared|split|borne|divided|equally|half|losing|loser|prevailing)\b|"
+    r"\b(?:no|not|never|cannot|waiv\w*|limited to|only|capped|exceed)\b[^.;]{0,90}\b(?:damages|reinstate\w*|injunctive relief|back ?pay|front pay)\b|\b(?:damages|recovery|remedies)\b[^.;]{0,60}\b(?:not|limited to|capped|excluded|unavailable)\b|"
+    r"\b(?:claims?|disputes?|proceedings?|actions?)\b[^.;]{0,120}\b(?:barred|forfeited|untimely)\b")
+
+
+def _to_arbitrate(s: str) -> bool:
+    """The sentence is about arbitration and asks for nothing worse than that. What an agreement leaves out ("nothing herein waives your
+    right to file a charge", "claims for workers' compensation are not covered") takes nothing from him."""
+    left_out = re.search(r"(?i)\b(nothing (herein|in this)|(does|do|shall|will|is|are) not (cover|appl|includ|limit|prevent|prohibit|constitut|requir|waiv|alter|subject)\w*|(are|is) (excluded|not covered)|not (be )?covered)\b", s)
+    # An employer GBT: a link to its "Arbitration-Policy", and in the same breath a jury waiver that has nothing to do with it
+    if re.search(r"(?i)\bjury\b", s) and (not re.search(r"(?i)\b(agree(?:ing)?|submit|submitted|resolv\w*|settl\w*|decid\w*|determin\w*)\b[^.;?]{0,200}\b(to|by|through|in|via)\b[^.;?]{0,60}\barbitrat", s)
+                                             or re.search(r"(?i)\b(not|isn.t|cannot be|can.t be) (be )?(subject to|covered|arbitra\w*)|\b(unenforceable|invalid|void)\b", s)):
+        return False
+    return bool(_ARBITRATES.search(s)) and len(s) < 4000 and not _worse_than_arbitration(s) and not _MORE_THAN_ARBITRATION.search(
+        re.sub(r"(?i)\b(waiv\w*|releas\w*|damages|remed(y|ies)|relief|charges?|complaints?|unemployment|workers.? comp\w*)\b", " ", s) if left_out else s)
+
+
+_ONCE_HIRED = re.compile(r"(?i)\bif (i am |i'm |i |the applicant is )?(ultimately |subsequently |later )?(hired|employed|offered|given|made)\b|\bconditions? (of|for) (my |any |the |company |initial |continued |future |an offer of |any offer of |the offer of )*(employment|hire|hiring)\b"
+                         r"(?! (consideration|application))|\b(job|employment) offer\b[^.;?]{0,60}\b(condition|contingent)|\boffer of employment\b[^.;?]{0,60}\b(condition|contingent)|\bupon (hire|employment)\b")
+_TO_BE_SIGNED = re.compile(r"(?i)\b(be )?(required|asked|expected|need(ed)?) to (agree to and |read and |review and )?(sign|execute|enter into)\b|\b(condition(al|ed)|contingent) (up)?on my (execution|signing|agreement to (\(\d\) )?(sign|execute|enter into))\b")
+_RESTRICTIVE = re.compile(r"(?i)non-?\s?compet|non-?\s?solicit|non-?\s?disclosure|\bconfidentiality\b")
+# a promise made here and now: "I agree not to compete", "by submitting this I accept the attached Non-Compete", "I will keep …"
+_HERE_AND_NOW = re.compile(r"(?i)\bhereby\b|\b(agree|agrees|covenant|promise|undertake)s? (that i (will|shall)|not|never|to (be bound|abide|comply|keep|refrain|hold|waive|release|the (terms|attached|following)))\b|\bi (will|shall|must) (not|never|keep|refrain|hold|abide)\b|"
+                           r"\bi (accept|am bound|have (signed|read and agreed))\b|\bby (signing|submitting|checking|clicking|applying)\b|\b(attached|set (forth|out)|below|herein|hereto|hereunder|following)\b|\bconstitut\w*|\beffective (now|immediately|today)|"
+                           r"\breleas\w*|\bwaiv\w*|indemnif|\bharmless\b|\bjury\b|class[- ]action|\bdeduct|\brepay|reimburse|liquidated|\b(\d+|six|twelve|one|two) (days?|months?|years?)\b|\bdrug\b|biometric|\bbefore (the|any|my) interview")
+# "I also agree to notify the organization … of any non-compete … agreements that I may have already signed with current and former employers"
+_TELLS_OF_OTHERS = re.compile(r"(?i)^\W*i (also |further |hereby )*(agree to|will|shall|must) (promptly )?(notify|inform|advise|tell) [^.;:]{0,90}\b(of|about) any\b[^.;:]{0,160}\b(agreements?|covenants?|restrictions?)\b[^.;:]{0,20}"
+                              r"\b(that )?i (may )?have (already |previously )?(signed|entered into)( with [^.;:]{0,90})?(,? or (any )?other potential conflicts?)?\W*$")
+
+
+#  Whole sentences only
+_ABOUT_REFERENCES = re.compile(
+    r"(?i)^\W*(i consent to being discussed by any person contacted by the (organization|company) and waive all rights to bring any action for defamation, invasion of privacy,? or any similar claim "
+    r"against anyone (that|who) provides information to the (organization|company) with a good faith belief that the information provided is true"
+    r"|i release such persons and organizations from any legal liability in making such statements"
+    r"|(if required, and at an agreed upon time, )?i give [\w .,&'’-]{2,60} permission to contact previous employers, references and others and release the company and/or its authorized agents from any liability as a result of such contact)\W*$")
+
+
+_WORDS_OF_LATER = frozenset(
+    "a ability additionally after agree agreement agreements agreeing all from more also am an and any as asked assignment be been before but by company company's company’s competing competition competitor compete "
+    "condition conditional conditioned conditions confidentiality conflict contains contingent contract current depending developed disclosure documents duration during employ employed employee employees employer "
+    "employers employment enter execute execution expected for former further future have hire hired i if in include includes including initial into inventions is it job join leave limited may me my need non "
+    "non-compete non-competition non-disclosure non-solicit non-solicitation not notify obligations of offer offered on one or organization organization's organization’s other ownership patentable policies policy "
+    "position potential pre-employment process proprietary provisions reach receive regarding relating required require requires respecting restrict restrictive covenant covenants return rights sign signed signing "
+    "similar solicitation standard state such that the then these they to understand understands up upon various when where which while will with would you your already previously acknowledge acknowledges".split())
+
+
+def _signs_later(s: str) -> bool:
+    """Only says what he may be asked to sign once he is hired, and binds him to nothing now."""
+    # a promise made now takes other words than these: "… which I accept", "its terms already apply to me", "this application serves as my signature"
+    own = {w.lower() for w in re.findall(r"(?<![\w’'-])[a-z][a-z’'-]*", s)} | {w.lower() for w in re.findall(r"(?i)\b(?:accept\w*|appl(?:y|ies|ied)|sign(?:ature|ed)|bound|binding|consent\w*|assign|now|terms)\b", s)}
+    if own - _WORDS_OF_LATER:
+        return False
+    return bool(_RESTRICTIVE.search(s)) and (bool(_TELLS_OF_OTHERS.match(s)) or bool(_ONCE_HIRED.search(s)) and bool(_TO_BE_SIGNED.search(s)) and not _HERE_AND_NOW.search(s))
+
+
 def settled(sentence: str) -> bool:
     """The applicant's general yes (`agreements` in profile.yaml) covers this binding sentence, and no promise in it says more
     than that. In doubt it stops: he is asked. One that ends in a colon goes on in a list that isn't read here."""
     yes, s = config.profile().get("agreements") or {}, (sentence or "").strip()
+    if not s.endswith(":") and (yes.get("arbitration") and _to_arbitrate(s) or yes.get("sign_later_if_hired") and _signs_later(s)):
+        return True
+    if yes.get("release_for_background_checks") and _ABOUT_REFERENCES.match(s):
+        return True
     if _ONE_BY_ONE.search(s) or _MORE_THAN_THAT.search(s) or s.endswith(":"):
         return False
     promises = [p for p in _PROMISES.split(s) if p and _PROMISE.search(p)]
@@ -899,7 +1155,7 @@ def _sentence_at(text: str, m: re.Match) -> str:
 
 def _open_part(text: str) -> re.Match | None:
     """The first binding part of a text that the applicant's general yes doesn't cover."""
-    return next((m for m in _BINDS.finditer(text) if not settled(_sentence_at(text, m))), None)
+    return next((m for m in _BINDS.finditer(text) if not settled(_sentence_at(text, m))), None) or _worse_beside(text)
 
 
 def binding_part(f: dict) -> str:
@@ -949,20 +1205,31 @@ _TIES_ELSEWHERE = re.compile(
 _COMPETES = re.compile(r"(?i)\bnon-?\s?(compet|solicit)\w*")
 
 
+# "Are you bound by any agreements …? Examples: Non-compete agreements, which prevent you from working for a competitor": says what the word means and ends there; nothing is promised
+_SAYS_WHAT_IT_IS = re.compile(r"(?i)^\W*(?:non-?(?:compet(?:e|ition)|solicit(?:ation)?|disclosure)|confidentiality) agreements?,? (?:which|that) (?:prevents?|restricts?|prohibits?|keeps?) you from "
+                              r"(?:(?!\b(?:i|my|me|are|is|be|will|shall|must|may|agree(?:s|d|ing)?|require[ds]?|appl(?:y|ies)|sign\w*|condition\w*|this|these|and)\b)[^.;:!?])*\W*$")
+
+
 def binding_sentences(text: str) -> list[str]:
     """The sentences of a page by which the applicant gives up a right, takes on a secret or accepts arbitration. Initech Industrial
     and an employer print them above a box that is headed only "First & Last Name", and the name was
     typed under "I hereby waive any and all rights and claims". A question ("Are you subject to a non-compete agreement?") isn't one.
     Whole, however long: cut at 300 characters, one that goes on to arbitration after them read like the one agreed to."""
-    out = []
+    out, asked = [], False
     text = re.sub(r"(?<![.!?;\n])[ \t]*\n+(?=[a-z])", " ", text or "")  # a sentence broken over two lines, or a list after "I agree:"
     for s in re.split(r"(?<=[.!?;:])\s+(?![a-z(\"“])|(?<=[a-z]\.)(?=[A-Z])|\n+", text):
         s = " ".join(s.split())
         asks = re.search(r"\?\W*(\(?required\)?)?\W*$", s) or re.match(r"(?i)\W*(are|do|does|did|have|has|is|will|would|if yes)\b", s)
+        if asked and _SAYS_WHAT_IT_IS.match(s):
+            continue
+        if re.search(r"\w", s) and not re.match(r"(?i)\W*((some |for )?examples?( (are|include))?|e\.g\.|required)\W*$|\W*if (yes|so)\b", s):
+            asked = bool(re.search(r"\?\W*(\(?required\)?)?\W*$", s))
         if _TIES_ELSEWHERE.match(s) and not _GIVES_UP.search(_COMPETES.sub("", s)):
             continue
         if not asks and not (_NOT_BOUND.match(s)) and _GIVES_UP.search(s) and _COMMITS.search(s) and _IN_OWN_NAME.search(s) and not settled(s) and s not in out:
             out.append(s)
+    if not out and (worse := _worse_beside(text)):
+        out.append(" ".join(worse[0].split()))
     return out
 
 
@@ -1975,7 +2242,7 @@ def applied_fact(company: str) -> str:
 
 
 # what the record can say: when, and for which job. Not "list location and supervisor", "your candidate ID", "date (MM/DD/YYYY)"
-_IF_YES = re.compile(r"(?i)^\W*if (yes|so)\b(?!.*\b(name|who|reason|why|employ|work|relat|locat|where|city|office|site|plant|branch|division|department|supervis|manager|recruit|contact|outcome|"
+_IF_YES = re.compile(r"(?i)^\W*if \W?(yes|so)\b(?!.*\b(name|who|reason|why|employ|work|relat|locat|where|city|office|site|plant|branch|division|department|supervis|manager|recruit|contact|outcome|"
                      r"result|status|interview|id|number|how|mm|dd|yy)\w*)(?=\W*$|.*\b(explain|describe|details?|specify|elaborate|information|when|dates?|month|year|which|what|positions?|jobs?|roles?|titles?)\b)")
 
 
@@ -2230,6 +2497,10 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                     host = re.sub(r"[^a-z0-9]", "", own.lower())  # Baird's "Baird Website" opens on "Bairdcareers.com" and "RWBaird.com"
                     f["heard"] = [pick, *([*(f"{own} {x}" for x in ("Careers Site", "Career Site", "Careers Page", "Careers")), f"{host}careers.com", f"{host}.com/careers", f"{host}.com",
                                            *(wants if len(wants) == 1 else [])] if own and own != pick else wants)]
+                last = config.heard_last()  # nothing he named and no site of the employer's: LinkedIn
+                if pick is None and (pick := next((o for w in last if (o := heard_option(w, real))), None)):
+                    f["heard"] = [pick, *last]
+                f["heard_last"] = last
                 if pick is None and f["kind"] == "combobox" and (f.get("prompt") or f.get("editable") or f.get("searches") or not real):
                     pick = wants[0]  # nested or searched lists: fill_field looks for each of them in turn, the employer's own site last
                     if row is not None and len(wants) > 1:
