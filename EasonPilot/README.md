@@ -319,7 +319,7 @@ sources/ (public job lists) ─▶ rules.py (hard filters) ─▶ screen.py (LLM
 
 ## Known issues
 
-**What was tested.** On macOS, this version had made about 1,420 real submissions by 2026-12-29: Workday 560, Greenhouse 317, SuccessFactors 153, Ashby 143, Paylocity 68, Paycor 34, Breezy 22, Oracle 22, Avature 20, ApplicantPro 16, Cornerstone 16, Dayforce 16, Teamtailor 9, ClearCompany 5, Taleo 4, Crelate 4, Pinpoint 3, ApplicantStack 3, and one each on JazzHR, BambooHR, Trakstar and Recruiterflow. It hasn't completed a Lever form, and Linux and the daily schedule haven't been tested. On Ashby, a required choice left blank, or a required attachment you haven't provided, now stops the application.
+**What was tested.** On macOS, this version had made about 1,745 real submissions by 2026-12-30: Workday 702, Greenhouse 372, SuccessFactors 168, Ashby 158, Paylocity 82, Paycor 61, Breezy 25, Oracle 25, Cornerstone 25, ApplicantPro 24, Avature 21, Dayforce 19, ClearCompany 12, Teamtailor 10, Pinpoint 7, Taleo 6, ApplicantStack 5, Crelate 3, Trakstar 3, and one each on Phenom, JazzHR, BambooHR and Recruiterflow. It hasn't completed a Lever form, and Linux and the daily schedule haven't been tested. On Ashby, a required choice left blank, or a required attachment you haven't provided, now stops the application.
 
 | Issue | What to do |
 |---|---|
