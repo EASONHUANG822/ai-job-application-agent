@@ -1625,7 +1625,12 @@ _FILED = (r"(filed|submitted|completed|sent|made|filled out) (an? |any |another 
           r"((job|employment|online|previous) )?applications?")  # "Have you ever filed an application with us before?"
 _APPLIED_BEFORE = re.compile(r"\bappl(ied|y)\b.*\b(before|previously|in the past|within (the (past|last)|this (current )?(recruit\w*|hiring|application)( (cycle|season|year))?)|on any (previous|earlier) occasions?|prior)\b|"
                              r"\b(ever|previously|before) (been )?appl(ied|y)\b|\bprior applications?\b|"
-                             rf"\b{_FILED}\b.*\b(before|previously|in the past|prior)\b|\b(ever|previously|before) {_FILED}\b")
+                             rf"\b{_FILED}\b.*\b(before|previously|in the past|prior)\b|\b(ever|previously|before) {_FILED}\b|"
+                             # Blue Cross of Massachusetts: "Have you applied for work or been employed by …?" got No an hour after the first one went in
+                             # "… or worked with SQL?", "… or been employed by the federal government?": those are about something else
+                             r"\bhave you applied ((for|to) (an? |any )?(work|employment|jobs?|positions?|roles?) )?((with|to|at|for)( us)? |here )?(and )?or (ever )?"
+                             r"((been employed|been hired)(?= (here|by|with|at)\b| *$)|worked(?= (here|for|at|with us)\b| *$))"
+                             r"(?! (by|with|for|at) ((an?|any|another|other|our|one|some)\b|(\w+ ){0,3}(governments?|agenc(y|ies)|military|competitors?)\b))")
 # "Have you applied machine learning in a project before?", "Have you ever applied for an H-1B visa?": nothing the record of
 # applications can say. With "If yes, please describe" behind them they got its No, and the box under them its list
 _APPLIED_ELSE = re.compile(
