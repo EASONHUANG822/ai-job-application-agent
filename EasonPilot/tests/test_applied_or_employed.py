@@ -26,3 +26,28 @@ def test_the_record_decides(monkeypatch, sent, said):
     monkeypatch.setattr(answers, "applied_before", lambda company, label, profile=None: sent)
     f = {"id": "a", "label": ASKED, "kind": "combobox", "required": True, "options": ["Yes", "No"], "value": ""}
     assert answers._deterministic(f, config.profile(), ROW).value == said
+
+
+HIGHLINE = ("Have you previously worked for or applied for a position with the Company, in any of our locations, either as an employee or through an "
+            "employment agency?")
+
+
+@pytest.mark.parametrize("label", [HIGHLINE, "Have you worked for or applied to Acme?", "Have you ever been employed by or applied for employment with Acme Health?",
+                                   "Have you ever worked here or applied here?", "Have you ever interviewed with or applied to us?"])
+def test_work_first_and_then_the_application(label):
+    assert answers._asks_if_applied(norm(label))
+
+
+@pytest.mark.parametrize("label", ["Have you ever worked for or applied to a competitor of ours?", "Have you worked for or applied to the federal government?",
+                                   "Have you ever worked with or applied machine learning?", "Have you worked for or applied to another bank?",
+                                   "Have you ever been employed by or applied for a position with any government agency?",
+                                   "Have you ever worked for or applied for an H-1B visa with Acme?", "Have you ever worked for Acme?"])
+def test_work_first_but_something_else(label):
+    assert not answers._asks_if_applied(norm(label))
+
+
+@pytest.mark.parametrize("sent, said", [(True, "Yes"), (False, "No")])
+def test_the_record_decides_there_too(monkeypatch, sent, said):
+    monkeypatch.setattr(answers, "applied_before", lambda company, label, profile=None: sent)
+    f = {"id": "a", "label": HIGHLINE, "kind": "radio", "required": True, "options": ["Yes", "No"], "value": ""}
+    assert answers._deterministic(f, config.profile(), ROW).value == said

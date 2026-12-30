@@ -71,7 +71,7 @@ _ATS = [
     ("ashby", r"jobs\.ashbyhq\.com"),
     ("smartrecruiters", r"smartrecruiters\.com"),
     ("successfactors", r"successfactors|\.sapsf\.(com|eu|cn)\b|\.ns2cloud\.com\b|[?&]ats=successfactors|jobs\.sap\.com"),
-    ("oracle", r"\.oraclecloud\.com/hcmUI"),
+    ("oracle", r"\.oraclecloud\.com/hcmUI|^https?://[^/?#]+/hcmUI/CandidateExperience/"),  # on the employer's own address too: an employer, Stanford
     ("icims", r"\.icims\.com"),
     ("jobvite", r"\.jobvite\.com"),
     ("taleobe", r"\.tbe\.taleo\.net/"),  # Taleo Business Edition: another system under Taleo's name

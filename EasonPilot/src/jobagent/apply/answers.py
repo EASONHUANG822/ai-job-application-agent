@@ -399,7 +399,10 @@ _STATUS_WORDS = (r"(?:(?:my|your|the|any|an?|and|or|current|existing|present|ini
                  r"stem|extensions?|periods?|such as|like|including|e\.g\.|i\.e\.|for example|through|under|on|f[- ]?1|opt|cpt)[\s,:/()]*)")
 # F-1 or CPT named only as where somebody stands today who "will require company sponsorship in the future", "upon the exhaustion of this
 # status, will be seeking sponsorship for an H1-B": that asks about later, not about F-1. No, unless the posting offers it
-_STATUS_THEN_NEED = re.compile(r"(?i)\b(f[- ]?1|opt|cpt)\b[^?]{0,140}\b(but will (require|need)|in the future will (require|need)|will be seeking)\b[^?]{0,60}\bsponsor|"
+_STATUS_THEN_NEED = re.compile(
+                               # Snap: 'Candidates in F1 OPT/CPT status should answer "Yes" … when they anticipate they will require sponsorship to continue employment beyond their OPT/CPT status'
+                               r"(?i)\b(f[- ]?1|opt|cpt)\b[^.?]{0,60}\bshould (?:answer|select|choose) \W?yes\b[^.?]{0,30}\b(?:when|if|only if) (?:they|you) (?:anticipate|expect|believe|think)\b[^.?]{0,20}\b(?:they|you) (?:will|would|may) (?:require|need) (?:(?!(?:f1|opt|cpt|student)\b)\w+ ){0,2}sponsorship\b[^.?]{0,60}\b(?:beyond|after|past) (?:their|your|the) (?:(?:f[- ]?1|opt|cpt)\b[/ ]?)+(?:status|period|employment authori[sz]ation)?|"
+                               r"\b(f[- ]?1|opt|cpt)\b[^?]{0,140}\b(but will (require|need)|in the future will (require|need)|will be seeking)\b[^?]{0,60}\bsponsor|"
                                # An employer: "even if you currently have U.S. employment authorization (for example, through F-1 … (OPT) or … (CPT)), you will require sponsorship in the future"
                                r"\beven if you currently (have|hold)\b(?:(?!sponsor)[^?]){0,120}\b(f[- ]?1|opt|cpt)\b(?:(?!sponsor|\bor (?:you|if)\b)[^?]){0,60}\byou will (require|need) ((employment |work )?visa |employer |company |employment )?sponsorship in the future\b|"
                                # Pulte: "(e.g. H-1B visa status, or F-1 needing conversion to H-1B or TN)"
@@ -1127,13 +1130,20 @@ def _signs_later(s: str) -> bool:
     return bool(_RESTRICTIVE.search(s)) and (bool(_TELLS_OF_OTHERS.match(s)) or bool(_ONCE_HIRED.search(s)) and bool(_TO_BE_SIGNED.search(s)) and not _HERE_AND_NOW.search(s))
 
 
+# Greystar's next sentence, cut at the "U.S." it ends with: only says what the agreement he may be asked for once hired leaves him
+_KEEPS_HIS_CHARGES = re.compile(r"(?i)^\W*i (?:further |also )?understand that,? in consenting to (?:the terms of )?(?:the |any )?(?:said |such )?(?:mandatory |mutual )?arbitration agreement, i (?:would|will|am) not (?:be )?"
+                                r"(?:prohibited|prevented|precluded) from filing (?:an? )?(?:administrative )?(?:charges?|complaints?) with any (?:(?:federal|state|local|administrative|government\w*|or|and)[ ,]+)*agenc(?:y|ies)"
+                                # the names of agencies and nothing else: ", and I waive any money it wins" may stand behind them
+                                r"(?:,? (?:such as|including)(?:[\s,()“”‘’\"']|\b(?:the|or|and)\b|\bu\.?s\.?(?!\w)|\b(?:department of labor|national labor relations board|equal employment opportunity commission|dol|nlrb|eeoc)\b)+)?\W*$")
+
+
 def settled(sentence: str) -> bool:
     """The applicant's general yes (`agreements` in profile.yaml) covers this binding sentence, and no promise in it says more
     than that. In doubt it stops: he is asked. One that ends in a colon goes on in a list that isn't read here."""
     yes, s = config.profile().get("agreements") or {}, (sentence or "").strip()
     if not s.endswith(":") and (yes.get("arbitration") and _to_arbitrate(s) or yes.get("sign_later_if_hired") and _signs_later(s)):
         return True
-    if yes.get("release_for_background_checks") and _ABOUT_REFERENCES.match(s):
+    if yes.get("arbitration") and _KEEPS_HIS_CHARGES.match(s) or yes.get("release_for_background_checks") and _ABOUT_REFERENCES.match(s):
         return True
     if _ONE_BY_ONE.search(s) or _MORE_THAN_THAT.search(s) or s.endswith(":"):
         return False
@@ -1153,8 +1163,13 @@ def _sentence_at(text: str, m: re.Match) -> str:
     return text[start:end + 1]
 
 
+# as long as what it replaces: places in the text stay where they are
+_US_OFFICE = re.compile(r"\bU\.S\. (?=(?:Department|Equal Employment|National Labor|Citizenship and|District Court|Supreme Court)\b)")
+
+
 def _open_part(text: str) -> re.Match | None:
     """The first binding part of a text that the applicant's general yes doesn't cover."""
+    text = _US_OFFICE.sub("US   ", text)
     return next((m for m in _BINDS.finditer(text) if not settled(_sentence_at(text, m))), None) or _worse_beside(text)
 
 
@@ -1216,7 +1231,7 @@ def binding_sentences(text: str) -> list[str]:
     typed under "I hereby waive any and all rights and claims". A question ("Are you subject to a non-compete agreement?") isn't one.
     Whole, however long: cut at 300 characters, one that goes on to arbitration after them read like the one agreed to."""
     out, asked = [], False
-    text = re.sub(r"(?<![.!?;\n])[ \t]*\n+(?=[a-z])", " ", text or "")  # a sentence broken over two lines, or a list after "I agree:"
+    text = re.sub(r"(?<![.!?;\n])[ \t]*\n+(?=[a-z])", " ", _US_OFFICE.sub("US   ", text or ""))  # a sentence broken over two lines, or a list after "I agree:"
     for s in re.split(r"(?<=[.!?;:])\s+(?![a-z(\"“])|(?<=[a-z]\.)(?=[A-Z])|\n+", text):
         s = " ".join(s.split())
         asks = re.search(r"\?\W*(\(?required\)?)?\W*$", s) or re.match(r"(?i)\W*(are|do|does|did|have|has|is|will|would|if yes)\b", s)
@@ -1897,7 +1912,16 @@ _APPLIED_BEFORE = re.compile(r"\bappl(ied|y)\b.*\b(before|previously|in the past
                              # "… or worked with SQL?", "… or been employed by the federal government?": those are about something else
                              r"\bhave you applied ((for|to) (an? |any )?(work|employment|jobs?|positions?|roles?) )?((with|to|at|for)( us)? |here )?(and )?or (ever )?"
                              r"((been employed|been hired)(?= (here|by|with|at)\b| *$)|worked(?= (here|for|at|with us)\b| *$))"
-                             r"(?! (by|with|for|at) ((an?|any|another|other|our|one|some)\b|(\w+ ){0,3}(governments?|agenc(y|ies)|military|competitors?)\b))")
+                             r"(?! (by|with|for|at) ((an?|any|another|other|our|one|some)\b|(\w+ ){0,3}(governments?|agenc(y|ies)|military|competitors?)\b))|"
+                             # Highline Warren: "Have you previously worked for or applied for a position with the Company, … through an employment agency?"
+                             r"\bhave you (ever |previously |before )?(worked|interned|interviewed|been (employed|hired|interviewed))( (for|at|with|by|here|us))* (and )?or (ever |previously )?"
+                             r"appl(ied|y)(?= here\b| *$|( for us| (for (an? |any )?(\w+ ){0,3}?(positions?|jobs?|roles?|openings?|internships?|opportunit(y|ies)|employment|work) )?(to|with|at|by))\b"
+                             # this employer: not "one of our vendors", "any bank", "your current employer", "the U.S. Department of Defense"
+                             r"(?! (an?|any|another|other|one|some|your|each|every|different|multiple|several|more|two|three|(graduate|grad|law|medical|business) school|(the )?(following|federal|u s|united states|"
+                             r"state (or|and|government|agenc\w*)|local|department|us (department|government|army|navy|air|marine|coast))|our (?!(company|organi[sz]ation|firm|team|group|business|corporation|"
+                             r"institution|university|hospital|school|bank|offices?|stores?|locations?)\b))\b))"
+                             r"(?!.*\b(to|with|at|for|by) (((an?|any|another|other|one|some|the|different) )*(of )?(our )?)?(\w+ ){0,3}?(governments?|agenc(y|ies)|military|competitors?)\b)"
+                             r"(?! (to|with|at) (another|other|a different)\b)")
 # "Have you applied machine learning in a project before?", "Have you ever applied for an H-1B visa?": nothing the record of
 # applications can say. With "If yes, please describe" behind them they got its No, and the box under them its list
 _APPLIED_ELSE = re.compile(

@@ -147,7 +147,7 @@ def wait_for_code(box: Mailbox, site: str, company: str, since: datetime, timeou
                 msg = _peek(m, uid, "")
                 if (code := identity_code(msg, box.address, site, company, since, by_time=False)):
                     found[code] = sender
-                elif (code := identity_code(msg, box.address, site, company, since)):
+                elif site and (code := identity_code(msg, box.address, site, company, since)):
                     guessed.add(code)
             if len(found) > 1:
                 return None
@@ -702,7 +702,8 @@ class Oracle(Adapter):
         log.info("   等待 Oracle 发来的邮箱验证码……")
         ctx.code_active = True  # no screenshot while a code is on the page
         try:
-            code = wait_for_code(box, pod(page.url), ctx.row["company"], asked)
+            ours = (urlsplit(page.url).hostname or "").lower().endswith(".oraclecloud.com")
+            code = wait_for_code(box, pod(page.url) if ours else "", ctx.row["company"], asked)
         except (OSError, imaplib.IMAP4.error):
             raise Blocked("读取验证码邮件失败，请用 jobagent check --mail 检查授权") from None
         if not code:

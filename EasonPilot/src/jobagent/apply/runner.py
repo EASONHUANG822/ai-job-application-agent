@@ -327,13 +327,17 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
     beside = asked and ctx.letter_sent is False and adapter.more_files(page) is not None
     if beside and ctx.letter is None:
         ctx.letter = _beside(lambda: _letter_for([], row, ctx, resume_pdf))
-    for pass_no in range(3):  # later passes pick up conditional questions revealed by earlier answers
+    # Later passes pick up conditional questions revealed by earlier answers. After the third only questions nobody has answered yet: Melotech's
+    # form asks for one school and one company after the other
+    for pass_no in range(8):
         if pass_no and adapter.prepare(page, ctx):  # an upload can make Workday re-parse the resume and add entries
             snap = forms.snapshot(page, adapter.root)
         todo = [f for f in snap.fields if adapter.relevant(f) and not adapter.filled(f) and f["id"] not in done]
         if pass_no:  # redrawn copies of fields already answered in this step aren't new questions
             # one that failed and now shows something is looked at again: the site may have filled it with its own guess
             todo = [f for f in todo if asks(f) in errors or not (asks(f) in handled and (f["kind"] == "file" or not forms.is_empty(f)))]
+        if pass_no >= 3:
+            todo = [f for f in todo if asks(f) not in handled]
         if not todo:
             break
         timing.mark("读表单")
@@ -354,6 +358,8 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             if must := next((f for f in says if f.get("required")), None):
                 raise Skip(f"表上要你确认求职信和简历都传了，求职信没传上：「{must['label'][:80]}」")
             todo = [f for f in todo if f not in says]
+            if pass_no and not todo:
+                break
         think = lambda: answers.plan([f for f in todo if f["id"] not in both], ctx.llm, ctx.profile, row, resume_pdf, ctx.answer_cache, getattr(ctx, "checked", None),  # noqa: E731
                                      lambda fs: _read_filled_dropdowns(page, fs, ctx), on_page)
         # a list that already shows a pick may have to be opened to answer it, which only this thread can

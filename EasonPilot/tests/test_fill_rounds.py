@@ -93,3 +93,33 @@ def test_what_an_earlier_page_was_given_clears_nothing_here(step):
     with pytest.raises(Failed, match="Result"):
         step(["not in the list"] * 9, redrawn="Did Not Complete", becomes=LIST, before=[before])
     assert step.qa[0]["value"] == "Graduated"
+
+
+CHAIN = """<form id=form></form><script>
+let made = 0;
+function ask(n) {
+  if (n > LAST || made >= n) return;
+  made = n;
+  const d = document.createElement('div');
+  d.innerHTML = `<label for=q${n}>Company ${n}*</label><input id=q${n} required>`;
+  form.append(d);
+  d.querySelector('input').addEventListener('input', () => setTimeout(() => ask(n + 1), 50));
+}
+ask(1);
+</script>"""
+
+
+@pytest.mark.parametrize("last,filled", [(6, 6), (40, 8)])
+def test_one_question_after_the_other_is_followed_to_the_end(monkeypatch, tmp_path, last, filled):
+    """"Add another company? Yes" brings up the next one, five deep; after the third pass the rest stayed empty.
+    A form that never stops asking doesn't keep the program."""
+    monkeypatch.setattr(runner, "_match_education_to_schools", lambda *a: None)
+    monkeypatch.setattr(runner.audit, "correction", lambda ctx, f: None)
+    monkeypatch.setattr(answers, "plan", lambda todo, *a: answers.Plan(items=[answers.Item(f, "Acme", "fact") for f in todo], kept=[]))
+    with sync_playwright() as p:
+        page = p.chromium.launch().new_page()
+        page.set_content(CHAIN.replace("LAST", str(last)))
+        ctx, qa = SimpleNamespace(profile={}, llm=None, answer_cache={}, field_options={}, resume_pdf=None, row={}, qa=[]), []
+        runner._fill_step(page, Lever(), forms.snapshot(page), {}, ctx, tmp_path / "r.pdf", qa)
+        assert [page.locator(f"#q{n}").input_value() for n in range(1, filled + 1)] == ["Acme"] * filled
+        assert [q["label"] for q in qa] == [f"Company {n}" for n in range(1, filled + 1)]

@@ -2217,6 +2217,11 @@ def test_a_question_that_counts_student_visas_as_sponsorship():
      "Curricular Practical Training (CPT)), you will require sponsorship in the future to continue working when your current work authorization expires.", False),  # An employer
     ("Will you now or in the future require employer sponsorship for employment authorization (for example, H-1B, O-1, TN), including after the expiration of any "
      "student work authorization such as OPT or CPT?", False),  # Lamb Weston
+    ("2. Will you need Snap to sponsor you for a visa to work legally in the United States, now or in the future (meaning you will need visa sponsorship by an employer in order "
+     "to work in the United States)?* * Candidates in F1 OPT/CPT status should answer \"Yes\" to Question 3 when they anticipate they will require sponsorship to continue "
+     "employment beyond their OPT/CPT status. Candidates eligible to renew employment authorization without Snap’s sponsorship should answer “No” to Question 2.", False),
+    ("Will you require sponsorship? Candidates in F1 OPT/CPT status should answer \"Yes\".", True),
+    ("Will you require sponsorship? Candidates in F1 OPT/CPT status should answer \"Yes\" when they apply.", True),
     ("Will you require sponsorship once your OPT or CPT expires?", False),
     ("Will you need employer sponsorship upon the expiration of your F-1 OPT or STEM OPT?", False),
     ("Will you require sponsorship after completion of your Optional Practical Training (OPT)?", False),

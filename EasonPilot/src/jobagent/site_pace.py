@@ -45,6 +45,8 @@ def configure(limits: dict[str, Limit]) -> None:
 def system(url: str) -> str:
     """The recruiting system behind an address: every *.myworkdayjobs.com is one. An employer's own site is its own."""
     host = (urlsplit(url or "").hostname or "").lower()
+    if host and "/hcmui/candidateexperience/" in urlsplit(url).path.lower():
+        return "oraclecloud.com"  # An employer and Stanford have it on their own address
     parts = host.split(".")
     name = ".".join(parts[-3:] if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else parts[-2:])
     return _SAME.get(name, name)

@@ -28,6 +28,7 @@ def test_detect_ats():
     assert detect_ats("https://careers.roblox.com/jobs/8072713?gh_jid=8072713") == "greenhouse"
     assert detect_ats("https://jobs.ashbyhq.com/ctgt/f657c2f5-125e-42b6-a68a-646bbea3d155/application") == "ashby"
     assert detect_ats("https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/1") == "oracle"
+    assert detect_ats("https://enterpriseplatform.dell.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/298518") == "oracle"  # its own address
     assert detect_ats("https://example.com/careers/1") == "other"
 
 
