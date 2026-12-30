@@ -2536,3 +2536,14 @@ def test_a_list_put_back_to_select_one_is_no_box_the_site_emptied(monkeypatch):
     qa = [{"label": now["label"], "kind": "combobox", "value": "Select One", "basis": "clear", "error": None, "nth": 0}]
     runner._refill_emptied(page, adapter, SimpleNamespace(profile={}), {"h": (answers.Item(dict(now), "Select One", "clear"), 0)}, qa)
     assert not put and qa[0]["error"] is None
+
+
+@pytest.mark.parametrize("label, right, wrong", [
+    # EMC Insurance: stopped as a question about citizenship
+    ("Are you legally qualified to work in the United States? (If hired, you will be required to submit proof of U.S. citizenship or visa status.)", "Yes", "No"),
+    ("Are you authorized to work in the U.S.? You must provide verification of your United States citizenship or work authorization status.", "Yes", "No"),
+    ("Are you a U.S. citizen? (If hired, you will be required to submit proof of U.S. citizenship or visa status.)", "No", "Yes"),
+])
+def test_proof_of_citizenship_or_visa_status_is_no_question_about_citizenship(label, right, wrong):
+    f = {"label": label, "kind": "radio", "options": ["Yes", "No"]}
+    assert _sensitive_conflict(f, right) is None and _sensitive_conflict(f, wrong)

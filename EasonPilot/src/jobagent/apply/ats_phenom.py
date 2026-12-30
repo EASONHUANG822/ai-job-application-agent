@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
@@ -17,6 +18,23 @@ from .forms import Snapshot, norm, own_site_option
 
 log = logging.getLogger("jobagent")
 SEQ = re.compile(r"(?i)/job/([A-Z0-9]+)(?:/|$)")  # CUWCUPUS80863EXTERNALENUS
+# what the page says about this one box: not about the number next to it, no standing hint ("help-block", the label), not "this is a valid phone number"
+_SAYS = r"""e => {
+  const bad = /should match pattern|(?<!\bis an? )valid (phone|mobile|telephone) number|(phone|mobile|telephone) number (is (in|not )|isn.t |must be )valid/i;
+  const cls = (n) => (n && n.getAttribute && n.getAttribute('class')) || '';
+  const other = (n) => [...n.querySelectorAll('input, textarea')].some((o) => o !== e && !/^(hidden|checkbox|radio|button|submit|file)$/.test(o.type) && o.labels && o.labels.length);
+  let at = e;
+  while (at.parentElement && at.parentElement.tagName !== 'FORM' && !other(at.parentElement)) { at = at.parentElement; if (/field/.test(cls(at))) break; }
+  const hint = (n) => { for (; n && n !== at; n = n.parentElement) if (n.tagName === 'LABEL' || /help|hint|descri|tooltip/i.test(cls(n) + ' ' + n.id)) return true; return false; };
+  const red = (n) => { const c = (getComputedStyle(n).color.match(/[\d.]+/g) || []).map(Number); return c[0] > 140 && c[1] < 100 && c[2] < 100; };
+  for (const n of at.querySelectorAll('*')) {
+    if (!n.getClientRects().length || !bad.test(n.textContent) || [...n.children].some((c) => bad.test(c.textContent)) || /^(SCRIPT|STYLE)$/.test(n.tagName)) continue;
+    let marked = red(n) || e.getAttribute('aria-invalid') === 'true';
+    for (let p = n; p; p = p === at ? null : p.parentElement) marked = marked || /error|danger|invalid/i.test(cls(p)) || p.getAttribute('role') === 'alert';
+    if (hint(n) && !marked) continue;
+    return { pattern: /should match pattern/i.test(n.textContent), sure: marked || e.getAttribute('aria-invalid') !== 'false' };
+  }
+  return null; }"""
 _OPTIONS = "e => [...e.options].map((o) => o.value ? o.textContent.trim() : '')"  # each at its own place in the list
 
 
@@ -185,16 +203,47 @@ class Phenom(TidyAdapter):
         return now if now and any(now) else None if now is None else []
 
     def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
-        """Beside the phone it only says "should match pattern …": the same number as digits, which every pattern of theirs takes."""
+        """Beside the phone it only says "should match pattern …", at Viega "Please enter a valid phone number": the same number as digits, or with
+        the country's code. Viega's Submit did nothing while that stood there, and the job counted as unconfirmed."""
+        wrong = []
         for f in snap.fields:
             digits = re.sub(r"^1(?=\d{10}$)", "", re.sub(r"\D", "", str(f.get("value") or "")))  # the country's code has a list of its own
-            if f["kind"] in ("text", "tel") and re.search(r"(?i)\b(phone|mobile|cell)\b", f.get("label") or "") and len(digits) == 10 and digits != f["value"]:
-                box = page.locator(f'[data-ja-id="{f["id"]}"]').first
-                if box.locator("xpath=ancestor::*[contains(@class,'field')][1]").get_by_text("should match pattern").count():
-                    box.fill(digits)
+            if f["kind"] not in ("text", "tel") or len(digits) != 10 or not re.search(r"(?i)\b((tele|cell)?phone|mobile|cell(ular)?)\b", f.get("label") or "") \
+                    or re.match(r"\s*\+(?!1)", str(f["value"])):  # another country's
+                continue
+            box = page.locator(f'[data-ja-id="{f["id"]}"]').first
+            says = box.evaluate(_SAYS)
+            if not says:
+                continue
+            whole = f["value"]
+            for new in (digits,) if says["pattern"] else (digits, f"+1{digits}", f"+1 {digits}"):  # digits please every pattern of theirs
+                box.fill(new)
+                if re.sub(r"\D", "", box.input_value())[-10:] != digits:  # a box for eleven characters cuts the last digit off: another number
+                    box.fill(whole)
+                    continue
+                whole = new
+                box.press("Tab")
+                log.info("   网站不认电话的写法，改成%s", "只有数字" if new == digits else "带国家号的")
+                if self._taken(page, box):
+                    break
+            else:
+                if not says["pattern"] and says["sure"]:
+                    wrong.append(f"{f['label'][:40]}（网站说电话的写法不对）")
+                elif not says["pattern"]:  # nothing marks the box as wrong and the words never go: they only say how to write it
+                    box.fill(f["value"])
                     box.press("Tab")
-                    log.info("   网站不认电话的写法，改成只有数字")
-        return super().check(page, snap, ctx)
+        return wrong + super().check(page, snap, ctx)
+
+    @staticmethod
+    def _taken(page: Page, box) -> bool:
+        """The complaint is gone and stays away for a second: typing takes it off, leaving the box may bring it back."""
+        until, quiet = time.monotonic() + 2.5, None
+        while (now := time.monotonic()) < until:
+            quiet = None if box.evaluate(_SAYS) else quiet or now
+            if quiet and now - quiet >= 1:
+                return True
+            page.wait_for_timeout(150)
+        return False
 
     def is_success(self, snap: Snapshot) -> bool:
         """On the page after Submit only its address counts: "status=" with any word but success stands over the same green tick and the same thanks."""

@@ -991,17 +991,37 @@ def _touch_other_entries(page: Page, adapter: Adapter, touched: list[tuple]) -> 
     return True
 
 
+# one sign, three, three and four times: 999-999-9999, (###) ###-####, +1 xxx-xxx-xxxx. Brackets around all of it are not part of it.
+_PHONE_PATTERN = re.compile(r"(?i)(?<![\w+-])(?:\+1[-. ]?|1-)?(?=\(?([9x#n0]))(?:\(\1{3}\)|\1{3})[-. ]{0,2}\1{3}[-. ]?\1{4}(?![\w-])")
+_US_NUMBER = re.compile(r"\s*(\+?1[^\da-z+]{0,3})?(\(?[2-9]\d\d[^\da-z+]{0,3}\d{3}[^\da-z+]{0,3}\d{4})\s*", re.I)  # no extension, no other country, no date
+
+
 def _plain_phone(page: Page, snap: forms.Snapshot) -> bool:
-    """The page turned the phone number down for its format: the same number as digits only. Only a box that already holds a full U.S. number, and only after such an error."""
-    if not any(re.search(r"(?i)\bphone\b.*\b(format|invalid|valid|numeric|digits)\b|\binvalid phone\b|\b(10|ten)[ -](numeric|digit)", e) for e in snap.errors):
+    """The page turned the phone number down for its format: the same number as digits only, or in the pattern the error names.
+    Only a box that already holds a full U.S. number, and only after such an error."""
+    pattern, sign = next(((m[0], m[1]) for e in snap.errors if (m := _PHONE_PATTERN.search(e))), ("", ""))
+    if not pattern and not any(re.search(r"(?i)\bphone\b.*\b(format|invalid|valid|numeric|digits)\b|\binvalid phone\b|\b(10|ten)[ -](numeric|digit)", e) for e in snap.errors):
         return False
     done = False
     for f in snap.fields:
-        digits = re.sub(r"\D", "", str(f.get("value") or ""))
-        if f["kind"] in ("text", "tel") and re.search(r"(?i)\b(phone|mobile|cell)\b", f.get("label") or "") and len(digits) == 10 \
-                and digits != f["value"] and not forms.fill_field(page, f, digits, lambda v: None):
+        number = _US_NUMBER.fullmatch(str(f.get("value") or ""))
+        if f["kind"] not in ("text", "tel") or not number or not re.search(r"(?i)\b((tele|cell)?phone|mobile|cell(ular)?)\b", f.get("label") or ""):
+            continue
+        if number[1] and not pattern:  # "Invalid phone" does not say that the country code is what it minds
+            continue
+        digits = re.sub(r"\D", "", number[2])
+        left = iter(digits)
+        new = re.sub(re.escape(sign), lambda _: next(left), pattern, flags=re.I) if pattern else digits
+        if new != f["value"] and not forms.fill_field(page, f, new, lambda v: None):
             page.keyboard.press("Tab")
-            log.info("   网站不认电话的写法，改成只有数字")
+            try:
+                now = page.locator(f'[data-ja-id="{f["id"]}"]').first.input_value(timeout=1000)
+            except PlaywrightError:
+                now = new
+            if re.sub(r"\D", "", now)[-10:] != digits:  # a box for ten characters cuts "314-555-0100" off: another number
+                forms.fill_field(page, f, f["value"], lambda v: None)
+                continue
+            log.info("   网站不认电话的写法，改成%s", f"它要的 {pattern}" if pattern else "只有数字")
             done = True
     return done
 
@@ -1859,7 +1879,8 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         turns[again := re.sub(r"\d+", "#", str(sig)) if snap.errors and not getattr(adapter, "page_no", "") else str(sig)] += 1  # "attempt 3 of 5"
                         if turns[again] > SAME_PAGE:
                             raise Failed(f"网页在几页之间来回转，同一页已经过了 {SAME_PAGE} 次：" + "；".join(snap.errors[:2]))
-                        if stuck == 1 and not _plain_phone(page, snap):
+                        if stuck == 1:  # both: the page may mind the phone number and call another box empty, and there is no third try
+                            _plain_phone(page, snap)
                             _type_again(page, snap)
                         if stuck >= 2:
                             detail = snap.errors[:3] or [f"{x[:80]}（网页说是空的）" for x in _called_empty(snap)[:3]] or forms.missing_required(snap.fields)[:3]

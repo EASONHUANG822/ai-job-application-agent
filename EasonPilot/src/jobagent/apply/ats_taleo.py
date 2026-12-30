@@ -36,7 +36,7 @@ class Taleo(TaleoForm):
     HOSTS = ("taleo.net",)
 
     def handle_auth(self, page: Page, snap: Snapshot, ctx) -> bool:
-        if self.tidy(page) or self.from_the_start(page) or self.too_long(page, snap):
+        if self.tidy(page) or self.from_the_start(page) or self.too_long(page, snap) or self._paper(page, ctx):  # that step has no box of its own, so prepare() isn't asked
             return True
         here = site(ctx.row["url"])
         if (again := page.locator('input[type="password"][id$="flowConfmEditPassword"]:visible')).count():

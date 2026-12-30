@@ -245,3 +245,14 @@ def test_a_list_with_one_option_is_said_to_have_no_other():
     claim = {**f, "kind": "checkbox", "label": "Tick what applies", "value": "I am a U.S. citizen", "options": ["I am a U.S. citizen"]}  # 可以不勾，不能说“没有别的可选”
     half = f | {"value": "Backend", "options": ["Loading..."]}  # 选项没读全，和填着的对不上
     assert "nothing else to pick" not in final_check._lines([claim]) and "nothing else to pick" not in final_check._lines([half])
+
+
+def test_the_whole_text_of_terms_that_stop_an_application_is_kept(monkeypatch, tmp_path):
+    """Schneider：协议印在签名那一页，停下以后只剩第一句，问他之前读不到全文。"""
+    monkeypatch.setattr(final_check.config, "DATA_DIR", tmp_path)
+    binds, page = "By signing I waive my right to a trial by jury.", "Agreement. By signing I waive my right to a trial by jury. Each side pays its own costs."
+    sheet = {"binds": [binds], "fields": [], "text": "", "printed": ["Another page", page, None]}
+    assert final_check.check_agreements({"id": "abc123", "company": "Nowhere Inc", "title": "Intern"}, sheet)
+    kept = (tmp_path / "debug" / "terms-abc123.txt").read_text(encoding="utf-8")
+    assert "Each side pays its own costs" in kept and "Another page" not in kept
+    assert final_check.check_agreements({"company": "Nowhere Inc"}, sheet) and len(list((tmp_path / "debug").iterdir())) == 1

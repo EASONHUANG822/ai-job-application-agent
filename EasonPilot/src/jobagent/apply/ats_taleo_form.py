@@ -10,9 +10,10 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Page
+from playwright.sync_api import Error as PlaywrightError, Page
 
 from .. import config
+from . import answers, forms
 from .adapters import Adapter, Blocked, settle
 from .ats_tidy import TidyAdapter
 from .forms import Snapshot
@@ -41,6 +42,14 @@ WANTS_PEOPLE = re.compile(r"(?i)must (specify|provide|enter|add)( at least)? [\w
 # the posting's own button: Kaiser calls it "Submit", which is not read as the way in
 _WAY_IN_JS = r"""() => { for (const e of document.querySelectorAll('input[type="button"][id^="requisitionDescriptionInterface."][id*="APPLY_ON_REQ"]'))
   if (/^\s*submit\s*$/i.test(e.value)) e.value = 'Apply Online'; }"""
+# Mercedes's page has "Save and Continue" twice at the bottom under one id, and its script for the sheet ties itself to the second one only:
+# the first sends the sheet off empty. The tied ones have lost their own onclick
+_UNTIED_JS = r"""() => {
+  const all = [...document.querySelectorAll('.inputbutton[name*=saveContinueCmd]')], loose = all.filter((e) => e.onclick && e.getClientRects().length);
+  if (!all.some((e) => !e.onclick && e.getClientRects().length)) return false;
+  loose.forEach((e) => { e.style.setProperty('display', 'none', 'important'); e.removeAttribute('data-ja-id'); });  // the number goes to another button at the next reading
+  return loose.length > 0;
+}"""
 TOO_LONG = re.compile(r'field "([^"]{2,120})" exceeds the maximum length allowed \((\d+)\)')
 
 
@@ -101,6 +110,28 @@ class TaleoForm(TidyAdapter):
       // "Social Media" only opens Facebook, LinkedIn and Twitter (HDR, D.R. Horton): with the employer's own site in the list it isn't offered
       if (src[0] && [...src[0].options].some((o) => /\bweb ?site\b|\bcareers? (site|page)\b/i.test(o.text)))
         for (const o of src[0].options) if (/^social\b/i.test(o.text)) { o.text = `Select a list: ${o.text}`; did = true; }
+      // "You must provide an explanation for the answer "Yes"." (Zions, 2026-12-30): the box under that question has no star, and until then
+      // nobody can know that it is wanted
+      const must = [...words(root.body || root).matchAll(/must provide an explanation for the answer ["“]([^"”]{1,60})["”]/gi)].map((m) => m[1].trim().toLowerCase());
+      // only the box right under that answer: any other question in between, answered or not, ends it, and so does a box with a question of its own
+      let last = '', group = null;
+      const why = /\b(explain|explanation|details?|describe|elaborate|specify)\b/i, own = /\?|^\W*(why|what|how|which|list)\b/i;
+      if (must.length) for (const e of root.querySelectorAll('input, select, textarea')) {
+        if (e.type === 'radio') {
+          if (e.name !== group) { group = e.name; last = ''; }
+          if (e.checked) last = words((e.labels || [])[0]).trim();
+        } else if (e.type === 'hidden' || !e.getClientRects().length) continue;
+        else if (e.tagName !== 'TEXTAREA') { group = null; last = e.tagName === 'SELECT' ? ((e.options[e.selectedIndex] || {}).text || '').trim() : ''; }
+        else {
+          const said = words([...document.querySelectorAll('label')].find((x) => e.id && x.htmlFor === e.id)).trim();
+          group = null;
+          if (last && must.includes(last.toLowerCase()) && !e.value.trim() && (!said || why.test(said) && !own.test(said))) {
+            did = set(e, 'aria-required', 'true') || did;
+            did = call(e, `If ${last}, please explain`) || did;
+          }
+          last = '';
+        }
+      }
       return did;"""
 
     def __init__(self) -> None:
@@ -168,6 +199,63 @@ class TaleoForm(TidyAdapter):
             log.info("   推荐人可以不填，去掉了空的那一条")
             return True
         return super().prepare(page, ctx)
+
+    def _paper(self, page: Page, ctx) -> bool:
+        """The government's form CC-305 as a sheet in a frame of its own, which the page around it doesn't show as boxes:
+        name, date and one of three ticks. The site itself takes them out of the frame when "Save and Continue" is pressed. Any other sheet is the
+        person's to read: a name written there signs it."""
+        sheet = page.locator("iframe#document-html-viewer:visible")
+        if not sheet.count():
+            return False
+        if sheet.count() > 1:
+            raise Blocked("这一步有几张内嵌的表，程序分不清，请手动填")
+        try:
+            paper = json.loads(page.locator("input.pdf-data").first.input_value(timeout=3000))
+            boxes = [f for p in paper["pages"] for f in p["fields"] if f.get("editable")]
+        except (PlaywrightError, ValueError, KeyError, TypeError):
+            raise Blocked("这一步是一张内嵌的表，程序读不懂，请手动填") from None
+        ticks = [f for f in boxes if f["fieldType"] == "checkbox"]
+        rest = [f for f in boxes if f["fieldType"] != "checkbox" and f.get("required")]
+        name = next((f for f in rest if f["accessibilityText"].strip() == "Name"), None)
+        date = next((f for f in rest if f["accessibilityText"].strip() == "Date" and f.get("dateField")), None)
+        title = " ".join(re.sub(r"<[^>]+>", " ", paper.get("accessibilityText") or "").split())
+        if not re.match(r"Voluntary Self-Identification of Disability\b.{0,20}\bCC-305\b", title) or len(ticks) != 3 or not name or not date or len(rest) != 2 \
+                or not all("disability" in f["accessibilityText"] or forms._DECLINES.match(f["accessibilityText"].strip()) for f in ticks):
+            raise Blocked(f"这一步是一张内嵌的表（{title[:60]}），程序不认识，请手动填")
+        said, options = str(config.profile()["eeo"]["disability"]), [f["accessibilityText"] for f in ticks]
+        want = next((o for o in options if forms._DECLINES.match(o.strip())), None) if forms._DECLINES.match(said) else forms.best_option(said, options, fuzzy=False)
+        if not want:
+            raise Blocked("残疾自愿表的三个选项里没有资料里写的那一个，请手动填")
+        today = answers.today()
+        day = {"M/d/yy": f"{today.month}/{today.day}/{today:%y}", "M/d/yyyy": f"{today.month}/{today.day}/{today.year}", "MM/dd/yyyy": f"{today:%m/%d/%Y}"}.get(paper.get("dateFormat"))
+        if not day:
+            raise Blocked(f"残疾自愿表要的日期写法没见过：{paper.get('dateFormat')}，请手动填")
+        who = config.profile()["name"]
+        frame = sheet.first.element_handle().content_frame()
+        box = lambda f: frame.locator(f'[id="{f["fieldId"]}{"-shadow" if f["fieldType"] == "checkbox" else ""}"]').first  # noqa: E731
+        frame.locator("input").first.wait_for(state="attached", timeout=10000)  # an empty frame, still loading, was taken for another sheet
+        shown = " ".join(frame.locator("body").inner_text(timeout=5000).split())  # what the sheet itself prints, not what the page says about it
+        if "Self-Identification of Disability" not in shown or "CC-305" not in shown or answers._GIVES_UP.search(shown):
+            raise Blocked("这一步内嵌的表和它的说明对不上，或者还印着别的条款，请手动填")
+        did = page.evaluate(_UNTIED_JS)
+        for f, value in ((name, f"{who['first']} {who['last']}"), (date, day)):
+            if box(f).input_value(timeout=5000) != value:
+                box(f).fill(value)
+                box(f).press("Tab")  # a calendar opens under the date and would lie over the ticks
+                did = True
+        for f in sorted(ticks, key=lambda f: f["accessibilityText"] == want):  # the wanted one last: ticking one may clear the others
+            if box(f).is_checked() != (f["accessibilityText"] == want):
+                box(f).click(timeout=5000)
+                did = True
+        # the page around it reads "Yes" out of the ticked box, not the tick
+        if box(date).input_value() != day or [f["accessibilityText"] for f in ticks if box(f).is_checked()] != [want] \
+                or [f["accessibilityText"] for f in ticks if box(f).evaluate("e => e.value") == "Yes"] != [want]:
+            raise Blocked("残疾自愿表填了以后和要填的不一样，请手动填")
+        if did:
+            log.info("   残疾自愿表（内嵌的那张）填好了：%s", want)
+            for label, kind, value in (("Name", "text", f"{who['first']} {who['last']}"), ("Date", "text", day), ("Please check one of the boxes below", "radio", want)):
+                ctx.qa.append({"label": f"Voluntary Self-Identification of Disability — {label}", "kind": kind, "value": value, "basis": "fact", "error": None, "nth": 0})
+        return did
 
     def check_before_submit(self, page: Page, ctx) -> list[str]:
         """The review page lists the files. A draft opens again after its first step, so the upload may have been an earlier visit's."""

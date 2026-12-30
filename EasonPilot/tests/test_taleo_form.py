@@ -364,3 +364,30 @@ def test_the_temporary_password_goes_in_by_the_forms_own_button(page, monkeypatc
     a, snap = at(page, f"<div>{head}</div><label for=u>Username</label><input id=u type=text><label for=p>Password</label><input id=p type=password>{own}")
     a._first_sign_in(page, snap, SimpleNamespace(row={"id": "1", "url": URL, "company": "Acme"}, qa=[]), ats_taleo.site(URL), None)
     assert page.evaluate("window.hit") == pressed and page.input_value("#u") == "alex@example.com" and page.input_value("#p") == "Temp-1234"
+
+
+def explained(answer, message='You must provide an explanation for the answer "Yes".', said=""):
+    """Zions Bank's questions: a box without a star under the one about sponsorship, wanted only once "Yes" is picked."""
+    pick = lambda name, on: "".join(f'<span><input type="radio" id="{name}{v}" name="{name}" value="{v}"{" checked" if v == on else ""}><label for="{name}{v}">{v}</label></span>' for v in ("Yes", "No"))  # noqa: E731
+    return f"""<div class="errorMessageContent" role="alert">{message}</div>
+      <fieldset><legend>1. Are you 18 years of age or older?</legend>{pick("a", "Yes")}</fieldset>
+      <fieldset><legend>2. Do you have any relatives employed by the company?</legend>{pick("b", "No")}</fieldset>
+      <label for="bt">Please provide additional details</label><textarea id="bt"></textarea>
+      <fieldset><legend>5. Will you now or in the future require sponsorship?</legend>{pick("c", answer)}</fieldset>
+      <label for="ct">Please provide additional details</label><textarea id="ct">{said}</textarea>"""
+
+
+def test_an_explanation_the_site_insists_on_is_asked_for(page):
+    _, snap = at(page, explained("Yes"))
+    box = named(snap, "please explain")
+    assert box["label"] == "If Yes, please explain" and box["required"] and page.evaluate("document.getElementById('ct').dataset.jaId") == box["id"]
+    other = named(snap, "additional details")  # under a "No"
+    assert not other["required"]
+    last = answers._question_before(box, snap.fields, {f["id"]: f["value"] for f in snap.fields if f["value"]}, set())
+    assert last and "sponsorship" in str(last)
+
+
+@pytest.mark.parametrize("answer, message, said", [("No", 'You must provide an explanation for the answer "Yes".', ""), ("Yes", "", ""), ("Yes", 'You must provide an explanation for the answer "Yes".', "A reason")])
+def test_no_explanation_is_asked_for_otherwise(page, answer, message, said):
+    _, snap = at(page, explained(answer, message, said))
+    assert not [f for f in snap.fields if f["kind"] == "textarea" and (f["required"] or "explain" in f["label"])]

@@ -221,11 +221,26 @@ def _declined(sentence: str, sheet: dict) -> bool:
         f.get("kind") in answers.CHOICE_KINDS and answers.norm(str(f.get("value") or "")) in _NOT_ASKED for f in asked)
 
 
+def _keep_terms(job: dict, said: list[str], sheet: dict) -> None:
+    """条款全文存在本机，问他之前才读得到：Schneider 的仲裁协议印在签名那一页，停下以后只剩第一句。"""
+    if not job.get("id"):
+        return
+    pages = [t for t in sheet.get("printed") or [] if t and any(answers.norm(s)[:60] in answers.norm(t) for s in said)]
+    try:
+        folder = config.DATA_DIR / "debug"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"terms-{job['id']}.txt").write_text(
+            "\n\n".join([f"{job['company']} — {job.get('title') or ''}", "停下来的句子：", *said, "——印着它们的那几页：", *pages]), encoding="utf-8")
+    except (OSError, ValueError):  # 存不下来（文字里有写不进文件的字也算），照样停
+        pass
+
+
 def check_agreements(job: dict, sheet: dict) -> list[str]:
     """申请表上有放弃权利、仲裁、保密、发明归公司这类有约束力的句子，本人又没同意过这一家的：停下问他。"""
     said = [s for s in sheet.get("binds") or [] if not (answers._agreed(s, job["company"]) or answers.in_agreed_terms(s) or _declined(s, sheet))]
     if not said or answers.agreed_with(job["company"]):
         return []
+    _keep_terms(job, said, sheet)
     return [f"声明里有约束力的条款，要你同意才能签：“{said[0][:300]}”" + (f"（还有 {len(said) - 1} 句）" if len(said) > 1 else "")]
 
 

@@ -95,6 +95,18 @@ def test_the_phone_as_digits_only_where_the_site_wants_them(site, complaint, wan
     assert page.input_value("#cell") == want
 
 
+@pytest.mark.parametrize("takes, want, wrong", [(r"^\d{10}$", "3145550142", 0), (r"^\+1\d{10}$", "+13145550142", 0), ("^never$", "+1 3145550142", 1), ("", "(314) 555-0142", 0)])
+def test_a_phone_the_site_calls_invalid_is_written_until_it_is_taken(site, takes, want, wrong):  # noqa: F811
+    """Viega: Submit did nothing while "Please enter a valid phone number" stood under the number, and the job was unconfirmed."""
+    page, a = site(form()), Phenom()
+    page.fill("#cell", "(314) 555-0142")
+    page.evaluate("""(takes) => { const c = document.getElementById('cell'), s = document.createElement('div'); c.closest('.field').append(s);
+      const look = () => { s.textContent = takes && !new RegExp(takes).test(c.value) ? 'Please enter a valid phone number' : ''; };
+      c.addEventListener('blur', () => setTimeout(look, 300)); look(); }""", takes)
+    said = a.check(page, forms.snapshot(page, a.root), job(row=ROW))
+    assert page.input_value("#cell") == want and len([x for x in said if "电话" in x]) == wrong
+
+
 @pytest.mark.parametrize("url, sent, before", [
     ("https://careers.example.test/us/en/applythankyou?jobSeqNo=1&status=success", True, False),
     ("https://careers.example.test/us/en/applythankyou?jobSeqNo=1", True, False),

@@ -126,7 +126,9 @@ def of_hometown(fields: list[dict]) -> set[str]:
 _SPONSOR = re.compile(r"(?is)sponsor|^(?=.*\b(requir|need|request)).*\b(employer|company)('?s)? (support|assistance|help)\b[^?]{0,30}\b(obtain|maintain)\w*\b[^?]{0,40}\b(authori[sz]ation to work|(work|employment) (authori[sz]ation|permit)|visa)\b")
 _MINOR = re.compile(r"(?i)\b(degree|academic|college|undergraduate|declared) minors?\b|^\W*minors?\W*(\(s\)|field|of study)?\W*$")
 # Trinity: "… a citizen, permanent resident, or a foreign national with authorization to work in the country …?"
-_AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) to (legally |lawfully )?work|authori[sz]ation to work")
+_AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) to (legally |lawfully )?work|authori[sz]ation to work|"
+                         # EMC; not "legally qualified to work as a nurse", "… to work under ITAR"
+                         r"(?:legally|lawfully) qualified to work (?:with)?in (?:the )?(?:U\.?\s?S\b|united states|this country|america)")
 # "Only U.S. Citizens or individuals who have a legal right to work in the U.S. are …" isn't about citizenship
 _RIGHT_TO_WORK = re.compile(r"(?i)\b(legal |lawful )?right to (live and |reside and )?work\b")
 # "Do you have the right to live and work in the UK / Canada?": No is the truth there
@@ -134,7 +136,9 @@ _WORK_ELSEWHERE = re.compile(r"(?i)^(?!.*(?:(?-i:\bU\.?S\b)|\bunited states\b)).
                              r"israel|india|china|hong kong|singapore|japan|australia|new zealand|mexico|brazil)\b")
 _CITIZEN_OR_RIGHT = re.compile(r"(?i)\bcitizens?,? or (individuals?|persons?|people|those|others?|candidates?|applicants?|anyone)\b[^?.]{0,40}\bright to work\b|"
                                # Allen Lund: "evidence of your U.S. citizenship or proof of your legal right to live and work in this country"
-                               r"\bcitizenship,? or (?:(?:proof|evidence|verification|documentation) of )?(?:your |the |a )?(?:legal |lawful )?right to (?:live and |reside and )?work\b")
+                               r"\bcitizenship,? or (?:(?:proof|evidence|verification|documentation) of )?(?:your |the |a )?(?:legal |lawful )?right to (?:live and |reside and )?work\b|"
+                               # EMC Insurance: "Are you legally qualified to work …? (If hired, you will be required to submit proof of U.S. citizenship or visa status.)"
+                               r"\b(?:proof|evidence|verification|documentation) of (?:your )?(?:(?:U\.?S\.?|united states) )?citizenship,? or (?:your )?(?:visa|immigration|work authori[sz]ation) status\b")
 # an option that says the applicant holds a permit: an employer's "I have an active temporary work permit." was picked for an F-1 student
 # without CPT yet, in one run of two
 _HOLDS_PERMIT = re.compile(r"(?i)\b(work(ing)? (permit|visa)|employment visa|employment authori[sz]ation (document|card)|\bEAD\b|green card)\b")
@@ -1239,18 +1243,35 @@ _WORDS_OF_LATER = frozenset(
     "a ability additionally after agree agreement agreements agreeing all from more also am an and any as asked assignment be been before but by company company's company’s competing competition competitor compete "
     "condition conditional conditioned conditions confidentiality conflict contains contingent contract current depending developed disclosure documents duration during employ employed employee employees employer "
     "employers employment enter execute execution expected for former further future have hire hired i if in include includes including initial into inventions is it job join leave limited may me my need non "
-    "non-compete non-competition non-disclosure non-solicit non-solicitation not notify obligations of offer offered on one or organization organization's organization’s other ownership patentable policies policy "
+    "non-compete non-competition non-disclosure non-solicit non-solicitation noncompete noncompetition nondisclosure nonsolicitation not notify obligations of offer offered on one or organization organization's organization’s other ownership patentable policies policy "
     "position potential pre-employment process proprietary provisions reach receive regarding relating required require requires respecting restrict restrictive covenant covenants return rights sign signed signing "
     "similar solicitation standard state such that the then these they to understand understands up upon various when where which while will with would you your already previously acknowledge acknowledges".split())
 
 
+# Lockton: "… I will be required to sign a nondisclosure/nonsolicitation agreement and to abide by all rules and regulations of Lockton
+# Companies." An employee keeps the house rules; only these words, and only as the end of what he will be asked for once hired
+_AND_HOUSE_RULES = re.compile(r"(?i:,? and (?:to )?abide by (?:all )?(?:of )?(?:the )?(?:company )?(?:rules|policies)(?: and (?:regulations|procedures|rules|policies))?)"
+                              # the employer's name, and not "of Lockton Noncompete Agreement", "of Class Action Waiver", "of Training Repayment"
+                              r"(?: of (?:the (?:[Cc]ompany|[Oo]rganization)|(?!.*(?i:agree|waive|covenant|arbitrat|compet|solicit|disclos|confiden|jury|class|action|claim|releas|repay|reimburs|training|drug|test|screen|year|month))"
+                              r"[A-Z][\w&’']*(?: [A-Z][\w&’']*){0,3}(?:,? (?:Inc|LLC|Ltd|Corp|LP|LLP)\b\.?)?))?(?=\W*$)")
+# taken on here, though the sentence goes on with what he will sign once hired: "I agree to the company's non-compete agreement and if hired I am
+# required to sign it"; and what is signed before anybody is hired
+_AGREES_TO = re.compile(r"(?i)\bagrees? to (?!(?:and )?(?:sign|execute|enter)\b|be (?:required|asked|expected)\b)")
+_IS_ASKED_TO = re.compile(r"(?i)\b(?:required|asked|expected|needed|need|have) to (?:(?!i\b)[\w,/-]+ ){0,6}$")
+_BEFORE_HIRED = re.compile(r"(?i)\bpre-employment process\b|\b(?:hired|employed) or not\b")
+
+
 def _signs_later(s: str) -> bool:
     """Only says what he may be asked to sign once he is hired, and binds him to nothing now."""
+    if (rules := _AND_HOUSE_RULES.search(s)) and (signs := [*_TO_BE_SIGNED.finditer(s, 0, rules.start())]) \
+            and not re.search(r"\bI\b|[;:]", s[signs[-1].end():rules.start()]):  # part of what he "will be required to", no promise beside it
+        s = s[:rules.start()] + s[rules.end():]
     # a promise made now takes other words than these: "… which I accept", "its terms already apply to me", "this application serves as my signature"
     own = {w.lower() for w in re.findall(r"(?<![\w’'-])[a-z][a-z’'-]*", s)} | {w.lower() for w in re.findall(r"(?i)\b(?:accept\w*|appl(?:y|ies|ied)|sign(?:ature|ed)|bound|binding|consent\w*|assign|now|terms)\b", s)}
     if own - _WORDS_OF_LATER:
         return False
-    return bool(_RESTRICTIVE.search(s)) and (bool(_TELLS_OF_OTHERS.match(s)) or bool(_ONCE_HIRED.search(s)) and bool(_TO_BE_SIGNED.search(s)) and not _HERE_AND_NOW.search(s))
+    return bool(_RESTRICTIVE.search(s)) and (bool(_TELLS_OF_OTHERS.match(s)) or bool(_ONCE_HIRED.search(s)) and bool(_TO_BE_SIGNED.search(s)) and not _HERE_AND_NOW.search(s)
+                                         and not _BEFORE_HIRED.search(s) and all(_IS_ASKED_TO.search(s[:m.start()]) for m in _AGREES_TO.finditer(s)))
 
 
 # Greystar's next sentence, cut at the "U.S." it ends with: only says what the agreement he may be asked for once hired leaves him
@@ -2176,8 +2197,9 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
         dated = named or _SPONSOR_NOW.search(label) or _SPONSOR_LATER.search(label) or "requires_sponsorship_now" not in wa
         ok = dated and first == _yn(not _needs_sponsorship(label, wa))
         return None if ok or first not in ("yes", "no") else f"{label[:300]} → {value}"
+    rest = _CITIZEN_OR_RIGHT.sub(" ", label)  # "Are you a citizen? (… proof of U.S. citizenship or visa status)": the question before it counts
     matched = [(pat, _yn(_needs_sponsorship(label, wa)) if pat is _SPONSOR else want)
-               for pat, want in _sensitive_rules(p) if pat.search(_CITIZEN_OR_RIGHT.sub(" ", label) if pat is _CITIZEN_OR_PR else label)]  # "Are you a U.S. citizen? Proof of citizenship or right to work …" still asks it
+               for pat, want in _sensitive_rules(p) if pat.search(rest if pat is _CITIZEN_OR_PR and not re.search(r"(?i)\bcitizen", rest) else label)]  # "Are you a U.S. citizen? Proof of citizenship or right to work …" still asks it
     if _RIGHT_TO_WORK.search(label) and not matched:  # beside a question about citizenship or sponsorship, that one decides
         matched = [(_AUTHORIZED, _yn(wa["authorized_to_work_in_us"]))]
     if [pat for pat, _ in matched] == [_AUTHORIZED] and not wa.get("holds_work_permit") and f.get("kind") in CHOICE_KINDS:
