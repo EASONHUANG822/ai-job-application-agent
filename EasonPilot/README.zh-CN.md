@@ -319,7 +319,7 @@ sources/（公开岗位列表）─▶ rules.py（硬性过滤）─▶ screen.p
 
 ## 已知问题
 
-**测试范围。** 截至 2026-12-29，本版本在 macOS 上真实提交过约 1390 份：Workday 551、Greenhouse 315、SuccessFactors 149、Ashby 143、Paylocity 68、Paycor 34、Breezy 21、Avature 20、ApplicantPro 16、Cornerstone 16、Dayforce 12、Oracle 11、Teamtailor 9、ClearCompany 5、Taleo 4、Crelate 4、Pinpoint 3、ApplicantStack 3。Lever 还没有完整填完过，Linux 和每日定时任务没有测过。Ashby 上如果必选题没选，或缺少必须上传的附件，会停下来，不提交。
+**测试范围。** 截至 2026-12-29，本版本在 macOS 上真实提交过约 1420 份：Workday 560、Greenhouse 317、SuccessFactors 153、Ashby 143、Paylocity 68、Paycor 34、Breezy 22、Oracle 22、Avature 20、ApplicantPro 16、Cornerstone 16、Dayforce 16、Teamtailor 9、ClearCompany 5、Taleo 4、Crelate 4、Pinpoint 3、ApplicantStack 3，JazzHR、BambooHR、Trakstar、Recruiterflow 各 1。Lever 还没有完整填完过，Linux 和每日定时任务没有测过。Ashby 上如果必选题没选，或缺少必须上传的附件，会停下来，不提交。
 
 | 问题 | 怎么办 |
 |---|---|
