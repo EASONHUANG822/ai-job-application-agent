@@ -33,6 +33,16 @@ GONE = "having trouble loading the job description"
 STILL_GONE = 8000  # ms
 TURNS_IN = 20000  # ms from one page of the application to another
 REFUSED = re.compile(r"(?i)unfortunately[^.]{0,80}\b(unable|not able|cannot|do(es)? not (meet|qualify))\b[^.]*\.")  # Farm Bureau: "… unable to provide employment sponsorship"
+_ANSWERING = re.compile(r"(?i)\b(contact|respond|repl(y|ies)|answer|reach|notify|calls?|speak|follow[- ]?up|get back|status|updates?|feedback|phone|e-?mails?|each|every\w*|all (applicants|candidates)|individual(ly)?)\b")
+_TAKEN = re.compile(r"(?i)\bthank(s| you) for (applying|submitting|completing|your (application|submission))|\b(application|submission) (has been |was |is )?(successfully )?(submitted|received|complete)|"
+                    r"\b(received|submitted) your application|\bsuccessfully submitted")
+
+
+def turned_down(text: str) -> str:
+    """The sentence in which the site refuses the applicant. "" when it says that the application is in, or only speaks of answering people."""
+    return "" if _TAKEN.search(text) else next((m[0] for m in REFUSED.finditer(text) if not _ANSWERING.search(m[0])), "")
+
+
 SIGNED_FORM = "iframe.third-party-iframe[src*=formsengine]"  # MWH Constructors: the last page is signed and sent inside a frame
 REFERENCE = re.compile(r"(?i)^((first|second|third|fourth|professional|personal) )*reference( #?\d)?(:|('s)?( full)? name\b)")
 KNOWN = "text=Sign in with username and password instead"  # shown instead of the first step: there is an account already
@@ -89,6 +99,10 @@ class ClearCompany(TidyAdapter):
         did = set(box, 'aria-labelledby', t.id + ' ' + stated.id) || did;
       }
       return did;"""
+
+    def is_success(self, snap: Snapshot) -> bool:
+        """Farm Bureau turns people down after the first page with "Thank you for your interest": it passed for an application."""
+        return not turned_down(snap.text) and super().is_success(snap)
 
     def relevant(self, f: dict) -> bool:
         """Nobody is made up as a reference; the boxes about one stay empty (asked for: the runner says it isn't filled).
@@ -182,8 +196,8 @@ class ClearCompany(TidyAdapter):
                 raise Failed("ClearCompany 的申请表一直在加载") from None
             settle(page, 500)
             return True
-        if not snap.fields and (no := REFUSED.search(snap.text)):
-            raise Blocked("答完第一页，网站说不收：" + no.group(0)[:200])
+        if not snap.fields and (no := turned_down(snap.text)):
+            raise Blocked("答完第一页，网站说不收：" + no[:200])
         if page.locator(SIGNED_FORM).locator("visible=true").count():
             raise Blocked("最后一页是内嵌的签名表（联邦承包商的退伍军人自愿声明，按 Sign and Submit 就交出），程序还不会填，请手动投")
         return super().handle_auth(page, snap, ctx) or self._from_the_first_page(page)

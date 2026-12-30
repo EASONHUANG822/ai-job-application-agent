@@ -98,6 +98,21 @@ def test_a_text_the_site_finds_too_long(page, must):
     assert not a.too_long(page, forms.snapshot(page, None))  # the complaint still stands there: nothing to do twice
 
 
+def test_duties_too_long_for_the_site_are_cut_and_not_dropped(page):
+    """Schneider: "Job Duties" in the complaint is "Work Experience 1 — Job Duties" here, so nothing was shortened."""
+    row = lambda n: f"<fieldset><legend>Work Experience {n + 1}</legend>" + "".join(f'<label for="{i}{n}">{said}</label><input type="text" id="{i}{n}" value="{v}">'  # noqa: E731
+                                                                                   for i, said, v in (("e", "Employer", f"Acme {n}"), ("d", "Job Duties", "Checked data. " * (8 if n else 1)))) + "</fieldset>"
+    a, snap = at(page, ERROR.replace("25", "60") % "Job Duties" + row(0) + row(1))
+    long = [f for f in snap.fields if f["label"].endswith("— Job Duties")]
+    assert [f["label"] for f in long] == [f"Work Experience {n} — Job Duties" for n in (1, 2)]
+    assert a.too_long(page, snap)
+    now = forms.snapshot(page, None).fields
+    assert [f["value"] for f in now if f["label"].endswith("Job Duties")] == ["Checked data. ", ""]  # the short one stays
+    second = named(SimpleNamespace(fields=now), "Work Experience 2 — Job Duties")
+    assert a.relevant(second) and second["maxlength"] == 60  # written again, within the limit
+    assert not a.too_long(page, forms.snapshot(page, None))
+
+
 PEOPLE = """<p>%s</p><div id="row"><label for="n">Name</label><input id="n" type="text"><a href="#" id="f-0-cmdRemoveReference" onclick="document.getElementById('row').remove(); return false">Remove Reference</a></div>"""
 
 

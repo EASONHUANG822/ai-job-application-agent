@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from jobagent import config, rules
-from jobagent.apply import answers, ats_applicantpro, ats_clearcompany, forms
+from jobagent.apply import answers, ats_applicantpro, ats_clearcompany, forms, runner
 from jobagent.apply.adapters import Blocked, Failed, Stalled, adapter_for
 from jobagent.apply.ats_applicantpro import ApplicantPro
 from jobagent.apply.ats_clearcompany import ClearCompany, sign_in_link
@@ -574,6 +574,10 @@ def test_a_box_without_a_name_takes_in_no_others(page):
     snap = at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", '<div class="form-page-holder"><div class="alert">Your video is being processed.</div><form class="section-form">'
               + boxes("a-0", "Desired shift (check all that apply):", "Day Shift", "Night Shift") + boxes("b-0", "Other positions of interest:", "Welder", "Assembly")
               + job.format(1) + job.format(2) + boxes("c-0", "Please confirm you read the above.", "I Agree") + "</form></div>")
+    # One of them beside the start date says something else, and the question was back
+    start = '<div class="form-field required"><label class="field-title" for="s">What date are you able to start? *</label><input type="text" id="s"><label><input type="checkbox" class="present-date-option"><span>Two weeks from accepting terms of an offer letter</span></label></div>'
+    more = at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", '<div class="form-page-holder"><div class="alert">Your video is being processed.</div><form class="section-form">' + start + job.format(1) + job.format(2) + "</form></div>")
+    assert [f["label"] for f in more.fields if c.relevant(f)] == ["What date are you able to start?", "Work Experience 1 — Company Name", "Work Experience 2 — Company Name"]
     asked = {f["label"]: f["options"] for f in snap.fields if "checkbox" in f["kind"] and c.relevant(f)}
     assert asked == {"Desired shift (check all that apply):": ["Day Shift", "Night Shift"], "Other positions of interest:": ["Welder", "Assembly"],
                      "Please confirm you read the above. — I Agree": []}
@@ -582,8 +586,11 @@ def test_a_box_without_a_name_takes_in_no_others(page):
 def test_clearcompany_says_why_it_goes_no_further(page):
     c = ClearCompany()
     no = "<p>Thank you for your interest. Unfortunately at this time, we are currently unable to provide employment sponsorship. Good luck.</p>"
+    snap = at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", no)
     with pytest.raises(Blocked, match="unable to provide employment sponsorship"):
-        c.handle_auth(page, at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", no), None)
+        c.handle_auth(page, snap, None)
+    assert not runner._thanks(c, snap)  # turned down is not applied
+    assert runner._thanks(c, at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", "<p>Thank you for applying! We have received your application.</p>"))
     framed = '<iframe class="third-party-iframe" src="https://acme.clearcompany.com/authredirect/formsengine?fp=1" width=300 height=300></iframe>'
     with pytest.raises(Blocked, match="签名表"):
         c.handle_auth(page, at(page, c, "https://acme.clearcompany.com/careers/jobs/1/apply", framed), None)

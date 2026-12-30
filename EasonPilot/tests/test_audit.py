@@ -273,6 +273,9 @@ def test_middle_name_is_cleared():
     it = _deterministic(f, config.profile(), ROW)
     assert it.value == "" and it.basis == "clear"
     assert _deterministic({**f, "value": ""}, config.profile(), ROW).basis == "default"
+    must = _deterministic({**f, "required": True}, config.profile(), ROW)  # The form doesn't go on without one
+    assert (must.value, must.basis) == ("N/A", "fact")
+    assert _deterministic({**f, "label": "Middle Initial", "required": True}, config.profile(), ROW).value == ""  # one letter has no room for it
 
     class FakeLLM:
         def json_chat(self, system, user, max_tokens):

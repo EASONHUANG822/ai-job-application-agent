@@ -1231,7 +1231,8 @@ _ABOUT_REFERENCES = re.compile(
     r"(?i)^\W*(i consent to being discussed by any person contacted by the (organization|company) and waive all rights to bring any action for defamation, invasion of privacy,? or any similar claim "
     r"against anyone (that|who) provides information to the (organization|company) with a good faith belief that the information provided is true"
     r"|i release such persons and organizations from any legal liability in making such statements"
-    r"|(if required, and at an agreed upon time, )?i give [\w .,&'’-]{2,60} permission to contact previous employers, references and others and release the company and/or its authorized agents from any liability as a result of such contact)\W*$")
+    r"|(if required, and at an agreed upon time, )?i (hereby )?give (?:(?!\b(?:waiv|releas|claim|right|su(?:e|it)|liab|indemnif|up|permission|consent)\w*)[\w .,&'’-]){2,60} permission to contact (schools, )?previous employers( \(unless otherwise indicated\))?, references,? and others,? and (hereby )?"
+    r"release the company( and/or its authorized agents)? from any liability as a result of such cont(?:r)?act)\W*$")  # "contract" for "contact": Risewell Homes
 
 
 _WORDS_OF_LATER = frozenset(
@@ -1423,6 +1424,8 @@ def _fits(value: str, limit: int) -> str:
     if len(value) <= limit:
         return value
     ends = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", value[:limit])]
+    if not ends and re.match(r"\s*[•*–-]\s", value):  # a list of points without full stops: the whole points that fit
+        ends = [m.start() for m in re.finditer(r"\n(?=\s*[•*–-]\s)", value[:limit + 1])]
     return value[:ends[-1]].strip() if ends else UNKNOWN
 
 
@@ -1580,6 +1583,8 @@ def _deterministic(f: dict, profile: dict, row) -> Item | None:
         return Item(f, "", "clear" if f.get("value") else "default")
     if f["kind"] in _TEXTUAL and re.search(r"^middle (name|initial)", label) and not profile["name"].get("middle"):
         # no middle name; Workday's parser once put the first name here
+        if f.get("required") and re.search(r"^middle name( .*\bn a\b.*)?$", label):
+            return Item(f, "N/A", "fact")  # Schneider Downs doesn't go on without one
         return Item(f, "", "clear" if f.get("value") else "default")
     if _TODAY.search(label) and f["kind"] in ("date", "date_parts", "text"):
         fmt = f.get("format") or ("YYYY-MM-DD" if f["kind"] == "date" else "MM/DD/YYYY")
@@ -2299,8 +2304,14 @@ _GPA = re.compile(r"(?i)\bgpa\b|grade point|overall result")
 def _gpa_if_required(profile: dict) -> str:
     """What a required GPA box gets for a school without a GPA (profile defaults.gpa_if_required; "": your call)."""
     return str((profile.get("defaults") or {}).get("gpa_if_required") or "").strip()
-_HEARD = re.compile(r"(?i)how did you (hear|learn|find out)|where did you (hear|find|learn)|source of (application|referral)|(?<!as a )referral source")  # not "Is the referrer aware that they are being cited as a referral source?"
+_HEARD = re.compile(r"(?i)(how|where) did you (hear|learn(?=\W*$| (about|of|that|we|this|the)\b))|how did you find out|where did you find|source of (application|referral)|(?<!as a )referral source")  # not "Is the referrer aware that they are being cited as a referral source?"
+_SAY_WHICH = re.compile(r"^((if )?(you (selected|chose|picked|answered) )?other )?(please )?(specify|explain|describe)$")  # "If Other, please explain"
 _HEARD_AGAIN = re.compile(r"(?i)exact source|how you (found|heard about) us")
+
+
+def _is_other(value) -> bool:
+    """"Other" picked, alone or as one of several ("Job Sites" and "Other")."""
+    return any(re.match(r"other\b", norm(str(v or ""))) for v in (value if isinstance(value, (list, tuple)) else [value]))
 
 
 def _one_source(out: Plan, page: list[dict] = (), profile: dict | None = None) -> None:
@@ -2316,12 +2327,12 @@ def _one_source(out: Plan, page: list[dict] = (), profile: dict | None = None) -
     for it in out.items if mine else ():
         i = next((i for i, f in enumerate(page) if f["id"] == it.field["id"]), 0)
         before = page[i - 1] if i else {}  # often answered in an earlier pass: the box appears only after "Other" is picked
-        if it.field["kind"] in TEXT_KINDS and re.fullmatch(r"(please )?specify", norm(it.field.get("label") or "")) and _HEARD.search(before.get("label") or "") and \
-                re.match(r"other\b", norm(str(given.get(before.get("id")) or before.get("value") or ""))):
+        if it.field["kind"] in TEXT_KINDS and _SAY_WHICH.search(norm(it.field.get("label") or "")) and _HEARD.search(before.get("label") or "") and \
+                _is_other(given.get(before.get("id")) or before.get("value")):
             it.value = mine
-    for f in [f for i, f in enumerate(page) if mine and i and f.get("required") and f["kind"] in TEXT_KINDS and f.get("label") in out.unknown  # the LLM had no answer
-              and re.fullmatch(r"(please )?specify", norm(f["label"])) and _HEARD.search(page[i - 1].get("label") or "")
-              and re.match(r"other\b", norm(str(given.get(page[i - 1]["id"]) or page[i - 1].get("value") or "")))]:
+    for f in [f for i, f in enumerate(page) if mine and i and f.get("required") and f["kind"] in TEXT_KINDS and f["id"] not in given and f.get("label") in out.unknown  # the LLM had no answer
+              and _SAY_WHICH.search(norm(f["label"])) and _HEARD.search(page[i - 1].get("label") or "")
+              and _is_other(given.get(page[i - 1]["id"]) or page[i - 1].get("value"))]:
         out.unknown.remove(f["label"])
         out.items.append(Item(f, mine, "default"))
 

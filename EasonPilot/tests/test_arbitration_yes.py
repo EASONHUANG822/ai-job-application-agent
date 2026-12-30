@@ -32,6 +32,7 @@ REFERENCES = [
     "I consent to being discussed by any person contacted by the organization and waive all rights to bring any action for defamation, invasion of privacy or any similar claim against anyone that provides information to the organization with a good faith belief that the information provided is true.",
     "I release such persons and organizations from any legal liability in making such statements.",
     "If required, and at an agreed upon time, I give The Toro Company permission to contact previous employers, references and others and release the Company and/or its authorized agents from any liability as a result of such contact.",
+    "I hereby give the Company permission to contact schools, previous employers (unless otherwise indicated), references, and others, and hereby release the Company from any liability as a result of such contract.",  # Risewell Homes, "contract" is theirs
 ]
 ASKED = [
     # more than arbitration
@@ -60,6 +61,8 @@ ASKED = [
     "I hereby agree to the Non-Disclosure Agreement with the Company.",
     "I agree to notify the Company of any non-compete agreements I may have signed and to indemnify the Company for any breach.",
     # near the references' sentences
+    "I hereby give the Company permission to contact schools, previous employers, references, and others, and hereby release the Company from any liability.",
+    "I hereby give the Company permission to contact schools, previous employers, references, and others, and hereby release the Company from any liability as a result of such contact or my employment.",
     "I consent to being discussed by any person and waive all rights to bring any action for defamation or wrongful termination against the organization.",
 ]
 

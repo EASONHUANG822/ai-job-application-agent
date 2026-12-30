@@ -195,7 +195,7 @@ def judge(llm, profile: dict, row, items: list[dict], text: str, qa: list[dict],
     """`qa`: what was entered; `seen`: what every field on earlier pages showed when we left it (pre-filled ones too)."""
     qa = qa + (seen or [])
     middle = "" if profile["name"].get("middle") else \
-        " The applicant has no middle name: a Middle Name field must be blank (fix \"\" to clear it)."
+        " The applicant has no middle name: a Middle Name field must be blank (fix \"\" to clear it), or say N/A where the form requires one."
     # the same text for every job: Claude keeps it for an hour, and one of five resumes or a job's own pay in it had it read in full again
     system = JUDGE.format(facts=answers.facts_text(profile), extra=answers.rules_text(agreed=True), middle=middle)
     parts = [f"Job: {row['company']} — {row['title']}" if row is not None else "", answers.pay_here(profile),

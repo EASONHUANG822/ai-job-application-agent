@@ -283,16 +283,94 @@ def _no_behind_settings(page: Page, more) -> bool:
     return pressed
 
 
+_USERCENTRICS = ":is(#usercentrics-root, #usercentrics-cmp-ui)"
+_MORE_CHOICES = re.compile(r"^\s*(more( (information|options|settings))?|((cookie|privacy) )?settings|customi[sz]e|manage (cookies|settings|options|preferences))\s*$", re.I)
+_SAVE_CHOICES = re.compile(r"^\s*(save|confirm)( my)?( (services|settings|choices|selections?|preferences))?( (and|&) (close|exit))?\s*$", re.I)
+
+
+# every switch of the window, also one that is folded away or a plain check box: saved with it on, it is agreed to all the same
+_SWITCHES_JS = """() => {
+  const all = (root) => [...root.querySelectorAll('*')].flatMap((e) => e.shadowRoot ? [e, ...all(e.shadowRoot)] : [e]);
+  return [...document.querySelectorAll('#usercentrics-root, #usercentrics-cmp-ui')].flatMap((h) => h.shadowRoot ? all(h.shadowRoot) : all(h))
+    .filter((e) => e.matches('[role="switch"], [role="checkbox"], input[type="checkbox"]')).map((e, i) => {
+      e.setAttribute('data-ja-switch', i);
+      const by = e.getAttribute('aria-labelledby'), l = by && e.getRootNode().getElementById && e.getRootNode().getElementById(by.split(' ')[0]);
+      return { i, on: e.matches('input') ? e.checked : e.getAttribute('aria-checked') === 'true', fixed: !!e.disabled || e.getAttribute('aria-disabled') === 'true',
+               said: [e.getAttribute('aria-label'), l && l.textContent, (e.closest('label') || e).textContent].filter(Boolean).join(' ').slice(0, 300) }; }); }"""
+_SWITCHED_ON_IS_NO = re.compile(r"(?i)\b(do not|don.t) (sell|share)\b|\bopt(ed)?[- ]?out\b")
+_THEIRS_OVER_PAGE_JS = """(hide) => {
+  const hosts = [...document.querySelectorAll('#usercentrics-root, #usercentrics-cmp-ui')];
+  if (hide) hosts.forEach((h) => h.style.setProperty('display', 'none', 'important'));
+  return [[.5, .5], [.25, .3], [.75, .3], [.25, .7], [.75, .7]].filter(([x, y]) => { const e = document.elementFromPoint(innerWidth * x, innerHeight * y); return hosts.some((h) => h === e || h.contains(e)); }).length; }"""
+
+
+def _nothing_optional_on(page: Page) -> bool:
+    """Switch off what isn't needed, one after the other, each waited for. False when one stays on, or no switch is there to go by."""
+    wrong = lambda: [s["i"] for s in page.evaluate(_SWITCHES_JS) if not s["fixed"] and s["on"] != bool(_SWITCHED_ON_IS_NO.search(s["said"]))]  # noqa: E731
+    if not page.evaluate(_SWITCHES_JS):
+        return False
+    for _ in range(12):
+        if not (left := wrong()):
+            return True
+        page.locator(f'{_USERCENTRICS} [data-ja-switch="{left[0]}"]').first.evaluate("e => e.click()", timeout=2000)
+        for _ in range(10):
+            page.wait_for_timeout(150)
+            if left[0] not in wrong():
+                break
+        else:
+            return False
+    return not wrong()
+
+
+def _only_what_is_needed(page: Page, more) -> bool:
+    """Mercedes-Benz offers "More" and "Accept All", nothing else, over the whole page. Behind "More" stands "Save
+    Services" with only the necessary ones on: whatever else is on goes off first, and with anything left on nothing is saved. A window that
+    came of it over a page which was free before (a narrow bar) is put away, with nothing agreed to."""
+    before, done = page.evaluate(_THEIRS_OVER_PAGE_JS, False), False
+    try:
+        done = _say_no_behind(page, more)
+    finally:
+        if not done:
+            log.info("   Cookie 设置里没有能拒绝的，什么都没同意")
+            page.wait_for_timeout(300)
+            if not before or page.evaluate(_THEIRS_OVER_PAGE_JS, False) > before:
+                page.evaluate(_THEIRS_OVER_PAGE_JS, True)
+    return done
+
+
+def _say_no_behind(page: Page, more) -> bool:
+    more.click(timeout=3000)
+    seen = lambda rx: page.locator(f"{_USERCENTRICS} button:visible").filter(has_text=rx)  # noqa: E731
+    no, save = seen(re.compile(r"^\s*(deny|reject|decline)( all)?\s*$", re.I)), seen(_SAVE_CHOICES)
+    try:
+        no.or_(save).first.wait_for(timeout=6000)  # it fetches its list first
+    except PlaywrightError:
+        pass
+    if not no.count() and save.count() and _nothing_optional_on(page):
+        no = save
+    if no.count():
+        no.first.click(timeout=3000)
+        page.wait_for_timeout(500)
+        return True
+    back = page.locator(f'{_USERCENTRICS} [data-testid="uc-close-button"]:visible')
+    if back.count():
+        back.first.click(timeout=2000)
+    return False
+
+
 def deny_usercentrics(page: Page) -> bool:
     """An employer: Usercentrics lays its cookie window over the page some seconds after it has loaded, from inside a
     shadow root, where the page reader doesn't look. For visitors from the U.S. it may have nothing to refuse, only "OK". True if a window was closed."""
     try:
         for words in (r"(deny|reject|decline)( all)?", "ok"):
-            b = page.locator(":is(#usercentrics-root, #usercentrics-cmp-ui) button:visible").filter(has_text=re.compile(rf"^\s*{words}\s*$", re.I))
+            b = page.locator(f"{_USERCENTRICS} button:visible").filter(has_text=re.compile(rf"^\s*{words}\s*$", re.I))
             if b.count():
                 b.first.click(timeout=3000)
                 page.wait_for_timeout(500)
                 return True
+        more = page.locator(f"{_USERCENTRICS} button:visible").filter(has_text=_MORE_CHOICES)
+        if more.count() and page.evaluate("() => { const e = document.documentElement, first = !e.hasAttribute('data-ja-uc'); e.setAttribute('data-ja-uc', ''); return first; }"):  # once on a page
+            return _only_what_is_needed(page, more.first)
         # TrustArc does the same, with a dark layer over the page. No, else its
         # "Close". Theirs shows neither: the × there is "accept all", and no is said behind "Cookies Settings"
         for b in (page.locator(f"#truste-consent-track #truste-consent-{x}:visible") for x in ("reject-all", "required", "close")):

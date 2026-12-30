@@ -185,13 +185,15 @@ class TaleoForm(TidyAdapter):
         changed = False
         for label, most in TOO_LONG.findall(" ".join(snap.errors)):
             for f in snap.fields:
-                if f["label"] != label or f["kind"] not in ("text", "textarea") or len(str(f.get("value") or "")) <= int(most):
+                row, _, name = f["label"].rpartition(" — ")  # "Work Experience 1 — Job Duties": the complaint names no entry (Schneider)
+                if label not in (f["label"], name) or f["kind"] not in ("text", "textarea") or len(str(f.get("value") or "")) <= int(most):
                     continue
                 box = page.locator(f'[data-ja-id="{f["id"]}"]').first
                 box.evaluate("(e, n) => { e.maxLength = n; }", int(most))
                 box.fill("", timeout=5000)
-                if not f.get("required"):
-                    self._leave.add(label)
-                log.info("   「%s」最多 %s 个字，%s", label[:60], most, "重新写" if f.get("required") else "不是必填，留空")
+                again = f.get("required") or row.startswith("Work Experience ")  # what was done at a job is cut at a whole sentence, not dropped
+                if not again:
+                    self._leave.add(f["label"])
+                log.info("   「%s」最多 %s 个字，%s", f["label"][:60], most, "重新写" if again else "不是必填，留空")
                 changed = True
         return changed

@@ -120,6 +120,33 @@ def test_usercentrics_is_closed_whatever_it_offers(page, where, buttons, hit):
     assert page.evaluate("window.sent") == 1
 
 
+# The first window has no way to say no, the one behind "More" saves only what is switched on
+BEHIND_MORE = """<div id=usercentrics-root></div><script>{ const r = document.getElementById('usercentrics-root').attachShadow({mode: 'open'}); window.hits = [];
+  const first = '<button>More</button><button>Accept All</button>', second = '<button role=switch aria-checked=true aria-disabled=true>Necessary</button>%s<button data-testid=uc-close-button aria-label=Close></button><button>Accept All</button>%s';
+  const show = (inner) => { r.innerHTML = inner && '<div style="position:fixed;inset:0;background:#fff;z-index:9">' + inner + '</div>'; r.querySelectorAll('button').forEach((x) => x.onclick = () => {
+    if (x.getAttribute('role')) { if (!x.hasAttribute('stuck')) x.setAttribute('aria-checked', x.getAttribute('aria-checked') !== 'true'); return; }
+    const on = [...r.querySelectorAll('[role=switch]')].filter((e) => e.getAttribute('aria-checked') === 'true').map((e) => e.innerText);
+    window.hits.push(x.innerText || 'Close'); if (x.innerText === 'More') setTimeout(() => show(second), 500); else if (!x.innerText) show(first); else { window.kept = on; show(''); } }); }; show(first); }</script>"""
+SWITCH = "<button role=switch aria-checked=%s%s>Marketing</button>"
+
+
+@pytest.mark.parametrize("switches, last, hits, kept", [
+    ("", "<button>Save Services</button>", ["More", "Save Services"], ["Necessary"]),
+    (SWITCH % ("true", ""), "<button>Save Settings</button>", ["More", "Save Settings"], ["Necessary"]),
+    (SWITCH % ("true", ""), "<button>Save Services</button><button>Deny</button>", ["More", "Deny"], None),
+    (SWITCH % ("true", " stuck"), "<button>Save Services</button>", ["More", "Close"], None),  # it stays on: nothing is saved
+    ("", "", ["More", "Close"], None)])
+def test_only_what_is_needed_is_saved_behind_more(page, switches, last, hits, kept):
+    page.set_content(FORM + BEHIND_MORE % (switches, last))
+    went = hits[-1] != "Close"
+    assert adapters.deny_usercentrics(page) is went and page.evaluate("window.hits") == hits
+    assert kept is None or page.evaluate("window.kept") == kept
+    assert adapters.deny_usercentrics(page) is False and page.evaluate("window.hits") == hits  # once on a page
+    if went:
+        adapters.press_through(page, {"id": "b1", "text": "Apply"})
+        assert page.evaluate("window.sent") == 1
+
+
 TRUSTARC = """<div id="truste-consent-track" role="dialog" aria-modal="true" aria-label="Cookie Consent Banner" style="position:fixed;inset:0;background:#0008;z-index:9">
   Continued use of this website means you consent to all cookies. %s</div><script>
   document.querySelectorAll('#truste-consent-track button').forEach((x) => x.onclick = () => { window.hit = x.id; x.parentElement.style.display = 'none'; });</script>"""

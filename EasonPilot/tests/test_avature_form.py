@@ -779,6 +779,19 @@ def test_please_specify_the_llm_left_open_is_answered_too():
     assert not plan.unknown and [it.value for it in plan.items] == ["Online job board"]
 
 
+@pytest.mark.parametrize("asks, before, said, want", [
+    ("If Other, please explain:", "How did you hear about this position?", ["Other"], "Online job board"), ("If you selected Other, please specify", "How did you hear about us?", "Other", "Online job board"),
+    ("If Other, please explain:", "Which job site?", "Other", "N/A"), ("If Other, please explain:", "How did you hear about this position?", ["Job Sites (e.g. Indeed)"], "N/A"),
+    ("Please explain any gaps", "How did you hear about this position?", "Other", "N/A")])
+def test_if_other_please_explain_names_the_source_too(asks, before, said, want):
+    """N/A under its Other, and the last check stopped it."""
+    page = [{"id": "1", "kind": "checkbox_group", "label": before}, {"id": "2", "kind": "text", "label": asks, "required": True}]
+    plan = answers.Plan()
+    plan.items = [answers.Item(page[0], said, "fact"), answers.Item(page[1], "N/A", "default")]
+    answers._one_source(plan, page, {"defaults": {"how_did_you_hear_other": "Online job board"}})
+    assert plan.items[1].value == want
+
+
 def test_a_title_that_offers_mr_is_not_a_job_title():
     """"Data Product Intern" for a list of Miss/Mrs., Mr., Dr."""
     from jobagent.apply import resume_fill

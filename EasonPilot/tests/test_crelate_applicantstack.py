@@ -89,6 +89,40 @@ STACK = "<h2>PERSONAL INFORMATION</h2><table>" + "".join(ROW % (star, q, i, i, i
 <tr><td><input type="radio" name="race" value="0"></td><td>I Choose Not to Respond</td></tr></table></div></div>"""
 
 
+ROW = '<tr><td><input class="{0}" id="{1}_{2}" name="{3}" type="{4}" value="{2}"></td><td>{5}</td></tr>'
+def rows(kind, name, *says): return "<table><tbody>" + "".join(ROW.format("input" + kind, name, 900 + i, name if kind == "radio" else f"{name}_{i}", {"radio": "radio", "check": "checkbox"}[kind], x) for i, x in enumerate(says)) + "</tbody></table>"  # noqa: E302, E704
+def cells(tag, *what): return "<tr>" + "".join(f"<{tag}>{x}</{tag}>" for x in what) + "</tr>"  # noqa: E302, E704
+def box(i, kind="text"): return f'<input class="as-input" id="b{i}" name="b{i}" type="{kind}">'  # noqa: E302, E704
+
+
+STAR = "<font color=red>*</font> "
+MORE = f"""<form><div class="question">Which school are you in?<div class="answer">{box(1)}</div></div>
+  <div class="question">{STAR}How did you hear about this position?<div class="answer"><div id="q2">{rows("check", "q2", "Career Services", "Job Sites", "Other")}</div></div></div>
+  <div class="question">{STAR}Which job site?<div class="answer"><div id="q3">{rows("radio", "q3", "Indeed", "LinkedIn")}</div></div></div>
+  <table class="qtable"><tr><td class="qtable_q">{STAR}What time zone are you in?:</td><td class="qtable_a"><div id="q4">{rows("radio", "q4", "Eastern", "Central")}</div></td></tr></table>
+  <table class="displaytable">{cells("th", "School Name &amp; Location", "Degree Received")}{cells("td", box(5), box(6))}{cells("td", box(7), box(8))}</table>
+  <table class="displaytable">{cells("th", "Employer Name &amp; Address", "Job Title")}{cells("td", box(9), box(10))}{cells("th", "Responsibilities")}{cells("td", box(11))}</table>
+  <table class="displaytable">{cells("th", "Employer Name &amp; Address", "Job Title")}{cells("td", box(12), box(13))}</table>
+  <table class="displaytable">{cells("th", "Name", "Relationship", "Phone Number")}{cells("td", box(14), box(15), box(16))}</table>
+  <table class="qtable"><tr><td class="qtable_q">{STAR}Signature (type name):</td><td>{box(17)}</td></tr><tr><td class="qtable_q">{STAR}Date:</td><td><input aria-label="Qtn 1 2" type="date" id="b18"></td></tr></table>
+  <div class="alert"><div><div class="checkbox"><label><input id="electronic_signature_approval" type="checkbox"> </label></div></div> I agree that this form may be electronically signed.</div></form>"""
+
+
+def test_applicantstack_with_bare_questions_and_tables(page):
+    """Questions stood as bare text over boxes that had no name, schools and referees were read as jobs."""
+    a = ApplicantStack()
+    fields = [f for f in read(page, a, MORE) if a.relevant(f)]
+    assert [(f["label"], bool(f["required"])) for f in fields] == [
+        ("Which school are you in?", False), ("How did you hear about this position?", True), ("Which job site?", True), ("What time zone are you in?", True),
+        ("Education 1 — School Name & Location", False), ("Education 1 — Degree Received", False), ("Education 2 — School Name & Location", False), ("Education 2 — Degree Received", False),
+        ("Work Experience 1 — Employer Name & Address", False), ("Work Experience 1 — Job Title", False), ("Work Experience 1 — Responsibilities", False),
+        ("Work Experience 2 — Employer Name & Address", False), ("Work Experience 2 — Job Title", False),
+        ("Signature (type name)", True), ("Date", True), ("I agree that this form may be electronically signed.", True)]  # nobody is made up as a reference
+    heard, site, zone = fields[1:4]
+    assert (heard["kind"], heard["options"]) == ("checkbox", ["Career Services", "Job Sites", "Other"])
+    assert (site["options"], zone["options"]) == (["Indeed", "LinkedIn"], ["Eastern", "Central"])
+
+
 def test_applicantstack(page):
     """Every yes / no question was called "PERSONAL INFORMATION", and all of them stayed empty."""
     fields = read(page, ApplicantStack(), STACK)

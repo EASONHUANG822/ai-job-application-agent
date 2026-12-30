@@ -205,6 +205,11 @@
     if (jazz) {
       return { scope: jazz, members: Array.from(jazz.querySelectorAll('.resumator-questionnaire-checkbox')), key: '|' + (jazz.dataset.jaId || tagId(jazz, 'g')) };
     }
+    // ApplicantStack too
+    const stacked = type === 'checkbox' && input.matches('.inputcheck') && input.closest('[data-ja-named]');
+    if (stacked) {
+      return { scope: stacked, members: Array.from(stacked.querySelectorAll('input.inputcheck')), key: '|' + (stacked.dataset.jaId || tagId(stacked, 'g')) };
+    }
     // Oracle's boxes have no name: without their row, every box of the section was one question
     const row = !input.name && input.matches('.input-row__hidden-control') && input.closest('.input-row');
     if (row) {
@@ -382,6 +387,8 @@
     const editor = frame && frame.tagName === 'IFRAME' && visible(frame) && frame.contentDocument && frame.contentDocument.body ? frame : null;
     if (type !== 'file' && type !== 'radio' && type !== 'checkbox' && !editor && hiddenProxy(el)) continue;
 
+    // ClearCompany: "Present" beside each end date, and "Two weeks from accepting terms of an offer letter" beside the start date, none with a name: one required question of them all. The date is what is given (ats_clearcompany._rows sees to the jobs)
+    if (el.matches('input.present-date-option')) continue;
     if (tag === 'input' && (type === 'radio' || type === 'checkbox')) {
       const g = groupOf(el);
       if (seenGroups.has(g.key)) continue;
@@ -397,8 +404,8 @@
         continue;
       }
       const anc = g.scope && g.scope !== root && g.scope.contains(members[0]) && g.scope.tagName !== 'FORM' ? g.scope : commonAncestor(members);
-      let label = '';
-      for (const c of anc.children) {
+      let label = (anc.dataset || {}).jaNamed ? text(byId(anc.getAttribute('aria-labelledby'))) : '';  // ats_applicantstack.py: the star or a "Yes" stood in the group before the first button
+      for (const c of label ? [] : anc.children) {
         if (c.matches('legend, label, [class*="label" i], [class*="question" i]') && !c.querySelector(CONTROL)) {
           label = text(c);
           // Paylocity's "Question Required" under the choices is the complaint about them
