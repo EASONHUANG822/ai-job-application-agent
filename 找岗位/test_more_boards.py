@@ -341,3 +341,15 @@ def test_systems_that_need_the_hop_are_found_filtered_first_and_read(wants, monk
     new, pages, why = m.sift(iter(found), wants, PLAN)
     assert [(j["title"], j["url"]) for j in new] == [("Data Analyst Intern", "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=1&lang=en"), ("Data Scientist Intern", "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=3&lang=en")]
     assert len(hops) == 3 and why["没能核对，下次再看"] == 1 and all(j["jd"] for j in new)
+
+
+def test_taleo_is_read_from_the_copy_because_its_own_page_is_only_a_menu(wants, monkeypatch):
+    j = {"ats": "taleo", "company": "Acme", "title": "Data Intern", "url": "https://freehire.me/api/v1/go/s1", "slug": "s1", "location": "", "us": True, "from": "x"}
+    monkeypatch.setattr(m, "hop", lambda url, system: f"https://acme.{system}.com/1")
+    monkeypatch.setattr(m, "NAP", dict.fromkeys(m.NAP, 0))
+    monkeypatch.setattr(m.find_jobs, "read_job", lambda j: {"open": True, "jd": "Home Benefits Locations FAQs " * 60, "location": "", "problem": ""})
+    monkeypatch.setattr(m.http, "get_public_json", lambda url: {"data": {"description": " ".join([JD] * 8), "location": "Boston, MA"}})
+    assert m.read(j)["jd"].startswith("You will analyse") and m.read(j)["location"] == "Boston, MA"
+    assert m.read({**j, "ats": "paycor"})["jd"].startswith("Home")  # 别的先看官网
+    monkeypatch.setattr(m.http, "get_public_json", lambda url: {"data": None})
+    assert m.read(j)["jd"].startswith("Home")  # 没有转载的照旧看官网；真的只有菜单，gate.py 会说没读到正文

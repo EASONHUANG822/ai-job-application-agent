@@ -47,6 +47,7 @@ ON_SITE = {"paylocity", "breezy", "successfactors", "oracle"}  # 正文到官网
 DEEPEST = 9900  # 它最多翻到第 10,000 个；多了就按类别拆成两半问
 # 程序后来打通了，这里一直没问，三千多个美国实习没找过（那天从 Paycor 挑出 70 个新的）。官网链接拼不出来（Avature、Pinpoint 的网址里有岗位名），跟着 freehire 给的“去官网”那一跳拿；
 # Taleo、Cornerstone 的官网要浏览器才显示正文，读 freehire 上的转载，和 Workday 一样。ClearCompany 的（它叫 hrmdirect）是另一种编号，Dayforce 一天投不了几个，都不在这里找
+BY_COPY = {"taleo", "cornerstone"}  # 不开浏览器，官网只给一页菜单，字数还不少，会被当成正文
 BY_HOP = ("paycor", "applicantpro", "taleo", "cornerstone", "avature", "pinpoint", "teamtailor")
 NAP = {"freehire": 0.6, "greenhouse": 1.0, "ashby": 1.0, "workday": 6.0, "site": 1.0}  # 问完一次歇几秒
 SITES = 40  # 每次问几家 Workday
@@ -267,16 +268,25 @@ def by_hop(j: dict) -> dict | None:
     if not (url := hop(j["url"], j["ats"])):
         raise LookupError("没拿到官网链接")
     j = {**j, "url": url}
+    if j["ats"] in BY_COPY:
+        return copied(j) or on_site(j)
     try:
         return on_site(j)
     except LookupError:
-        try:
-            d = jd._copy_detail(http.get_public_json(f"{jd.FREEHIRE}/jobs/{quote(j['slug'])}").get("data") or {})
-        except (requests.RequestException, http.RateLimited, ValueError):
-            d = None
-        if not d:
+        if not (full := copied(j)):
             raise
-        return {**j, "jd": d.text, "location": j["location"] or d.location}
+        return full
+
+
+def copied(j: dict) -> dict | None:
+    """freehire 上这个岗位的转载，按它自己的编号拿，不会拿错。"""
+    try:
+        d = jd._copy_detail(http.get_public_json(f"{jd.FREEHIRE}/jobs/{quote(j['slug'])}").get("data") or {})
+    except (requests.RequestException, http.RateLimited, ValueError):
+        return None
+    finally:
+        time.sleep(NAP["freehire"])
+    return d and {**j, "jd": d.text, "location": j["location"] or d.location}
 
 
 def site_name(url: str) -> str:
