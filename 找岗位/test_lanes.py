@@ -328,6 +328,21 @@ def test_workday_has_its_own_single_lane(b, monkeypatch, at_once, lanes):  # noq
     assert manager.send(b, {**PLAN, "同时投几份": 4, **limits}, ("workday",), []) == 0 and len(started) == lanes
 
 
+def test_a_site_can_rest_after_every_application(b, monkeypatch):  # noqa: F811
+    """Dayforce：歇过以后第一份投成，16 分钟后第二份就弹真人检查。投完一份就让它歇着，投递线跳过去投别的；没写的网站、没投出去的不歇。"""
+    rests, status = [], ["submitted"]
+    monkeypatch.setattr(apply_jobs, "plan", lambda: {"网站限速": {"dayforcehcm.com": {"投完一份歇几分钟": 180}, "greenhouse.io": {"同时开几个": 3}}})
+    monkeypatch.setattr(apply_jobs.site_pace, "rest", lambda url, why, seconds=None: rests.append((url, seconds)))
+    monkeypatch.setattr(runner, "run_apply", lambda db, mode, ids=None, **kw: [(db.get(i), runner.Outcome(status[0], "x")) for i in ids])
+    with closing(apply_jobs.DB(apply_jobs.config.DB_PATH)) as adb:
+        for n, (url, how) in enumerate([("https://jobs.dayforcehcm.com/a", "submitted"), ("https://jobs.dayforcehcm.com/b", "unconfirmed"), ("https://jobs.dayforcehcm.com/c", "blocked"),
+                                        ("https://job-boards.greenhouse.io/x/jobs/1", "submitted"), ("https://jobs.example.com/1", "submitted")]):
+            jid, status[0] = put(b, f"one{n}", ats="dayforce", status=board.QUEUED), how
+            b.conn.execute("UPDATE jobs SET url = ? WHERE id = ?", (url, jid))
+            apply_jobs.apply_one(b, adb, b.get(jid), "submit")
+    assert rests == [("https://jobs.dayforcehcm.com/a", 10800.0), ("https://jobs.dayforcehcm.com/b", 10800.0)]
+
+
 def test_a_site_that_refuses_the_program_is_left_alone_for_a_while(b, monkeypatch):  # noqa: F811
     """某公司拒绝了，一分钟后又去了某公司：整个系统先停，不一家家去试；拒绝过的公司不再去。"""
     rests, jid = [], put(b, "rpm", ats="oracle")

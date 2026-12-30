@@ -78,6 +78,12 @@ def site_limits() -> None:
             site_pace.rest("https://x.myworkdayjobs.com", "总管计划.yaml 写了先停", left)
 
 
+def rest_after_one(url: str) -> float:
+    """这个网站每投完一份要歇几分钟（总管计划.yaml 的“投完一份歇几分钟”），没写是 0。用“歇”，不用“两家之间隔几秒”：隔得久，投递线会抱着那份干等；歇着的，它跳过去投别的。
+    歇过以后第一份投成，16 分钟后第二份就弹真人检查。"""
+    return float(((plan().get("网站限速") or {}).get(site_pace.system(url)) or {}).get("投完一份歇几分钟") or 0)
+
+
 LOCKS = HERE  # 测试换成临时文件夹：真的在试填时，测试不该碰到它的锁
 
 
@@ -242,6 +248,8 @@ def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, min
         site_pace.rest_after_check("https://x." + IS_WORKDAY, out.reason)
     elif out.reason.startswith("提交时出现人机验证") and site_pace.system(job["url"]) in site_pace.LIMITS:
         site_pace.rest(job["url"], out.reason)
+    elif mode == "submit" and out.status in ("submitted", "unconfirmed") and (minutes := rest_after_one(job["url"])):
+        site_pace.rest(job["url"], "投完一份，歇一歇再投下一份", minutes * 60)
     if results:
         report_path = runner.write_review(results, mode)
         logging.info("每题答案和截图：%s", report_path)
