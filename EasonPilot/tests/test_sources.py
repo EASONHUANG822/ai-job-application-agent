@@ -136,3 +136,13 @@ def test_notify_rejects_another_year_or_a_changed_page():
         notify.parse(NOTIFY, "Summer 2028")
     with pytest.raises(ValueError):
         notify.parse("# Summer 2027 Internships\nnothing here", "Summer 2027")
+
+
+def test_applyguy_uses_employer_link_and_drops_other_seasons():
+    from jobagent.sources import applyguy
+    def job(season, url="https://jobs.lever.co/acme/1"):
+        return {"company": "A &amp; B", "title": "Product Intern &ndash; 2027", "category": "Product", "location": "Austin, TX; Remote", "season": season,
+                "posted": "2026-12-29", "url": "https://applyguy.ai/jobs?job=1", "listingUrl": url}
+    got = applyguy.parse({"jobs": [job("Summer 2027"), job("Not specified"), job("Spring 2027"), job("Co-op"), job("Summer 2028"), job("Summer 2027", "")]}, "Summer 2027")
+    assert [p.terms for p in got] == [["Summer 2027"], ["N/A"]]
+    assert (got[0].company, got[0].title, got[0].url, got[0].locations) == ("A & B", "Product Intern – 2027", "https://jobs.lever.co/acme/1", ["Austin, TX", "Remote"])

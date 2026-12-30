@@ -21,7 +21,7 @@ from .models import NO_TERM, Posting
 from .rules import (DAY, applicant_schools, apply_order, blocked_company, coop_title, csv_category, detect_ats,
                     hard_filter, in_focus, job_id, same_job_key, too_old, unattended_tier)
 from .screen import JD_UNREAD, fit_score, rate_fit, screen
-from .sources import coawp, notify, simplify, speedyapply
+from .sources import applyguy, coawp, notify, simplify, speedyapply
 
 log = logging.getLogger("jobagent")
 
@@ -33,7 +33,7 @@ QUEUED = ("eligible", "unsure", "manual", "blocked", "failed")
 SOURCE_LABEL = {"Simplify": "SimplifyJobs", "SpeedyApply": "SpeedyApply", "Manual": "自己找到的"}
 OFF_FOCUS = "岗位名称不在你的方向关键词里（settings.yaml 的 focus）"
 # Later sources overwrite earlier ones on overlap: Simplify's richer fields (active flag, sponsorship, degrees) win.
-SOURCES = (("CoAwp", coawp), ("Notify", notify), ("SpeedyApply", speedyapply), ("Simplify", simplify))
+SOURCES = (("ApplyGuy", applyguy), ("CoAwp", coawp), ("Notify", notify), ("SpeedyApply", speedyapply), ("Simplify", simplify))
 
 
 @dataclass
