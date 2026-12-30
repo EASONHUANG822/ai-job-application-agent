@@ -142,12 +142,37 @@ _HOLDS_NONE = re.compile(r"(?i)\b(not?|don'?t|without|never|need|requir\w*|seek\
 _EAD = re.compile(r"(?i)\bEAD\b|employment authori[sz]ation (document|card)")
 
 
+# Dow: "OTHER (NOTE: Individuals holding status such as F, J, L, … or working with an Employment Authorization Document (EAD) Card
+# should answer “Other” …)": who belongs there, an F-1 student first of all. It says nothing of a card of his own
+_OTHER_THAN_LISTED = re.compile(r"(?i)^\W*other\W+(note\W+)?(individuals|persons|people|those|applicants|candidates|anyone) (holding|with|in|on) (a |an )?(visa |immigration )?status(es)? (such as|like|including) f(-?1)?\b[^.;?]*\bshould (answer|select|choose|pick) \W?other\b")
+# Plante Moran: "Yes – I currently have a work visa or will require employer sponsorship to obtain a work visa in the future.": one of the two
+_OR_WILL_NEED = re.compile(r"(?i)^,? or (i )?((will|would|may|might|do|currently|now|later) )*(need|require) ((an?|any|the|your|my|employer|company|visa|employment|future) )*sponsorship\b")
+
+
+# in Dow's note the card is one more way to belong there, not something the F-1 student has to have as well
+_OR_WITH = re.compile(r"(?i)\bor ((are |is )?(working |employed )?(with|on|under|holding|having) )?(an? |the )?((valid|current) )?$")
+
+
+def _for_the_rest(v: str) -> bool:
+    """Dow's "OTHER (NOTE: …)", and nothing after it that he would say of himself."""
+    m, card = _OTHER_THAN_LISTED.match(v), _HOLDS_PERMIT.search(v)
+    return bool(m and card) and card.end() <= m.end() and bool(_OR_WITH.search(v[:card.start()])) and \
+        not (_HOLDS_PERMIT.search(v[m.end():]) or re.search(r"(?i)\b(i|my)\b", v[m.end():]))
+
+
+def _permit_or_need(label: str, v: str) -> bool:
+    """Plante Moran's "I have a work visa or will require sponsorship": true for him only where the answer is that he needs it."""
+    return bool((m := _HOLDS_PERMIT.search(v)) and _SPONSOR.search(label) and _OR_WILL_NEED.match(v[m.end():]))
+
+
 def _claims_permit(label: str, v: str) -> bool:
     """The option says that the applicant has a work permit. "Work visa" as the kind of sponsorship needed doesn't."""
     if not (m := _HOLDS_PERMIT.search(v)):
         return False
     before = v[:m.start()]
     if _SPONSOR.search(label) and not re.search(r"(?i)\b(have|hold|possess)\b", before):
+        return False
+    if _for_the_rest(v) or _permit_or_need(label, v):
         return False
     named_status = re.search(r"(?i)\bstudent\b|\bf-?1\b", before) and _EAD.search(v)
     return bool(named_status) or not _HOLDS_NONE.search(before)
@@ -753,7 +778,13 @@ def facts_text(p: dict) -> str:
 # signed it with their name, as if it were a privacy notice. A rule in answers.yaml that says Yes is their agreement.
 _BINDS = re.compile(r"(?i)non-?\s?disclosure|\bndas?\b|confidentiality agreement|\barbitrat|non-?\s?compet|non-?\s?solicit|class action|\bhold\b[^.?]{0,60}\bharmless|indemnif|"
                     r"\b(waive|waiver|release)\b[^.?]{0,80}\b(right|claim|liabilit|jury|statute)|statute of limitations|"
-                    r"\b(claim|lawsuit|suit|legal action)s?\b[^.?]{0,160}\b(within|no (more|later) than)\b[^.?]{0,40}\b(days|months|year)")
+                    r"\b(claim|lawsuit|suit|legal action)s?\b[^.?]{0,160}\b(within|no (more|later) than)\b[^.?]{0,40}\b(days|months|year)|"
+                    # promises that go by other names: silence to the press, no word to clients, money kept back from the pay, a time of the
+                    # employer's own for complaints. Only as something the applicant takes on: "please do not contact our employees" binds nobody
+                    r"\b(i|you|applicants?|candidates?|employees?)\b[^.?;]{0,60}\b(not|never|refrain from|without)\b[^.?;]{0,60}\b(disparag\w*|(speak\w*|talk\w*|statements?|comments?|disclos\w*|communicat\w*|contact\w*)\b[^.?;]{0,60}\b(media|press(?! (the|a|any|this|submit|next|enter|office)\b)|reporters?|journalists?))\b|"
+                    r"\b(i|you)\b[^.?;]{0,30}\b(agree|will|shall|must|may)\b[^.?;]{0,40}\b((not|never) (\w+ )?(contact|approach|call on|deal with|do business with|accept (work|business) from)|refrain from (contacting|approaching|calling on|dealing with|doing business with))\b[^.?;]{0,40}\b(clients?|customers?|accounts|vendors?)\b|"
+                    r"\b(deduct\w*|withh[eo]ld\w*|tak(e|en)|recover\w*)\b[^.?;]{0,80}\bfrom (my|your|any|the|his or her) (\w+ ){0,3}(wages?|pay|pay ?checks?|salary|compensation|earnings)\b|"
+                    r"\b(claims?|complaints?|disputes?|grievances?|charges?)\b[^.?;]{0,160}\b(shorter|shortened|reduced)\b[^.?;]{0,30}\b(period|time|limits?|deadlines?|window)\b")
 _ACCEPTS = re.compile(r"(?i)^\W*(yes|i (hereby )?(agree|accept|acknowledge|consent|understand|confirm)|agreed?|accept(ed)?|acknowledged?|confirm(ed)?|true)\b")
 
 
@@ -938,7 +969,7 @@ _ONE_SIDED = (
     r"\bonly (?:the )?(?:company|employer) (?:may|can|will|shall)\b|\b(?:company|employer) (?:is|are|will|shall)(?: not|n['’]t) (?:be )?(?:bound|required|obligated)\b|"
     r"\b(?:company|employer)['’]s (?:decision|determination)\b|\barbitrators? (?:shall|will|may|must|can) be (?:an? )?(?:[\w-]+ ){0,3}(?:employee|officer|director|agent|representative) of the (?:company|employer)\b|\b(?:select|chos|choos|appoint|designat|nam|pick)\w*\b[^.;]{0,30}\bby (?:the )?(?:company|employer|its?)\b|\b(?:company|employer)(?:'s|’s)? (?:sole(?:ly)?|own|choice|choosing)\b|\b(?:company|employer) (?:may|can|will|shall|is free to|retains?|reserves?)\b[^.;]{0,60}\b(?:in court|to court|litigat\w*|(?:sue|amend|modif|chang|revis|terminat|revok|cancel)\w* (?:this|the|me|its|or))|"
     r"\b(?:not|never|refrain|without)\b[^.;]{0,40}\b(?:compet(?:e|ing)|recruit\w*|hir(?:e|ing)|solicit\w*|work (?:for|with)|work(?:ing)? (?:for|with)|engag\w*|disclos\w*|divulg\w*|reveal\w*|disparag\w*|discuss\w*|talk\w*|join\w*)\b|\bcompetitors?\b|\bcompeting\b|"
-    r"\b(?:keep|hold|maintain|treat|preserve)\w*\b[^.;]{0,60}\b(?:confiden\w*|secre(?:t|cy)\b(?! ballot))|\b(?:keep|hold|treat)\b[^.;]{0,60}\bprivate\b|\b(?:strictly|remain) confidential\b|"
+    r"\b(?:keep|hold|maintain|treat|preserve)\w*\b[^.;]{0,60}\b(?:confiden\w*|secre(?:t|cy)\b(?! ballot))|\b(?:keep|hold|treat)\b[^.;]{0,60}\bprivate\b|\b(?:strictly|remain) confidential\b|\b(?:arbitration|awards?|proceedings?|hearings?|outcomes?|results?|disputes?|settlements?)\b[^.;]{0,60}\bkept (?:\w+ )?(?:confidential|secret|private)\b|"
     r"\bassigns? (?:to|all|any|my)\b|\binventions?\b|\bat-will\b[^.;]{0,30}\bwaive")
 _WORSE = re.compile("(?i)" + _TIME_MONEY_RIGHTS + "|" + _ONE_SIDED)
 # a list of the kinds of claims that go to arbitration, or that don't: its "unfair competition", "limited", "unpaid wages" are names of claims
@@ -1270,7 +1301,7 @@ _GIVES_UP = re.compile(_BINDS.pattern + r"|\bassign\w*\b[^.;?]{0,60}\brights?\b[
                        r"\b(right to a|by) (trial by )?jury\b|\b(inventions?|discover(y|ies)|work product|intellectual property)\b[^.;?]{0,160}\b((shall|will|are|is|be)( be)?( the)? (belong to|owned by|property of)|belongs? to|assigned to)\b|"
                        r"\bnot (to )?(compete with|solicit)\b")
 _IN_OWN_NAME = re.compile(r"(?i)\b(i|my|me|you|your|applicants?|candidates?|undersigned|part(y|ies))\b")
-_COMMITS = re.compile(r"(?i)\b(agree|waiv|releas|hold|held|harmless|assign|acknowledg|consent|accept|understand|submit|covenant|authori[sz]|giv(e|ing) up|shall be|must be (filed|brought|commenced))\w*\b")
+_COMMITS = re.compile(r"(?i)\b(agree|waiv|releas|hold|held|harmless|assign|acknowledg|consent|accept|understand|submit|covenant|authori[sz]|giv(e|ing) up|shall be|must be (filed|brought|commenced))\w*\b|\b(i|you) (will|shall|must) (not|never)\b")
 
 
 # an answer, not a promise: the pick "No, I am not subject to a non-compete or non-solicitation agreement"
@@ -2104,7 +2135,7 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
         label = f"{label} {note}"  # An employer: "Includes CPT/OPT and H1B adjacent work authorization." under the question
     if not wa.get("holds_work_permit") and f.get("kind") in CHOICE_KINDS:
         for v in value if isinstance(value, list) else [value]:
-            if isinstance(v, str) and _claims_permit(label, v):
+            if isinstance(v, str) and (_claims_permit(label, v) or _permit_or_need(label, v) and not _needs_sponsorship(label, wa)):
                 return f"{label[:300]} → {v}"
     if wa.get("ask_future_sponsorship") and _SPONSOR.search(label) and _SPONSOR_LATER.search(label) and first in ("yes", "no"):
         return f"{label[:300]}（问到将来的 sponsorship，由你自己回答）"  # the applicant answers these in person

@@ -110,7 +110,11 @@ def check_files(files: list[dict], expected: str) -> list[str]:
     if not sent:
         return ["没有看到上传了简历"]
     return [f"上传的简历是 {n}，应该是 {expected}" for n in dict.fromkeys(sent) if Path(n).stem != Path(expected).stem] + [
-        f"传了求职信（{f['label']}），但读不到它的正文，没法核对" for f in files if f["what"] == "cover_letter" and not (f.get("text") or "").strip()]
+        f"传了求职信（{f['label']}），但读不到它的正文，没法核对" for f in files if f["what"] == "cover_letter" and not (f.get("text") or "").strip()] + [
+        # 按文件名留着的求职信是以前传的，可能写给别的岗位；以前这里是空的，总核对会拦，现在它看得到名字了
+        f"「{f['label']}」里留着以前传的求职信（{f['file']}），读不到它的正文，没法核对" for f in files
+        if f["what"] not in ("resume", "cover_letter") and f["file"] and re.search(r"(?i)cover[\W_]*letter|motivation[\W_]*letter|求职信",
+                                                                                  f["file"] if re.search(r"(?i)resume|\bcv\b", f["label"]) else f"{f['label']} {f['file']}")]
 
 
 def letters(files: list[dict]) -> str:
@@ -287,7 +291,7 @@ def past(b: board.Board, adb: DB, only: str | None = None, llm=None) -> int:
             continue
         row, qa = adb.get(r["id"]), [q for q in json.loads(a["answers"]) if q["kind"] != "audit" and not q.get("error")]
         profile = config.profile()
-        files = [{"label": q["label"], "what": q["value"], "file": p.name if (p := runner.resolve_file(profile, row, q["value"], "")) else ""}
+        files = [{"label": q["label"], "what": q["value"], "file": p.name if (p := runner.resolve_file(profile, row, q["value"], "")) else runner.shown_file(q["value"])}
                  for q in qa if q["kind"] == "file"]
         for f in files:
             if f["what"] == "cover_letter":

@@ -788,6 +788,16 @@ def _binding_text(page: Page, snap, ctx, adapter: Adapter) -> list[str]:
     return answers.binding_sentences(ctx.printed[where] or snap.text)
 
 
+# a box shows such words when nothing is in it: "Upload transcript, e.g. Transcript.pdf", "Transcript_Template.pdf", "Upload failed: Transcript.pdf"
+_NO_FILE_THERE = re.compile(r"(?i)(?<![a-z])(e\.?g|examples?|samples?|templates?|please|name (it|your|the)|named|upload(ing)?|attach|download|failed|error|invalid|rejected|too large|not|must|only|formats?|types?|\d+ ?mb)(?![a-z])")
+
+
+def shown_file(value) -> str:
+    """The name of a file that was on the page already, from an earlier visit: such a box is kept by its name, not by "transcript". Without it
+    the reviewer read the box as empty and turned the form down."""
+    return value.strip() if isinstance(value, str) and re.fullmatch(r"[^\n/\\]{1,150}\.(pdf|docx?|txt|rtf)", value.strip(), re.I) and not _NO_FILE_THERE.search(value) else ""
+
+
 def _sheet(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> dict:
     """The whole application as it stands right before Submit: every page's fields, the files, the page itself."""
     snap = forms.snapshot(page, adapter.root)
@@ -805,7 +815,7 @@ def _sheet(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> dict:
     for q in qa:
         if q["kind"] == "file" and not q.get("error"):
             path = resolve_file(ctx.profile, ctx.row, q["value"], "")
-            files.append({"label": q["label"], "what": q["value"], "file": path.name if path else ""})
+            files.append({"label": q["label"], "what": q["value"], "file": path.name if path else shown_file(q["value"])})
             if q["value"] == "cover_letter":
                 files[-1]["text"] = cover_letter.text(path) if path else ""
     # a review page shows the applicant's own words too: "I have never signed a non-compete … agreement"

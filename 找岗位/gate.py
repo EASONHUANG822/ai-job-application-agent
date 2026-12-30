@@ -395,6 +395,10 @@ def drop(b: board.Board) -> list[dict]:
             if b.move(r["id"], board.DROPPED, WHO, f"学期中的日常实习，不在圣路易斯（{r['location'][:40]}）；日常实习只看圣路易斯的（{r['term_why'][:120]}）", only_from=(r["status"],)):
                 out.append(r)
             continue
+        if (words := season.later_summer(r)) and not put_back(b, r["id"]):
+            if b.move(r["id"], board.DROPPED, WHO, f"时间不符：网址写着 {words}，不是 2027 年暑期", only_from=(r["status"],)):
+                out.append(r)
+            continue
         found = json.loads(r["hard"] or "{}").get("problems") or [{}]
         both = verdict(r) == ASK and r["stage"] == "skip" and found[0].get("kind") == "degree"
         if (verdict(r) == FAIL or both) and not put_back(b, r["id"]):

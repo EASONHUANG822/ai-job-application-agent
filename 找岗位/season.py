@@ -13,6 +13,7 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import board
 
@@ -64,6 +65,16 @@ def local(place: str) -> bool:
 def far_daily(r) -> bool:
     """学期中上班、又不在圣路易斯的（远程也算不在）。没写地点的不算，留着看。"""
     return r["term"] == DAILY and bool((r["location"] or "").strip()) and not local(r["location"])
+
+
+# 岗位名没写年份，网址里写着：Barclays 的“Markets Quantitative Analyst Intern”，网址是 …-Summer-Internship-Program-2028-…，那时本人已经毕业，填到注册才停下
+_LATER_SUMMER = re.compile(r"(?i)(?<![a-z])summer(?:[-_ ]+(?!(?:j?r|req\w*|id|class|grad\w*)[-_ ])[a-z&,]+){0,5}[-_ ]+(?<!_)(20(?:2[89]|3\d))(?!\d)(?![-_ ]+(?:\d|grad|bachelor|master|phd))|(?<!\d)(?<!class[-_ ]of[-_ ])(?<!202[67][-_ ])(20(?:2[89]|3\d))[-_ ]+summer(?![a-z])")
+
+
+def later_summer(r) -> str:
+    """网址写明是 2027 年以后的暑期，岗位名和正文又都没说 2027 年暑期：返回网址里的那几个字。"""
+    m = _LATER_SUMMER.search(unquote(unquote(urlsplit(r["url"] or "").path)))
+    return "" if not m or "2027" in r["title"] or re.search(r"(?i)\b(?:summer|may|june|july|aug(?:ust)?)\b[^.;\n]{0,40}\b2027\b|\b2027\W{1,3}summer\b", r["jd"] or "") else m[0]
 
 
 def _quote(text: str, m: re.Match) -> str:

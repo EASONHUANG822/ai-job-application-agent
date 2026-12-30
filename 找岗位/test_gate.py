@@ -380,3 +380,22 @@ def test_whatever_half_of_the_line_the_model_quotes_it_stops(b, monkeypatch, quo
     monkeypatch.setattr(gate.config, "profile", lambda: {"education": [{"degree": "MS", "level": "master", "end": "2027-12", "expected": True}], "work_authorization": {"us_citizen_or_permanent_resident": False}})
     found = gate.check("AeroVironment", "Intern", "Remote", jd, Model())
     assert gate.reread({"id": "x", "title": "Intern", "location": "Remote", "jd": jd, "term": ""}, found, set())["verdict"] == gate.ASK
+
+
+@pytest.mark.parametrize("url, title, jd, stays", [
+    # Barclays：岗位名和正文都没写年份，网址写着 2028
+    ("https://x.wd3.myworkdayjobs.com/Site/job/New-York-745-7th-Avenue/Markets-Quantitative-Analyst-Summer-Internship-Program-2028-New-York_JR-0000139049", "Markets Quantitative Analyst Intern", "", False),
+    ("https://x.wd3.myworkdayjobs.com/en-US/Site/job/New-York%252C-745/2028-Summer-Analyst_JR-1", "Summer Analyst", "", False),
+    ("https://x.wd3.myworkdayjobs.com/Site/job/NY/Summer-Intern_R-2028-12066", "Fresh Sales Summer Intern", "", True),  # 岗位号
+    ("https://x.wd3.myworkdayjobs.com/Site/job/NY/Summer-Intern_2028-12066", "Fresh Sales Summer Intern", "", True),
+    ("https://x.wd3.myworkdayjobs.com/Site/job/NY/Summer-Intern-2028-Graduates_R-1", "Summer Intern", "", True),  # 哪年毕业
+    ("https://x.wd3.myworkdayjobs.com/Site/job/NY/2028-Bachelor-graduates-Consulting-Intern-Summer-2027_R-1", "Consulting Intern", "", True),
+    ("https://x.wd3.myworkdayjobs.com/Site/job/NY/Summer-Internship-2028_R-1", "Intern", "Join us in summer 2027.", True),  # 正文说的是 2027 年
+    ("https://x.wd3.myworkdayjobs.com/Site/job/NY/Summer-Internship-2028_R-1", "Summer 2027 Intern", "", True),
+    ("https://x.wd3.myworkdayjobs.com/Site/job/NY/2026-Summer-Intern_R-1", "Intern", "", True),  # 去年的旧网址常常接着用
+    ("", "Intern", "", True)])
+def test_a_later_summer_in_the_address_is_dropped(b, url, title, jd, stays):  # noqa: F811
+    jid = new(b, "later", jd)
+    b.conn.execute("UPDATE jobs SET url = ?, title = ? WHERE id = ?", (url, title, jid))
+    assert [r["id"] for r in gate.drop(b)] == ([] if stays else [jid])
+    assert (b.get(jid)["status"] == board.NEW) == stays and (stays or "2028" in b.get(jid)["reason"])
