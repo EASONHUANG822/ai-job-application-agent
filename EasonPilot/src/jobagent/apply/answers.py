@@ -1058,6 +1058,33 @@ def _worse_than_arbitration(s: str) -> bool:
     return bool(_WORSE.search(s))
 
 
+# Beside an agreement to arbitrate every other sentence of the page is read strictly. These are the employer's own word about the voluntary
+# survey, the pick that declines it, or a question about other employers, and none of them asks for a promise
+_SURVEY_NOTICE = re.compile(r"(?i)^\W*(?:whatever your decision,? it will not be|(?:provision of this information is voluntary and )?(?:the |any |this |your )?information(?: (?:that )?you (?:do )?(?:provide|share)| provided)? (?:will(?: not)? be|is|will remain)) (.+)$")
+_WORDS_OF_SURVEY = frozenset("a accordance all and any applicable assist be by confidence confidential confidentially consistent considered decisions employment equal file files for hiring in is kept law laws "
+                             "maintained manner not only opportunities opportunity or organization our private process promoting record recorded records regulations remain separate separately strict strictly that "
+                             "the thereafter this throughout to treated used us ways when will with your application from".split())
+_DECLINES_IT = re.compile(r"(?i)^\W*(?:i )?(?:choose|prefer|wish) not to disclose(?: this information)?(?: \([a-z ]{2,40}\))?\W*$")
+_OF_OTHERS = re.compile(r"(?i)^\W*(?:question body )?(?:do|did|have|are|were) you (?:(?:now|currently|ever|previously|presently|also)[ ,]+)*(?:or have you (?:in the past|ever),? )?"
+                        r"(?:have|had|work(?:ed)?|been|signed|entered into|a |an |under|subject to|prohibited|received)\b[^?]*\?\W*(?:required\W*)?$")
+_SAYS_YES_TO = re.compile(r"(?i)\b(?:agree(?!ments?\b)|consent|accept(?!ance of employment)|understand|acknowledg|waiv|releas|promis|willing|commit(?!ments?\b)|undertak|abide|certif|authori[sz]|objection|prepared|ready|"
+                          r"arbitrat|pay|cost|fee|expense|jury|this (?:agreement|application|form)|claims?|disputes?|by (?:signing|submitting|applying|clicking|continuing)|"
+                          r"(?:will|would|shall|must) you\b|(?<!that )you (?:will|would|shall|must|may|are to)\b|who (?:will|shall|must)\b|problems?\b|issues?\b|concerns?\b|reserv|hesita|comfortable|opposed|able to|"
+                          r"attached|enclosed|below|following|from (?:today|now)|under which|here\b|our (?:rules?|polic|information|trade|secrets?|customers|clients|non|confidential))\w*")
+
+
+def _promises_nothing(s: str) -> bool:
+    """One of the harmless sentences that stand on the same page as an agreement."""
+    if m := _SURVEY_NOTICE.match(s):
+        # names have a capital: "maintained by Target". Whom it speaks to may not be among them, and a word all in capitals is read like any other
+        words = re.findall(r"[A-Za-z][A-Za-z'’-]*", m[1])
+        names = r"\b[A-Z][\w&-]*[a-z][\w&-]*(?:['’]s)?" if sum(w[0].isupper() for w in words) * 2 <= len(words) else r"(?!)"
+        return not {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z'’-]*", re.sub(names, " ", m[1]))} - _WORDS_OF_SURVEY \
+            and not re.search(r"(?i)\b(?:you|i|me|my|applicants?|candidates?|undersigned|employees?|part(?:y|ies)|recipients?|readers?|sign(?:ers?|ator\w+)|persons?)\b|\b(?:be|not) to\b|\b(?:is|are) (?:not )?to\b", m[1]) \
+            and not re.match(r"(?i)\W*(?:(?:the|any|this) )?information is\b", s)
+    return bool(_DECLINES_IT.match(s) or _OF_OTHERS.match(s) and not _SAYS_YES_TO.search(s))
+
+
 def _worse_beside(text: str) -> re.Match | None:
     """Next to an arbitration agreement he says yes to: "The losing party shall pay …", "All proceedings must be started within 180 days".
     Such a sentence has none of the words that used to stop the form, and the agreement above it no longer does."""
@@ -1065,7 +1092,8 @@ def _worse_beside(text: str) -> re.Match | None:
         return None
     for m in re.finditer(r"(?:[^.;!?\n]|[.;!?](?!\s|$))+[.;!?]?", text):
         s = m[0].strip()
-        if (_worse_than_arbitration(s) if _ARBITRATES.search(s) or _PART_OF_IT.search(s) else _needs_its_own_yes(s) or _IN_A_DISPUTE.search(_rest(s))) and not settled(s):
+        if (_worse_than_arbitration(s) if _ARBITRATES.search(s) or _PART_OF_IT.search(s) else _needs_its_own_yes(s) or _IN_A_DISPUTE.search(_rest(s))) \
+                and not settled(s) and not _promises_nothing(s):
             return m
     return None
 
@@ -2270,15 +2298,38 @@ _IF_YES = re.compile(r"(?i)^\W*if \W?(yes|so)\b(?!.*\b(name|who|reason|why|emplo
                      r"result|status|interview|id|number|how|mm|dd|yy)\w*)(?=\W*$|.*\b(explain|describe|details?|specify|elaborate|information|when|dates?|month|year|which|what|positions?|jobs?|roles?|titles?)\b)")
 
 
+# under "Have you previously worked for or applied for a position with the Company?"
+_WHEN_IN_WHAT = re.compile(r"(?i)^\W*(?:if (?:yes|so),? )?please (?:explain|describe|specify|state|indicate) when(?P<job>,? and,? if (?:so )?(?:employed|hired),? in what (?:capacity|position|role|job))?\W*$")
+
+
 def _applied_details(fields: list[dict], row, page: list[dict] | None = None) -> dict[str, Item]:
     """"If yes, please explain:" right under "Have you previously applied for a position at SIA?"."""
-    every, begin = page or fields, "Applied before: "
+    every, begin, out = page or fields, "Applied before: ", {}
     if row is None or not applied_note(row["company"]):
         return {}
-    return {f["id"]: Item(f, begin + note, "fact") for before, f in zip(every, every[1:])
-            if f["kind"] in ("text", "textarea") and _IF_YES.search(f.get("label") or "") and before["kind"] in CHOICE_KINDS
-            and _asks_if_applied(norm(before.get("label") or "")) and applied_before(row["company"], before["label"])
-            and (note := applied_note(row["company"], max(1, int(f["maxlength"]) - len(begin)) if f.get("maxlength") else 0))}
+    for before, f in zip(every, every[1:]):
+        label = f.get("label") or ""
+        if f["kind"] not in ("text", "textarea") or before["kind"] not in CHOICE_KINDS or not (_IF_YES.search(label) or _WHEN_IN_WHAT.match(label)) \
+                or not (_asks_if_applied(norm(before.get("label") or "")) and applied_before(row["company"], before["label"])):
+            continue
+        end = ""
+        if (m := _WHEN_IN_WHAT.match(label)) and m["job"]:
+            if not _never_worked_at(row["company"]):
+                continue
+            end = ". Never employed by the company"
+        if note := applied_note(row["company"], max(1, int(f["maxlength"]) - len(begin) - len(end)) if f.get("maxlength") else 0):
+            out[f["id"]] = Item(f, begin + note + end, "fact")
+    return out
+
+
+def _never_worked_at(company: str) -> bool:
+    """answers.yaml says No, and nothing else, to having worked at this employer."""
+    from ..history import company_key
+    own, here = {company_key(e.get("company") or "") for k in config.profile().get("resumes") or {} for e in (structured_resume(k) or {}).get("experience") or []} - {""}, company_key(company)
+    if any(f" {a} " in f" {b} " for o in own for a, b in ((o, here), (here, o))):
+        return False
+    said = rules_for(f"Have you ever worked for {company}?", company)
+    return bool(said) and all(re.match(r"(?i)no\b(?!t)", a) for a in said)
 
 
 def _use_exact_descriptions(out: Plan, fields: list[dict], row) -> None:

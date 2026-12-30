@@ -509,6 +509,17 @@ def test_a_no_needs_no_name_and_a_yes_says_what_was_sent(tmp_path, monkeypatch):
     assert said([chartway, dict(box, label='If "Yes", please provide dates and position(s):')], "Example Motors")
     assert said([ask, dict(box, maxlength=60)], "Example Motors") == {"b": "Applied before: December 26, 2026: Data Intern"}   # the latest that fit
     assert said([ask, dict(box, maxlength=30)], "Example Motors") == {}
+    # "N/A" beside a Yes that was about an application
+    both = dict(ask, label="Have you previously worked for or applied for a position with the Company, in any of our locations?")
+    when = dict(box, label="Please explain when and, if employed, in what capacity")
+    monkeypatch.setattr(answers, "rules_for", lambda label, company=None: ["No"] if "worked for" in label else [])
+    assert said([both, when], "Example Motors") == {"b": "Applied before: December 3, 2026: IT Intern; December 26, 2026: Data Intern. Never employed by the company"}
+    assert said([both, dict(when, maxlength=80)], "Example Motors") == {"b": "Applied before: December 26, 2026: Data Intern. Never employed by the company"}
+    assert said([both, dict(box, label="Please explain when")], "Example Motors") == {"b": "Applied before: December 3, 2026: IT Intern; December 26, 2026: Data Intern"}
+    assert said([both, when], "New Corp") == {} and said([dict(ask, label="Have you ever been convicted of a crime?"), when], "Example Motors") == {}
+    for said_of_work in ([], ["Yes: an internship in 2023"], ["No", "Yes, in 2023"], ["Not sure"]):    # whether he worked there isn't known
+        monkeypatch.setattr(answers, "rules_for", lambda label, company=None, a=said_of_work: a)
+        assert said([both, when], "Example Motors") == {}
     lately = dict(ask, label="Have you applied for a position here within the past 6 months?")
     assert said([ask, box], "Old Motors") and said([lately, box], "Old Motors") == {}                          # the second is answered No
 
