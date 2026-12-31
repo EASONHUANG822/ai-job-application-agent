@@ -141,12 +141,17 @@ class Limited(RuntimeError):
     """GitHub 说太频繁了：这一次停下，不硬试。"""
 
 
+def _gh() -> str:
+    """定时任务的 PATH 里没有 ~/.local/bin：每天 9 点那次一直报“没有 gh”，白跑。"""
+    return shutil.which("gh") or next((str(p) for p in (Path.home() / ".local/bin/gh", Path("/opt/homebrew/bin/gh"), Path("/usr/local/bin/gh")) if p.exists()), "gh")
+
+
 def gh(*args: str, raw: bool = False):
     """只放行搜索和读取。别的命令，包括带请求方法、带参数的 api，一律不跑。"""
     ok = (args[:2] in (("search", "repos"), ("search", "code")) and args[2] == "--limit") or (len(args) == 2 and args[0] == "api" and _READ.match(args[1]) and ".." not in args[1])
     if not ok:
         raise ValueError(f"不允许的 gh 命令：{' '.join(args)[:80]}")
-    r = subprocess.run(["gh", *args], capture_output=True, timeout=120)
+    r = subprocess.run([_gh(), *args], capture_output=True, timeout=120)
     if r.returncode:
         err = r.stderr.decode("utf-8", "replace").strip()
         raise Limited(err[:200]) if "rate limit" in err.lower() else RuntimeError(err[:200])

@@ -912,6 +912,13 @@ def shown_file(value) -> str:
     return value.strip() if isinstance(value, str) and re.fullmatch(r"[^\n/\\]{1,150}\.(pdf|docx?|txt|rtf)", value.strip(), re.I) and not _NO_FILE_THERE.search(value) else ""
 
 
+def _same_box(was: str, now: str, name: str) -> bool:
+    """An upload box by its words before and after the file went up."""
+    a, b = forms.norm(was), forms.norm(now)
+    kind = lambda s: set(re.findall(r"resume|\bcv\b|letter|transcript", s))  # noqa: E731
+    return name in now or a in b or b in a or bool(kind(a) & kind(b))
+
+
 def _sheet(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> dict:
     """The whole application as it stands right before Submit: every page's fields, the files, the page itself."""
     _note_letter_inside(ctx, qa)
@@ -926,13 +933,32 @@ def _sheet(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> dict:
             fix = audit.correction(ctx, f)  # corrected on its page after we had left it
             earlier.append({"label": f["label"], "kind": f["kind"], "value": f["value"] if fix is None else str(fix),
                             "note": f.get("note") or "", "options": f["options"]})
-    files = []
+    files, moved, put = [], {}, set()
+    boxes = [(f, (f.get("label"), f.get("nth", 0))) for f in snap.fields if f["kind"] == "file"]
     for q in qa:
+        if q["kind"] == "file" and isinstance(q["value"], str) and q["label"] != IN_RESUME:
+            path = resolve_file(ctx.profile, ctx.row, q["value"], "")
+            names = {name := path.name if path else shown_file(q["value"]), forms.SENT_AS.get(name, name)}
+            put |= {(q["label"], n) for n in names}
+            if (at := (q["label"], q.get("nth") or 0)) not in [k for _, k in boxes]:
+                moved[at] = names  # its box has other words by now, or was on an earlier page
         if q["kind"] == "file" and not q.get("error"):
             path = resolve_file(ctx.profile, ctx.row, q["value"], "")
             files.append({"label": q["label"], "what": q["value"], "file": path.name if path else shown_file(q["value"])})
             if q["value"] == "cover_letter":
                 files[-1]["text"] = cover_letter.text(path) if path else ""
+    # still attached from an earlier visit, in a box the page drew after it was read: the transcript was there to see, and the reviewer was told of the
+    # resume alone. A box that is in `qa` is told of already, with its error if it has one. So is one whose words
+    # changed with the upload ("Replace Cover Letter", the file's name in the label): the letter of this very visit was taken for an old one. Of
+    # several boxes with the same words ("Additional document" three times over) each counts for itself
+    told = {(q["label"], q.get("nth") or 0) for q in qa if q["kind"] == "file"}
+    for f, at in boxes:
+        if not f.get("label") or at in told or not (name := shown_file(f.get("value"))) or (f["label"], name) in put:  # one box may have two inputs
+            continue
+        if (mine := next((k for k, names in moved.items() if name in names and _same_box(k[0], f["label"], name)), None)):
+            del moved[mine]
+            continue
+        files.append({"label": f["label"], "what": name, "file": name})
     # a review page shows the applicant's own words too: "I have never signed a non-compete … agreement"
     own = " ".join(" ".join(str(f["value"]).split()) for f in earlier + now if f["kind"] in ("text", "textarea"))
     binds = [b for b in dict.fromkeys([*ctx.binds, *_binding_text(page, snap, ctx, adapter)]) if b not in own]

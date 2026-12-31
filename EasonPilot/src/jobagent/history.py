@@ -81,7 +81,8 @@ _SAME = {"schonfeld strategic advisors": "schonfeld", "verition fund management"
          "nexus cognitive technologies": "nexus cognitive", "rpm international": "carboline", "integra fec": "integrafec",
          "midwest bank centre": "midwest bankcentre", "precision medicine group": "precision aq",
          "general dynamics information technology": "gdit",
-         "port authority of ny nj": "port authority ny nj"}
+         "port authority of ny nj": "port authority ny nj",
+         "akuna capital university": "akuna capital"}  # the same careers page: one of its two waiting jobs has this name in jobs.db
 
 
 def company_key(name: str) -> str:

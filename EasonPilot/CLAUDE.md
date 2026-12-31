@@ -63,7 +63,7 @@ Optional settings added in this version, described in `config/*.example.yaml`:
 
 ## Known issues
 
-- **What was tested**: about 1,950 real submissions on macOS only: Workday 772, Greenhouse 390, SuccessFactors 180, Ashby 174, Paylocity 88, Paycor 68, BambooHR 50 (the person clicks), Breezy 28, ApplicantPro 26, Oracle 25, Cornerstone 25, Avature 24, Dayforce 21, Taleo 14, ClearCompany 13, Teamtailor 11, Pinpoint 10, ApplicantStack 5, Crelate 3, Trakstar 3, Phenom 2, and one each on JazzHR and Recruiterflow. Lever hasn't completed a form. eightfold: one sent (Plexus) and its page never said whether it was taken. Linux and `daily` are untested in this version. Tell the user this before a first real submission.
+- **What was tested**: about 1,975 real submissions on macOS only: Workday 772, Greenhouse 390, SuccessFactors 180, Ashby 174, Paylocity 88, Paycor 68, BambooHR 50 (the person clicks), Breezy 28, ApplicantPro 26, Oracle 25, Cornerstone 25, Avature 24, Dayforce 21, Taleo 14, ClearCompany 13, Teamtailor 11, Pinpoint 10, ApplicantStack 5, Crelate 3, Trakstar 3, Phenom 2, and one each on JazzHR and Recruiterflow. Lever hasn't completed a form. eightfold: one sent (Plexus) and its page never said whether it was taken. Linux and `daily` are untested in this version. Tell the user this before a first real submission.
 - **Ashby required questions** are recognised from the class on the question's title (`ashbyRequired` in `extract.js`), so if Ashby renames it they would look optional again. Compare the form with the review before submitting. Required consents (privacy, arbitration, "I certify") are ticked by the planner: read them out to the user first. A required attachment other than the resume or transcript stops the job for the user.
 - **One resume:** `resume parse` writes only `SDE.yaml`, but data and analyst jobs read `AIE.yaml`. Without it, extra work entries created by Workday stay in the form. Run the `--kind AIE` command above.
 - **Resume without dates:** the parse fails and saves nothing. Ask the user for the dates; don't invent them.
@@ -160,6 +160,9 @@ Optional settings added in this version, described in `config/*.example.yaml`:
 - **A chat window over the button** is hidden on that page and never clicked (`adapters.close_cover`). A window with a question, a code, a login or "Are you sure?" stays, and the job stops as before.
 - **Oracle's shared address `noreply@oracle.com`** counts for verification codes like `no-reply@`, by time only: within 25 seconds of the click, DMARC passed, and neither is used when two differ.
 - **An online test is known by its button** ("Take Assessment", `inlineAssessmentButton`), because BrightView's bar of steps has no names. The draft is kept and the test left to the person.
+- **An employer whose own form says it sponsors** is marked in `config/answers.yaml` with `offers_sponsorship: true` beside its `company`; `answers.job_profile` then answers as for a posting that offers sponsorship. The mark counts for that one employer.
+- **"Without sponsorship for at least the next 4 years"** counts as "on an ongoing basis": No (`answers._for_good`, four years and more). Two or three years stay with the ordinary rules, since OPT with STEM may cover them.
+- **Files that were already on the form** are told to the final reviewer even when the field was not read while filling. An old cover letter in such a box therefore stops the job.
 - **One employer under two names**: a Greenhouse job on the employer's own site (`?gh_jid=`) counts by that site. Lucid Motors got a sixth application that way.
 
 When you fix one of these, add a test in `tests/`, and update this list and "Known issues" in both READMEs.

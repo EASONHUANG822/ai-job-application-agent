@@ -82,7 +82,7 @@ def test_the_last_check_sees_the_letter_even_when_the_page_was_drawn_again(page,
     show(page)
     fill(page, ctx)
     del ctx.qa[:]  # what _fill_step does when the site has drawn the page again
-    assert [f["what"] for f in runner._sheet(page, Greenhouse(), ctx, ctx.qa)["files"]] == ["cover_letter"]
+    assert [f["what"] for f in runner._sheet(page, Greenhouse(), ctx, ctx.qa)["files"]] == ["cover_letter", NAME]  # and the resume by the name it shows
 
 
 @pytest.mark.parametrize("label, box", [

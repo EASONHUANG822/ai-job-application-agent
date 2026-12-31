@@ -212,3 +212,14 @@ def test_mentor_can_check_github_before_arguing(gh, b, adb, cases, monkeypatch):
     n = mentor.battle(b, adb, cases, "先修哪个", "我要先修 Jobvite", llm)
     assert [t["who"] for t in cases.talk(n)] == [mentor.SCOUT, mentor.MENTOR, mentor.CLAUDE, mentor.MENTOR]
     assert "别人先做 UKG" in llm.asked[1][1] and "我要先修 Jobvite" not in llm.asked[1][1]  # 查完再写的独立立场，照样看不到 CEO 的
+
+
+def test_the_program_that_starts_by_itself_finds_gh_too(tmp_path, monkeypatch):
+    """launchd 的 PATH 里没有 ~/.local/bin。"""
+    monkeypatch.setattr(scout.shutil, "which", lambda name: None)
+    monkeypatch.setattr(scout.Path, "home", lambda: tmp_path)
+    there = tmp_path / ".local/bin/gh"
+    there.parent.mkdir(parents=True), there.write_text("")
+    assert scout._gh() == str(there)
+    monkeypatch.setattr(scout.shutil, "which", lambda name: "/x/gh")
+    assert scout._gh() == "/x/gh"

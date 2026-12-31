@@ -218,7 +218,26 @@ _NAMES_PERMIT = re.compile(r"(?i)\b(need|requir)\w*\b[^?.]{0,60}\bwork (authori[
 _CAN_WORK = re.compile(r"(?i)\b(can|could|able to|ability to|right to|eligible to|allowed to|permitted to)\b(?! not)[^?.]{0,40}\bwork\b(?:[^?.]|\bu\.\s?s\.(\s?a\.)?){0,80}?\bwithout\b")
 # "Candidates must be able to work here without sponsorship. Will you require sponsorship?": the question is the second one
 _ASKS_NEED = re.compile(r"(?i)\b(need|requir)\w*\b[^?.]{0,60}sponsor")
+# or for years: "proof of eligibility to work in the United States without sponsorship, for at least the next 4 years" asks the same as "ongoing" of a student: No. One year is within what OPT gives, and stays with the rules below
 _FOR_GOOD = re.compile(r"(?i)\bongoing\b")
+_FOR_YEARS = re.compile(r"(?i)\b(?:for (?:a (?:minimum |total )?(?:period |term )?of )?(?:at least |a minimum of |more than |over )?(?:the )?((?:next |coming |following )?)|"
+                        r"(?:over|during|within|in|throughout|through) (?:at least )?the ((?:next|coming|following) )(?:at least )?)"
+                        r"(?:[4-9]|[1-9]\d|four|five|six|seven|eight|nine|ten)(?: ?\(\d+\))?(?: ?(?:-|–|to|or) ?\d{1,2})?(?: or more| ?\+)? years\b")
+# years of something else: "and have you worked in retail for 5 years", "… been enrolled for 4 years"
+_YEARS_OF = re.compile(r"(?i)\b(?:have you|has|had|been|worked|lived|resided|studied|enrolled|experience|lasts?|runs?|business|licen[cs]ed?|held|served)\b(?:(?!sponsor)[^?.;])*$")
+
+
+def _for_good(label: str) -> bool:
+    """On an ongoing basis, or for four years and more. "We have been in business for 10 years" in the next sentence, or years at school or
+    in a job, are none of it; "This must be so for the next 4 years" is."""
+    if _FOR_GOOD.search(label):
+        return True
+    for s in re.split(r"(?<=[.?!;])(?<!\bU\.S\.)(?<!\bU\. S\.)\s+", re.sub(r"\([^()]{20,}\)", " ", label)):
+        if any((_WITHOUT_SPONSOR.search(s) or m[1] or m[2]) and not _YEARS_OF.search(s[:m.start()]) for m in _FOR_YEARS.finditer(s)):
+            return True
+    return False
+
+
 # An employer: "Are you currently on a sponsored visa or temporary work authorization?" asks where they stand, not what they need
 _ON_TEMPORARY = re.compile(
     r"(?i)^\W*are you (currently |presently |now )?(on|in|under|working (on|under)) (an? )?(sponsored( \w+)? visa or (an? )?temporary( \w+)? (visa|(work )?authori[sz]ation|status)"
@@ -514,11 +533,20 @@ def job_profile(profile: dict, row) -> dict:
     offers sponsorship is one the applicant would stay with after graduation: needed later, not for the internship."""
     wa = profile.get("work_authorization") or {}
     if not wa.get("requires_sponsorship_if_offered") or row is None or "screen_json" not in row.keys() \
-            or not json.loads(row["screen_json"] or "{}").get("sponsorship_offer"):
+            or not (json.loads(row["screen_json"] or "{}").get("sponsorship_offer") or _form_offers_it(dict(row).get("company") or "")):
         return profile
     return {**profile, "work_authorization": {
         **wa, "requires_sponsorship_now_or_future": True, "requires_sponsorship_now": False,
         "notes": wa.get("notes_if_offered") or "This employer offers sponsorship: none needed for the internship (F-1, CPT), needed later"}}
+
+
+def _form_offers_it(company: str) -> bool:
+    """The posting is silent, but this employer's own form says it sponsors: an answers.yaml entry for that one `company` with
+    `offers_sponsorship: true`. Akuna's "sponsors qualified candidates … STEM OPT, H-1B" stands under the question itself, and the
+    applicant's Yes there was taken for a mistake."""
+    from ..history import company_key
+    own = company_key(company)
+    return bool(own) and any(e.get("offers_sponsorship") is True and company_key(e.get("company") or "") == own for e in _entries())
 
 
 # Farm Credit: "authorized to work in the U.S. (OPT, CPT, or other) without employer sponsorship": CPT is the permit here
@@ -2671,7 +2699,7 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
     can = not _AUTHORIZED.search(label) and _CAN_WORK.search(label) and not _ASKS_NEED.search(_WITHOUT_SPONSOR.sub("", label))
     turned = _WITHOUT_SPONSOR.search(label) and (_AUTHORIZED.search(label) or can)
     if turned and can:
-        if _ANY_EMPLOYER.search(label) or _PERMANENT.search(label) or _FOR_GOOD.search(label):
+        if _ANY_EMPLOYER.search(label) or _PERMANENT.search(label) or _for_good(label):
             return f"{label[:300]} → {value}" if first == "yes" else None  # for any employer, for good: No, with or without sponsorship
         if not (wa["requires_sponsorship_now_or_future"] or named):
             return f"{label[:300]} → {value}" if first == "no" else None  # none needed: Yes, they can
