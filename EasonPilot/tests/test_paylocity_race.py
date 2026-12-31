@@ -37,3 +37,25 @@ def test_a_label_of_something_else_is_left_alone(page):
     page.set_content('''<label for="city">City</label><div type="dropdown-wrapper"><div><div>Select an Item</div>
         <input aria-autocomplete="list" id="x" type="text"></div></div><input id="city">''')
     assert [f["label"] for f in snapshot(page).fields].count("City") == 1
+
+
+def test_a_job_that_was_taken_down_is_closed_not_a_missing_form(page):
+    """Paylocity leads it to /JobNotFound: the job was left to the applicant as one to be sent by hand."""
+    from jobagent.apply.adapters import Adapter, Skip
+    base = "https://recruiting.paylocity.com/Recruiting/Jobs/"
+
+    def show(route):
+        if route.request.url == base + "Details/1/acme":
+            return route.fulfill(status=302, headers={"location": base + "JobNotFound"})
+        route.fulfill(content_type="text/html", body="<h1>Sorry</h1><a href='#'>See all openings</a>" if "NotFound" in route.request.url else "<h1>Data Intern</h1><button>Apply</button>")
+    page.route("https://recruiting.paylocity.com/**", show)
+    try:
+        with pytest.raises(Skip, match="岗位已关闭"):
+            Adapter().open(page, {"url": base + "Details/1/acme"}, None, snapshot)
+        page.goto(base + "Details/2/acme")
+        assert not Adapter().is_closed(snapshot(page))
+    finally:
+        page.unroute("https://recruiting.paylocity.com/**")
+    for path, closed in (("https://x.com/careers/job-expired", True), ("https://x.com/JobNotFound?id=3", True), ("https://x.com/jobs/closed-loop-engineer-intern", False), ("https://x.com/jobs/1", False),
+                         ("https://x.com/job-closed/apply", False)):
+        assert bool(adapters._CLOSED_AT.search(adapters.urlsplit(path).path)) is closed, path

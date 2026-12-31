@@ -248,8 +248,11 @@ def check(job: dict, row, sheet: dict, llm=None) -> tuple[list[str], list[str]]:
     """返回（必须停下的问题，只是提醒的）。job：总表里的岗位；row：EasonPilot 里的同一个；sheet：填好的整份申请。"""
     profile = answers.job_profile(config.profile(), row)
     # 和填表时用同一个数：招聘里写的区间取中间；公司网页上没读到的，看总表里存的正文
-    if pay := answers.posted_pay(sheet.get("posting") or "") or answers.posted_pay(job.get("jd") or ""):
+    page, filed = sheet.get("posting") or "", answers.posted_pay(job.get("jd") or "")
+    if pay := answers.job_pay(page, job.get("jd") or ""):
         profile = {**profile, "posted_pay": pay}
+    # 填表按网页今天写的填，核对只看得到存的正文，数不一样就会否决：把网页上写钱的那几行也给它看
+    today = f"The employer's page today, which is newer than the posting below, says about pay:\n{answers.pay_lines(page)}" if pay and filed and pay != filed else ""
     expected = runner.resolve_file(profile, row, "resume", "")
     if stop := check_files(sheet["files"], expected.name):
         return stop, []
@@ -264,6 +267,7 @@ def check(job: dict, row, sheet: dict, llm=None) -> tuple[list[str], list[str]]:
     parts = [f"Job to apply for: {job['company']} — {job['title']} ({job['location']})\n{job['url']}",
              answers.applied_fact((row["company"] if row else "") or job["company"]),  # 投过的才答“投过”，这里看不到记录就会当成编的
              answers.pay_here(profile),
+             today,
              "Resume uploaded with this form:\n" + audit._resume_summary(row),
              f"<posting>\n{job['jd'][:20000] or '(the posting could not be read)'}\n</posting>",
              f"Page: {sheet['page_title']} — {sheet['url']}" if sheet.get("url") else "",

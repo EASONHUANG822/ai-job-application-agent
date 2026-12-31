@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import math
 import re
@@ -25,6 +26,8 @@ from ..resume import description, details, knowledge, job_title
 from ..resume import structured as structured_resume
 from . import resume_fill
 from .forms import _MAJOR_LABEL, CHOICE_KINDS, PAST_EVENT, TEXT_KINDS, _tenant, asks_school, best_option, heard_option, is_empty, major_pick, norm, own_site_option, school_named
+
+log = logging.getLogger("jobagent")
 
 UNKNOWN, OPEN_ENDED = "__UNKNOWN__", "__OPEN_ENDED__"
 
@@ -280,11 +283,48 @@ def _whose_pay(posting: str, last: int, start: int) -> str:
     return pieces[-1] if pieces else ""
 
 
+# "$2 3.00 - $ 30.00": the description on file was put together from pieces of bold and plain text. Never "$2 300.00"
+_SPLIT_FIGURE = re.compile(r"\$\s?(\d) (\d\.\d\d)(?!\d)")
+
+
 def posted_pay(posting: str) -> dict:
     """The middle of the pay a posting states, rounded up, {"amount": "24", "per": "hour"}, or {}.
     By the hour if it gives both. A single figure stays as it is; between several, the middle of the lowest and the highest;
     with a pay for each degree, the master's."""
-    posting = posting or ""
+    if not (said := _pay_stated(posting)):
+        return {}
+    per, low, high, _ = said
+    step = {"hour": 1, "year": 100}[per]
+    middle = low if low == high else math.ceil((low + high) / 2 / step) * step
+    return {"amount": f"{middle:.2f}".removesuffix(".00"), "per": per}
+
+
+def job_pay(page: str, on_file: str) -> dict:
+    """The pay to name for a job, from the employer's page as it is today and from the description on file. The page goes first: it
+    may have changed since. But when the very range of the description still stands on it, whatever else was read there is about
+    something else: Ocean Spray's page came out at $40 an hour for an intern paid "$23.00 - $30.00", and the last
+    check, which reads the description, refused the salary range picked for it. A pay the page names for master's students stays."""
+    here, filed = _pay_stated(page), _pay_stated(on_file)
+    if here and filed and here[:3] != filed[:3] and filed[1] != filed[2] and (filed[3] or not here[3]) and (filed[0] == here[0] or filed[0] == "hour") \
+            and not {filed[1], filed[2]} & {float(x.replace(",", "")) for x in _PAST_PAY.findall(_SPLIT_FIGURE.sub(r"$\1\2", page)) if x.strip(",")}:
+        figures = {float(x.replace(",", "")) for pair in _FIGURES.findall(_SPLIT_FIGURE.sub(r"$\1\2", page)) for x in pair if x.strip(",")}
+        if {filed[1], filed[2]} <= figures:
+            return posted_pay(on_file)
+    return posted_pay(page) or posted_pay(on_file)
+
+
+_PAST_PAY = re.compile(r"(?i)\b(?:previous(?:ly)?|former(?:ly)?|was|were|used to be|old|prior|until \w+|up from|raised from|increased from)\b[^.\n$]{0,30}\$\s?(\d[\d,]*(?:\.\d+)?)")
+_FIGURES = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)|(?:-|–|—|\bto\b)\s*(\d[\d,]*(?:\.\d+)?)")
+
+
+def pay_lines(posting: str) -> str:
+    """What a posting says about money, for whoever has to judge between two copies of it."""
+    return "\n".join(line.strip()[:240] for line in (posting or "").splitlines() if re.search(r"\$\s?\d", line))[:900]
+
+
+def _pay_stated(posting: str) -> tuple[str, float, float, bool] | None:
+    """("hour" or "year", the lowest, the highest, whether it is named for master's students) of the pay a posting states, or None."""
+    posting = _SPLIT_FIGURE.sub(r"$\1\2", posting or "")
     found: dict[str, list[tuple[float, str]]] = {"hour": [], "year": []}
     for rx in _PAID:
         if any(found.values()):
@@ -322,11 +362,10 @@ def posted_pay(posting: str) -> dict:
                         found[per] += [(low, who), (high, who)]
     per = next((p for p, amounts in found.items() if amounts), None)
     if not per:
-        return {}
-    amounts = [v for v, who in found[per] if _MASTERS.search(who)] or [v for v, _ in found[per]]
-    low, high, step = min(amounts), max(amounts), {"hour": 1, "year": 100}[per]
-    middle = low if low == high else math.ceil((low + high) / 2 / step) * step
-    return {"amount": f"{middle:.2f}".removesuffix(".00"), "per": per}
+        return None
+    masters = [v for v, who in found[per] if _MASTERS.search(who)]
+    amounts = masters or [v for v, _ in found[per]]
+    return per, min(amounts), max(amounts), bool(masters)
 
 
 def expected_pay(profile: dict) -> dict:
@@ -442,6 +481,11 @@ _STATUS_THEN_NEED = re.compile(
                                r"\bpetitions? on behalf of (?:an |any )?(?:individual|person|employee|worker|candidate|applicant)s? in (?:[a-z]{1,2}-?\d[a-z]?\b[\s,/]*(?:(?:or|and) )?){1,9}|"
                                # Snap: 'Candidates in F1 OPT/CPT status should answer "Yes" … when they anticipate they will require sponsorship to continue employment beyond their OPT/CPT status'
                                r"\b(f[- ]?1|opt|cpt)\b[^.?]{0,60}\bshould (?:answer|select|choose) \W?yes\b[^.?]{0,30}\b(?:when|if|only if) (?:they|you) (?:anticipate|expect|believe|think)\b[^.?]{0,20}\b(?:they|you) (?:will|would|may) (?:require|need) (?:(?!(?:f1|opt|cpt|student)\b)\w+ ){0,2}sponsorship\b[^.?]{0,60}\b(?:beyond|after|past) (?:their|your|the) (?:(?:f[- ]?1|opt|cpt)\b[/ ]?)+(?:status|period|employment authori[sz]ation)?|"
+                               # Republic Services: "Individuals working pursuant to F-1 OPT/STEM OPT/CPT and planning to ask for employment sponsorship in the future should
+                               # answer “Yes.”": both at once and about later. "F-1 OPT/CPT should answer Yes", or "… or planning to …", counts F-1 itself and stays
+                               r"\b(?:f[- ]?1|opt|cpt)\b(?:[\s,/()]*(?:(?:or|and) )?(?:stem|f[- ]?1|opt|cpt|visas?|status|(?:work |employment )?authori[sz]ation)\b)*[\s,)]*\b(?:and|but|who)(?: who)?(?: are| is)?(?: currently)? "
+                               r"(?:plan(?:ning|s)?|intend(?:ing|s)?|expect(?:ing|s)?) to (?:ask for|seek|request|apply for|need|require|pursue) (?:(?!(?:f|opt|cpt|student|stem|or|and)\b)[\w'’-]+ ){0,3}sponsorship "
+                               r"(?:in the future|later(?: on)?|at a later (?:date|time|point))\W{1,3}(?:should|must|need to|please) (?:answer|select|choose|respond|indicate|check) \W{0,3}yes\b|"
                                r"\b(f[- ]?1|opt|cpt)\b[^?]{0,140}\b(but will (require|need)|in the future will (require|need)|will be seeking)\b[^?]{0,60}\bsponsor|"
                                # An employer: "even if you currently have U.S. employment authorization (for example, through F-1 … (OPT) or … (CPT)), you will require sponsorship in the future"
                                r"\beven if you currently (have|hold)\b(?:(?!sponsor)[^?]){0,120}\b(f[- ]?1|opt|cpt)\b(?:(?!sponsor|\bor (?:you|if)\b)[^?]){0,60}\byou will (require|need) ((employment |work )?visa |employer |company |employment )?sponsorship in the future\b|"
@@ -1867,13 +1911,25 @@ _HOW_WELL = [(None, r"\b(non|less than)\b"), (0, r"\bnot\b|unspecified"), (3, r"
              (3, r"intermediate|limited|conversational|moderate|working|average|\bfair\b"), (1, r"beginner|elementary|basic|classroom|novice|none|\bno\b|\bpoor\b")]
 
 
+# a word outside _HOW_WELL that may stand above "fluent"
+_MAYBE_HIGHER = re.compile(r"\b(superior|distinguished|near|high(ly|est|er)?|very|strong|outstanding|exceptional|superb|complete|total|first|c ?[12]|level|other|perfect|master|academic|business|technical|full|primary|maternal|materna|mutter\w*|home|heritage|top|best|great|ideal|ultimate|elite|interpret\w*|translat\w*)\b|\d")
+
+
 def _level(options: list[str], wanted: str) -> str | None:
     """The option for "highest", or for "advanced": one step below the highest, but never under advanced. None when the list
     can't be put in order."""
     rank = lambda o: next((n for n, words in _HOW_WELL if re.search(words, norm(o))), None)  # noqa: E731
     real = list(dict.fromkeys(o for o in options if not _PLACEHOLDER.match(o)))  # two languages' lists read as one
-    if len(real) < 2 or any(rank(o) is None for o in real):
+    if len(real) < 2:
         return None
+    if odd := [o for o in real if rank(o) is None]:
+        # one word that isn't known ("Beginning", "Minimal", "Some") left the whole list to the LLM, which gave the native language "Advanced" with
+        # "Fluent" in the list. It is no matter while the top of the list is one of the words for it
+        known = sorted((o for o in real if rank(o) is not None), key=rank)
+        if len(known) < 2 or any(_MAYBE_HIGHER.search(norm(o)) or re.search(r"[^\W\d_a-zA-Z]", o) for o in odd) or rank(known[-1]) < 5 or rank(known[-2]) in (rank(known[-1]), *range(4)):
+            log.info("   语言水平排不出高低，交给大模型选：%s", " / ".join(real)[:200])
+            return None
+        return known[-1] if wanted == "highest" else known[-2]
     number = {o: int(m[0]) for o in real if (m := re.match(r"\d+", norm(o)))}
     by_word = sorted(real, key=rank)
     if len(set(number.values())) == len(real) and [rank(o) for o in sorted(real, key=number.get)] == [rank(o) for o in by_word]:
@@ -2040,6 +2096,32 @@ def _question_before(f: dict, page: list[dict], answered: dict, asked_now: set) 
         return None
     value = answered.get(above[0]["id"], above[0].get("value"))
     return {"question": (above[0].get("label") or "")[-600:], "answer": value} if value not in ("", None, [], UNKNOWN) else None
+
+
+def _right_above(f: dict, page: list[dict], answered: dict, asked_now: set) -> list[dict]:
+    """What stands right above a box whose few words don't say whose they are, when that was answered in an earlier round. Melotech's form
+ brings up "End year" once "Do you still work here?" is No: asked alone, with the second school's boxes beside it, the
+    LLM gave the year of graduation for an internship that had ended. [] when the box above is asked in the same call: it is seen there."""
+    if _ENTRY_LABEL.match(label := norm(f.get("label") or "")) or not 0 < len(label.split()) <= 4:  # "Work Experience 1 — From" says it
+        return []
+    i = next((i for i, o in enumerate(page) if o["id"] == f["id"]), 0)
+    while i and page[i - 1]["id"] in asked_now and _OF_AN_ENTRY.search(page[i - 1].get("label") or ""):
+        i -= 1  # "End month", asked with it: what stands above that stands above both
+    if not i or page[i - 1]["id"] in asked_now:
+        return []
+    out = []
+    for o in reversed(page[max(0, i - 4):i]):
+        value = answered.get(o["id"], o.get("value"))
+        if o["id"] in asked_now or o["kind"] == "file":
+            break
+        if value not in ("", None, [], UNKNOWN):
+            out.append({"question": (o.get("label") or "")[-120:], "answer": value[:80] if isinstance(value, str) else value})
+    return out[::-1]
+
+
+def _labels_above(f: dict, page: list[dict]) -> list[str]:
+    i = next((i for i, o in enumerate(page) if o["id"] == f["id"]), 0)
+    return [norm(o.get("label") or "") for o in page[max(0, i - 4):i]]
 
 
 _WORK_COMPANY = re.compile(r"^work experience (\d+) (company|company name|employer)$")
@@ -2406,6 +2488,9 @@ _PLACEHOLDER = re.compile(r"(?i)^\s*((please )?(select|choose)( (one|an? option|
 _OTHER_FOLLOWUP = re.compile(r"(?i)^if you (selected|answered|chose|picked)\W{0,3}other\b")
 
 
+# "Street Address Line 1: (No P.O. Box)" is the plain line 1: the remark behind it kept the rule off, and the LLM wrote the apartment
+# there as well as in line 2
+_NO_BOX = re.compile(r"(?<=\w) (please )?(no|not an?|do not (use|enter|give)( an?)?|cannot be an?|excluding|must not be an?) (p ?o|post(al)? office) box(es)?( (address(es)?|please|allowed|accepted|numbers?))*$")
 _ADDRESS_1 = re.compile(r"^(street )?address line 1$|^(street )?address 1$|^street address$|^street$")
 # the street alone only when the apartment has a box of its own: "Current Home Address" above "Address Line 2"
 _HOME_ADDRESS = re.compile(r"^((current|present|permanent|home|mailing|residential|street) )*address$")
@@ -2428,16 +2513,17 @@ def _own_address(fields: list[dict], profile: dict, page: list[dict] | None = No
     gets the apartment in line 1; a saved draft's shorter address is replaced, not taken as already right. A box that
     suggests addresses while one types is a text box too: left to the LLM, the apartment stood in both lines."""
     a, out = profile["contact"]["address"], {}
-    text = [(f, norm(f.get("label", ""))) for f in fields if f["kind"] in _TEXTUAL or f["kind"] == "combobox" and f.get("editable")]
+    plain = lambda f: _NO_BOX.sub("", norm(f.get("label", "")))  # noqa: E731
+    text = [(f, plain(f)) for f in fields if f["kind"] in _TEXTUAL or f["kind"] == "combobox" and f.get("editable")]
     if (line2 := a.get("line2")):
         second = [f for f, label in text if _ADDRESS_2.search(label)]
         # its own box may have been filled in already, on an earlier pass over this page (Paylocity)
-        own_box = second or any(_ADDRESS_2.search(norm(f.get("label", ""))) for f in page or [])
+        own_box = second or any(_ADDRESS_2.search(plain(f)) for f in page or [])
         street = a["street"] if own_box else f"{a['street']}, {line2}"
         out |= {f["id"]: Item(f, line2, "fact") for f in second}
         out |= {f["id"]: Item(f, street, "fact") for f, label in text if _ADDRESS_1.search(label)}
         # only the first one with the apartment's box right below it: further down, "Address" is an employer's or a contact's
-        every = [norm(f.get("label", "")) for f in page or fields]
+        every = [plain(f) for f in page or fields]
         at = next((i for i, label in enumerate(every[:-1]) if _HOME_ADDRESS.search(label) and _ADDRESS_2.search(every[i + 1])), None)
         if at is not None and not any(_HOME_ADDRESS.search(label) or _ADDRESS_1.search(label) for label in every[:at]):
             out |= {f["id"]: Item(f, street, "fact") for f, _ in text if f["id"] == (page or fields)[at]["id"]}
@@ -2629,7 +2715,8 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
             if not is_empty(f) and isinstance(f["value"], str) and isinstance(value, str) and \
                     (norm(f["value"]) == norm(value) or best_option(value, [f["value"]], fuzzy=False)
                      and not (f["kind"] in TEXT_KINDS and (re.search(r"(?i)\bminor\W*$", f.get("label") or "")  # "Computer Science, Micro-": cut off (Dayforce)
-                                                           or norm(f["value"]) in _NO_NAME))):  # all that Mission Pet Health's site read of the school
+                                                           or norm(f["value"]) in _NO_NAME)  # all that Mission Pet Health's site read of the school
+                              or f["kind"] in CHOICE_KINDS and major_pick(f, value, [f["value"]]) == (True, None))):  # "Mathematics and Statistics" (see other_subject)
                 out.kept.append(Item(f, f["value"], "resume-data"))
                 continue  # already holds it (e.g. Workday's own resume parsing got it right)
             if f["kind"] == "checkbox_single" and bool(f.get("value")) == bool(value):
@@ -2660,6 +2747,8 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
         for f in ask:  # "Please Specify" under two questions of one form: two answers
             if (last := _question_before(f, page or fields, settled, set())):
                 keys[f["id"]] += (json.dumps(last, ensure_ascii=False),)
+            if _OF_AN_ENTRY.search(f.get("label") or ""):  # "End year" of another school or job: another answer, also when all its boxes are asked at once
+                keys[f["id"]] += (json.dumps(_right_above(f, page or fields, settled, {n["id"] for n in ask}) or _labels_above(f, page or fields), ensure_ascii=False),)
         alike = Counter((f["kind"], f.get("label")) for f in page or fields)
         shared_keys = {f["id"]: json.dumps([_shared_version(f, profile, str(resume_pdf), kind), *_shared_part(f, keys[f["id"]])], ensure_ascii=False)
                        for f in ask if _shareable(f) and alike[f["kind"], f.get("label")] < 2}  # which of several it is, only this page tells
@@ -2679,6 +2768,9 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
             for d, f in zip(asked, new):
                 if (last := _question_before(f, page or fields, answered, {n["id"] for n in new})):
                     d["question_before"] = last
+                # says itself what it is: a line about it in SYSTEM would have every answer kept for other jobs asked again (_shared_version)
+                elif (last := _right_above(f, page or fields, answered, {n["id"] for n in new})):  # "If yes, please explain" has its question already
+                    d["boxes_right_above_this_one_on_the_form"] = last
             title = "\n".join(x for x in (row["title"], place_here(profile), pay_here(profile)) if x)  # not in USER itself: kept answers go by its text (_shared_version)
             user = USER.format(company=row["company"], title=title, fields=json.dumps(asked, ensure_ascii=False, indent=1))
             writes = any(f["kind"] == "textarea" for f in new)  # an essay gets the usual thinking

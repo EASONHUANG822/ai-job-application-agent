@@ -35,7 +35,7 @@ from ..resume import default_kind
 from ..rules import blocked_company, csv_category, too_old
 from . import accounts, answers, audit, cover_letter, forms, pause, person, reuse, timing
 from .adapters import (EDU_SCHOOL, OTHER_SCHOOL, Adapter, Blocked, Failed, Skip, Stalled, Unconfirmed, Walled, adapter_for, already_applied_reason, click_button,
-                       close_cookie_window, home_page, looks_like_application, page_lines, press_through, settle)
+                       close_cookie_window, home_page, looks_like_application, name_unlisted_school, page_lines, press_through, settle)
 from .adapters import refused as _refused
 from .browser import BrowserSession, bring_forward
 from .mail import Mailbox
@@ -759,7 +759,7 @@ def _final_audit(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, shot
             shot("before-submit")
             raise Failed(f"提交前总核对没完成（{type(e).__name__}: {str(e)[:120]}），没有提交") from e
         # a field re-entered as asked that still shows the same value: that is the closest the site offers
-        found = [p for p in found if (forms.norm(p.field), p.shown) not in ctx.audit_settled or p.fix is None]
+        found = [p for p in found if (forms.norm(p.field), p.shown) not in ctx.audit_settled or p.fix is None or p.source == "major"]
         if not found:
             log.info("   🔎 提交前总核对通过")
             return held
@@ -1448,6 +1448,11 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
             with contextlib.suppress(PlaywrightError):
                 page.wait_for_timeout(SEEN)  # the confirmation is his to see before the window goes
         return out
+    except Failed:
+        if his:
+            with contextlib.suppress(PlaywrightError):
+                page.wait_for_timeout(SEEN)  # so is what the site has against it
+        raise
     finally:
         person.leave(ctx)
 
@@ -1519,11 +1524,25 @@ _WATCH = """(words) => {
 _COUNT_ANEW = "() => { if (window.__jaPress) window.__jaPress.sent = window.__jaPress.any = 0; }"
 
 
-def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net, what: str, sent: int, arrived, maybe: bool = False) -> list[dict]:
+def _shut(page: Page) -> None:
+    """He may press Submit, or choose the last picture, in this very moment: nothing leaves from here on, an attempt counts as sent."""
+    with contextlib.suppress(PlaywrightError):
+        page.route("**/*", lambda r: r.abort())
+        page.wait_for_timeout(500)
+
+
+# Cloudflare's box is mostly answered without anybody, and again whenever its answer has run out: no sign that he is there
+_BY_ITSELF = "() => !!document.querySelector('[name=\"cf-turnstile-response\"]')"
+
+
+def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net, what: str, sent: int, arrived, maybe: bool = False, again: bool = False) -> list[dict]:
     """The window comes forward and stays. Returns once he has pressed Submit, or another page has come: the boxes as they stood just before.
-    He may tick the box first, solve pictures, correct a line: nothing on the page is touched meanwhile. `sent`: what the page had sent when his turn began. `maybe`: an
-    earlier press of his may have sent the application."""
-    touched, box, lost, polled = False, "", 0, sent
+    He may tick the box first, solve pictures, correct a line: nothing on the page is touched meanwhile, and the time runs from the last thing
+    he did. `sent`: what the page had sent when his turn began. `maybe`: an earlier press of his may have sent the application. `again`: he has
+    pressed it before and the form is still there. Only a window in which he did nothing at all means that he isn't there: Cicero's
+    he had pressed, the site didn't take it, and the three windows behind it were put back unseen."""
+    touched, box, lost, polled, did = False, "", 0, sent, 0
+    here = by_itself = longer = False  # `here`: he did something; `touched`: something was done, by whomever, that may have sent it
 
     def nothing_left(why: str) -> Exception:
         # Without a click or a key on the page nothing he did can have sent it. What went out since the last look counts too: he can press
@@ -1531,10 +1550,23 @@ def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net,
         return Unconfirmed(f"{why}，但窗口里有人动过、网页也发出过东西，不确定有没有提交：先查邮箱") \
             if maybe or touched and _went_out(net.sent[sent:]) or _went_out(net.sent[polled:]) else Blocked(f"{why}，申请没有提交；这份要你本人点（我是真人、提交）")  # these words put it on the list of 找岗位/together.py again
 
+    def shut() -> None:
+        nonlocal touched, here, polled
+        _shut(page)
+        try:
+            seen = page.evaluate("() => window.__jaPress || null")
+        except PlaywrightError:
+            seen = None
+        here = here or seen is None or bool(seen["any"])
+        with contextlib.suppress(PlaywrightError):  # the box stands in a frame of its own: a click on it is not counted, and some forms go out with it
+            touched = touched or box == "open" and forms.snapshot(page, None).captcha_box != "open"
+        touched, polled = touched or here, len(net.sent)
+
     words = " ".join((sub.get("text") or "").split())
     stood = []
     with contextlib.suppress(PlaywrightError):
-        stood = forms.snapshot(page, None).fields
+        first = forms.snapshot(page, None)
+        stood, box, by_itself = first.fields, first.captcha_box, page.evaluate(_BY_ITSELF)
     page.evaluate(_WATCH, words)
     timing.mark("等本人点")
     _call_person(page, what, sub)
@@ -1544,9 +1576,15 @@ def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net,
             page.wait_for_timeout(300)
             now = len(net.sent)
             seen = page.evaluate("() => window.__jaPress || null")
-            touched, polled = touched or bool(seen and seen["any"]), now
+            here = here or bool(seen and seen["any"])
+            touched, polled = touched or here, now
             if seen is None or seen["sent"]:
                 break
+            if person.was_away(ctx):  # he said "stop"
+                shut()
+                raise nothing_left("你说了先停，窗口收起来了")
+            if seen["any"] != did:
+                did, end = seen["any"], max(end, time.time() + PERSON_WAIT)
             snap = forms.snapshot(page, None)
             if arrived(snap):
                 break
@@ -1557,21 +1595,18 @@ def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net,
             time.sleep(0.3)
             continue  # the next page is on its way
         if snap.captcha_box != box:
-            touched = touched or (box, snap.captcha_box) == ("open", "done")  # some forms go out by themselves once the box is ticked
+            ticked = (box, snap.captcha_box) == ("open", "done")
+            touched, here = touched or ticked, here or ticked and not by_itself  # some forms go out by themselves once the box is ticked
             box = snap.captcha_box
-            if box == "done":
-                end = max(end, time.time() + PERSON_WAIT)
+            if box == "done" and not (by_itself and longer):
+                longer, end = True, max(end, time.time() + PERSON_WAIT)
     else:
-        with contextlib.suppress(PlaywrightError):  # he may press it in this very moment: nothing leaves from here on, an attempt counts as sent
-            page.route("**/*", lambda r: r.abort())
-            page.wait_for_timeout(500)
-        try:
-            seen = page.evaluate("() => window.__jaPress || null")
-        except PlaywrightError:
-            seen = None
-        touched, polled = touched or seen is None or bool(seen["any"]), len(net.sent)
+        shut()
+        minutes = max(1, PERSON_WAIT // 60)
+        if here or again:  # 找岗位/together.py goes on with the next window
+            raise nothing_left(("你点过提交，网站把表退了回来，之后" if again else "你动过这个窗口，但") + f" {minutes} 分钟没等到你点提交")
         person.nobody_came()
-        raise nothing_left(f"{max(1, PERSON_WAIT // 60)} 分钟内没有点提交")
+        raise nothing_left(f"{minutes} 分钟内没有点提交")
     person.came()
     return stood
 
@@ -1675,6 +1710,7 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
     code_by_hand = False  # a person is typing the emailed code in the visible window
     mailed = False  # the link the site emailed has been opened
     calls, asked_at = 0, sent  # how often the person was called, and how much the page had sent by then
+    stopped = False  # he said "stop" while a check stood there
     pressed_at = time.time()
     while time.time() < deadline:
         try:
@@ -1747,7 +1783,7 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
                 pressed_at, deadline, waited_for_human = time.time(), time.time() + 30, False
                 continue
             stood = _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 的表还在，不确定交上没有：网页上要是写着已经收到，别再点，直接关掉窗口；没写就再点一次提交" if maybe else
-                        f"{ctx.row['company']} 的表还在，没交上" + (f"（{(no or snap.errors[0])[:60]}）" if no or snap.errors else "") + ("：网站不收简历文件，已经改成贴文字" if pasted else "：看一眼红字") + "，再点一次提交", so_far, arrived, maybe)
+                        f"{ctx.row['company']} 的表还在，没交上" + (f"（{(no or snap.errors[0])[:60]}）" if no or snap.errors else "") + ("：网站不收简历文件，已经改成贴文字" if pasted else "：看一眼红字") + "，再点一次提交", so_far, arrived, maybe, again=True)
             pressed_at, deadline, waited_for_human = time.time(), time.time() + 30, False
             timing.mark("等确认页")
             continue
@@ -1757,6 +1793,10 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
                 if adapter.may_have_sent:
                     raise Unconfirmed("点了提交以后一直停在真人检查，不确定申请有没有发出去：先查邮箱，没有确认信再自己投")
                 raise Blocked("提交时出现人机验证（不会自动处理）：用 --headed 运行可以在窗口里自己完成，或手动投")
+            if getattr(ctx, "person_turn", None) and person.was_away(ctx):
+                asked_at = asked_at if waited_for_human else len(net.sent)
+                waited_for_human = stopped = True
+                break
             if not waited_for_human or getattr(ctx, "person_turn", None) is None and calls < 3:  # the site may ask once more
                 # never solved by the agent: a person completes it in the visible window, then we continue
                 shot("captcha")
@@ -1767,8 +1807,8 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
                         continue
                     raise
                 timing.mark("等本人点")
+                calls, asked_at = calls + 1, len(net.sent)  # before the call: that takes a second or two, and he may be done with it by then
                 _call_person(page, "出现人机验证：请在浏览器窗口里完成它（等待 5 分钟）")
-                calls, asked_at = calls + 1, len(net.sent)
                 waited_for_human, deadline = True, max(deadline, time.time() + 300)
         elif waited_for_human and not needs_code and getattr(ctx, "person_turn", None):
             # Passed, the form goes out at once. A check that is only gone has changed its pictures or run out by itself (two minutes)
@@ -1814,9 +1854,16 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
         _keep_code_page(page, ctx, snap, shots)
         said = f"（页面上的红字：{red}）" if (red := _red_text(snap)) else ""
         raise Unconfirmed(f"点了提交但填写验证码后没看到成功提示，请查邮箱确认{said}")
-    if waited_for_human and (snap and _check_is_up(snap) or not _went_out(net.sent[asked_at:])):
+    if waited_for_human and (snap and _check_is_up(snap, his) or not _went_out(net.sent[asked_at:])):
+        _shut(page)
+        # since the check came up something has gone out all the same: a first round of pictures solved, or the last one just now
+        maybe = maybe or adapter.may_have_sent or bool(_went_out(net.sent[asked_at:]))
+        if his:  # he was there a moment ago, to press Submit: the next window comes
+            why = "你点了提交，网站又弹出真人检查，" + ("你说了先停，窗口收起来了" if stopped else f"{PERSON_WAIT // 60} 分钟没等到它做完")
+            raise Unconfirmed(f"{why}，不确定申请有没有发出去：先查邮箱，没有确认信再自己投") if maybe else \
+                Blocked(f"{why}，申请没有提交；这份要你本人点（我是真人、提交）")
         person.nobody_came()
-        if adapter.may_have_sent:
+        if maybe:
             raise Unconfirmed("点了提交，真人检查 5 分钟内没有完成，不确定申请有没有发出去：先查邮箱，没有确认信再自己投")
         raise Blocked("人机验证 5 分钟内没有完成，申请没有提交，请手动投")
     # passed, and the form went out: no "nothing was sent" from here on
@@ -1889,6 +1936,8 @@ def _person_ticks_box(page: Page, adapter: Adapter, ctx: ApplyContext, shot) -> 
                     return
             except PlaywrightError:
                 break
+            if person.was_away(ctx):
+                raise Blocked(person.STOPPED)
         person.nobody_came()
     raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有点“我是真人”，申请没有提交")
 
@@ -1919,6 +1968,8 @@ def _person_passes_check(page: Page, adapter: Adapter, ctx: ApplyContext, shot) 
                     raise Blocked("网站拒绝访问（不会尝试绕过），请手动投")
             except PlaywrightError:
                 continue  # the page is changing to the one behind the check
+            if person.was_away(ctx):
+                raise Blocked(person.STOPPED)
         else:
             person.nobody_came()
             snap = None
@@ -1930,6 +1981,7 @@ def _person_passes_check(page: Page, adapter: Adapter, ctx: ApplyContext, shot) 
     if adapter.is_closed(snap):
         raise Skip("岗位已关闭或不再接受申请")
     adapter.after_check(page, ctx.row, ctx, forms.snapshot)
+    _settle_pay(ctx)
 
 
 def _applied_through(db_path: Path | None, url: str, own_id: str) -> str:
@@ -1940,6 +1992,18 @@ def _applied_through(db_path: Path | None, url: str, own_id: str) -> str:
     with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
         hit = conn.execute("SELECT id FROM jobs WHERE id = ? AND stage = 'applied'", (jid,)).fetchone()
     return hit[0] if hit else ""
+
+
+def _settle_pay(ctx: ApplyContext) -> None:
+    """Freeman's page is one big form, so nothing of its posting was kept: "Pay Rate: $25 per hour" is in the one on file.
+    The last check settles it the same way (找岗位/final_check.py): both name one figure. Once more when a page behind a human check was read."""
+    on_file = (getattr(ctx, "descriptions", None) or {}).get(dict(ctx.row).get("id")) or ""
+    read = (getattr(ctx, "profile", None) or {}).get("posted_pay")
+    pay = answers.posted_pay(on_file) if not read else answers.job_pay(ctx.posting, on_file) if answers.posted_pay(getattr(ctx, "posting", "") or "") == read else read
+    if pay and pay != read:
+        ctx.profile = {**ctx.profile, "posted_pay": pay}
+    if read and (filed := answers.posted_pay(on_file)) and filed != read:
+        log.info("   招聘网页和存的正文写的工资不一样（%s / %s），按 %s 填。网页上写的：%s", read["amount"], filed["amount"], pay["amount"], answers.pay_lines(ctx.posting)[:300])
 
 
 def _until_form(page: Page, adapter: Adapter, most: int) -> None:
@@ -2019,9 +2083,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
             adapter = adapter_for("other", page.url)  # a company's own page can lead to Dayforce too
         if held := adapter.waits_for_yes(page):
             return _confirm_earlier(page, adapter, *held, ctx, qa, shots, shot)
-        if not ctx.profile.get("posted_pay") and (pay := answers.posted_pay((getattr(ctx, "descriptions", None) or {}).get(row["id"]) or "")):
-            # Freeman's page is one big form, so nothing of its posting was kept: "Pay Rate: $25 per hour" is in the one on file
-            ctx.profile = {**ctx.profile, "posted_pay": pay}
+        _settle_pay(ctx)
         last_sig, stuck, reloads, empty_waits, relooks, redrawn, rereads, left = None, 0, 0, 0, 0, "", 0, 0
         turns: Counter = Counter()  # how often each page was left, and sent
         thanked = False  # the page "Next" was pressed on had such words itself
@@ -2103,6 +2165,8 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         continue
                     timing.mark("读表单")
                     snap = forms.snapshot(page, adapter.root)
+                    if fields and name_unlisted_school(page, snap, ctx):
+                        snap = forms.snapshot(page, adapter.root)
                     if (fields or adds) and (problems := adapter.check(page, snap, ctx)):
                         adapter.prepare(page, ctx)  # one more round: add entries, fill what is still empty
                         if _fill_step(page, adapter, forms.snapshot(page, adapter.root), row, ctx, resume_pdf, qa):
@@ -2231,9 +2295,14 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
         msg = f"浏览器操作出错：{str(e).splitlines()[0][:200] if str(e) else ''}"
         if ctx.submit_clicked:  # not "failed": the application may be in, so it must not be applied to again
             return Outcome("unconfirmed", AFTER_CLICK.format(error=msg), qa, shots, page.url)
-        if why := timing.given_up():  # ended by browser._end_stuck_pages; nothing was sent
+        why, crashed = timing.given_up(), "crash" in str(e).lower()
+        if ctx.turned and (why or crashed or "has been closed" in str(e)) and not adapter.next_never_sends:
+            # some sites have "Next" on the button that sends it. The page froze after that press and nobody saw what
+            # came: filled once more, in this very run or later, it could be a second application
+            return Outcome("unconfirmed", "点了“下一页”，网页就卡死了，没看到后面是什么。有的网站这一下就是提交，请查邮箱确认", qa, shots, row["url"])
+        if why:  # ended by browser._end_stuck_pages; nothing was sent
             return Outcome("failed", f"{why}，先放下", qa, shots, row["url"])
-        if "crash" in str(e).lower():  # the page itself broke down, or was ended for that (browser._end_stuck_pages): once more
+        if crashed:  # the page itself broke down, or was ended for that (browser._end_stuck_pages): once more
             return Outcome("retry", "网页自己卡死了，已断开", qa, shots, row["url"])
         return Outcome("failed", msg, qa, shots, page.url)
     except Exception as e:  # LLM/API/anything else: fail this job, keep the batch going

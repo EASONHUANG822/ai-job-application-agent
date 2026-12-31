@@ -19,13 +19,14 @@ _BUSY_JS = "() => [...document.querySelectorAll('.p-preloader, .p-loading')].som
 _BLANK_JS = "() => document.body.innerText.trim().length < 400"
 # the parts of the form that have rows, each under its heading, in the page's order: what they are, how many rows, and the links
 # "Add Education" and "Delete Education" under the heading "Education". Columns alone don't say what a part is: references have a "Company"
-# too, certificates an "Institution"
+# too, certificates an "Institution". Manhattan Construction asks for the "Name of School (High School, College, Other)": its schools were
+# taken for a part that has to be empty, and the job stopped
 _ASIDE_JS = r"""const aside = (title) => /\b(references?|referees?|documents?|attachments?)\b/i.test(title)
     || /\b(volunteer\w*|military)\b/i.test(title) && !/^(work|employment|professional)\b/i.test(title)
     || /\b(certificat\w*|licen[cs]\w*|designations?|skills?|languages?|awards?)\b/i.test(title) && !/\b(education|schools?|experience|employment|work history)\b/i.test(title);"""
 _PARTS_JS = _ASIDE_JS + r"""
   const words = (e) => ((e && e.innerText) || '').replace(/\s+/g, ' ').trim();
-  const parts = () => { const all = [];
+  const parts = () => { const all = [], school = (n) => !/\bhigh ?school\b/i.test(n) || /\b(college|universit\w*|other)\b/i.test(n);
     for (const e of document.querySelectorAll('h2, label[for^="$resume-field_"], a[role="button"], button')) {
       const p = all[all.length - 1], said = words(e), does = (what) => said.toLowerCase() === `${what} ${p.title}`.toLowerCase();
       if (e.matches('h2')) all.push({ title: said, names: [], rows: new Set(), drop: [] });
@@ -36,7 +37,7 @@ _PARTS_JS = _ASIDE_JS + r"""
     }
     const has = (p, rx) => p.names.some((n) => rx.test(n));
     return all.filter((p) => p.add || p.rows.size).map((p) => ({ ...p, rows: p.rows.size,
-      kind: aside(p.title) ? 'other' : has(p, /^(company|employer)\b/i) ? 'work' : has(p, /^(institution|school|university|college)\b/i) ? 'edu' : p.names.length ? 'other'
+      kind: aside(p.title) ? 'other' : has(p, /^(company|employer)\b/i) ? 'work' : p.names.some((n) => /^(name of (the )?)?(institution|school|university|college)\b/i.test(n) && school(n) && school(p.title)) ? 'edu' : p.names.length ? 'other'
         : /\b(education|schools?)\b/i.test(p.title) ? 'edu' : /\b(experience|employment|work history)\b/i.test(p.title) ? 'work' : 'other' })); };"""
 _COUNT_JS = "() => { " + _PARTS_JS + " return parts().map((p) => [p.kind, p.rows, p.title]); }"
 _REBUILD_JS = "async (want) => { " + _PARTS_JS + r"""
@@ -95,7 +96,7 @@ class Cornerstone(TidyAdapter):
         for (const e of g.querySelectorAll('[role="radiogroup"], [role="radiogroup"] label, input[type="radio"]')) did = set(e, 'data-ja-terms', said.id) || did;
       }
       const COLUMNS = [[/^(company|employer)( name)?$/i, 'Company'], [/^(job |position )?title$|^position( title)?$|^role$/i, 'Job Title'],
-        [/^(institution|school|university|college)( name)?$|^university ?\/ ?college$/i, 'School or University'],
+        [/^(institution|school|university|college)( name)?$|^university ?\/ ?college$|^name of (the )?(institution|school|university|college)( ?\([^()]*\))?$/i, 'School or University'],
         [/^(academic )?major$|^(area|field) of study$/i, 'Field of Study'], [/^(job )?(responsibilities|duties)\b.{0,30}$|^(role )?description$/i, 'Description']];
       const parts = {};
       let head = '';
@@ -105,7 +106,8 @@ class Cornerstone(TidyAdapter):
         if (!box) continue;
         const p = parts[part] = parts[part] || { rows: [], boxes: [], kind: '', aside: aside(head),
           title: /\breferences?\b/i.test(head) ? 'Reference' : /\bskills?\b/i.test(head) ? '' : head };
-        const own = p.aside ? '' : (COLUMNS.find(([rx]) => rx.test(name)) || [])[1];
+        const high = (n) => /\bhigh ?school\b/i.test(n) && !/\b(college|universit\w*|other)\b/i.test(n);  // a university is no answer there
+        const own = p.aside || high(head) || high(name) ? '' : (COLUMNS.find(([rx]) => rx.test(name)) || [])[1];
         if (!p.rows.includes(row)) p.rows.push(row);
         if (own === 'Company') p.kind = 'Work Experience';
         if (own === 'School or University') p.kind = 'Education';

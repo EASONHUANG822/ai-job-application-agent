@@ -82,6 +82,30 @@ def test_when_nobody_came_the_others_stay_behind_but_a_later_start_asks_again():
     assert later.person_turn
 
 
+def test_stop_also_reaches_a_program_that_was_only_just_starting(monkeypatch):
+    """Its application is begun after he said so; what counts is when 找岗位/together.py began to call him."""
+    called = time.time() - 60
+    person.nobody_came()
+    late = ctx(started=time.time() + 1)
+    assert not person.was_away(late)
+    monkeypatch.setenv(person.SESSION, str(called))
+    with pytest.raises(Blocked):
+        person.take(Page(), late)
+    monkeypatch.setenv(person.SESSION, str(time.time() + 1))  # called again later
+    assert not person.was_away(ctx(started=time.time() + 2))
+
+
+@pytest.mark.parametrize("which", ["box", "page"])
+def test_stop_while_the_program_still_sends_itself(tab, monkeypatch, which):
+    """Workday, and a check over the whole page: nothing has been sent there yet either."""
+    tab.set_content(BOX)
+    monkeypatch.setattr(runner, "_call_person", lambda page, what: person.nobody_came())
+    c, began = ctx(person_checks=0), time.time()
+    with pytest.raises(Blocked, match="说了先停.*没有提交.*我是真人") as e:
+        runner._person_ticks_box(tab, Adapter(), c, lambda tag: None) if which == "box" else runner._person_passes_check(tab, Adapter(), c, lambda tag: None)
+    assert type(e.value) is Blocked and time.time() - began < 10 and c.person_turn is None  # no Walled: that would rest the whole system
+
+
 def test_a_window_that_was_called_hides_again(monkeypatch):
     monkeypatch.undo()
     hidden, window = [], type("Window", (), {"called": True, "pid": 7})()

@@ -13,7 +13,8 @@ from itertools import takewhile
 from .. import config
 from ..resume import description, job_title
 from .forms import _STATES as STATES
-from .forms import _FIELD_AFTER, CHOICE_KINDS, TEXT_KINDS, best_option, broader_majors, names_a_field, norm, own_major, same_school, shared_option, strict_major, strict_option
+from .forms import (_FIELD_AFTER, CHOICE_KINDS, TEXT_KINDS, best_option, broader_majors, listed_major, major_option, named_together, names_a_field, norm, own_major, same_school,
+                    same_subject, shared_option, strict_option)
 
 _MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
            "November", "December"]
@@ -416,14 +417,19 @@ def _edu_value(f: dict, base: str, school: dict):
             return None
         if (alts := config.major_alternatives(field)):  # the applicant's own order; never a "closest" major from the LLM
             opts = f.get("options") or []
+            if same_subject(field, alts):  # other names of the same major: fill_field also knows the list's "Other"
+                whole = not (f.get("prompt") or f.get("editable") and len(opts) >= 100)
+                return major_option(field, opts) or whole and next((o for a in alts if (o := named_together(a, opts))), None) or field
             # a list read only in part may still have "Finance" further down: fill_field searches it before it takes a merged entry
             merged = [] if f.get("editable") and len(opts) >= 100 else [shared_option(a, opts, alts) for a in alts]
-            return own_major(field, opts) or next((o for o in [*(strict_major(a, opts) for a in alts), *merged] if o), field)
+            return own_major(field, opts) or listed_major(alts, opts) or next((o for o in merged if o), field)
         # Greenhouse loads long lists 100 at a time: not seen isn't not offered,
         # so fill_field searches the box for it
         # The same for Workday's prompt, which shows only its first entries: left to the LLM, Nanjing's box got the other school's
         # "Business Analytics"
-        return _choice(f, [field]) or (field if f.get("prompt") or f.get("editable") and len(f.get("options") or []) >= 100 else None)
+        # "Chemistry and Applied Mathematics" has all the words of "Mathematics and Applied Mathematics"
+        listed = major_option(field, f["options"]) if f["kind"] in CHOICE_KINDS and f.get("options") else field
+        return listed or (field if f.get("prompt") or f.get("editable") and len(f.get("options") or []) >= 100 else None)
     if _EDU["state"].match(base):  # Seagate's "School State": the LLM once took Washington from the school's name
         state = (school.get("location") or "").rpartition(",")[2].strip()
         return next((o for n in (state, STATES.get(state)) if n and (o := best_option(n, f.get("options") or [], fuzzy=False))), None)

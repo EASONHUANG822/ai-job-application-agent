@@ -837,6 +837,42 @@ def test_a_draft_with_another_resume_stops(site, tmp_path):
         a._resume_there(page, ctx)
 
 
+SECOND = "ApplicationAdditionalQuestions?jobId=7"
+HELD = "<li><span>Resume:</span> <a href='/file/1' title='Download'>Resume_Alex_SDE.pdf</a></li>"
+
+
+@pytest.mark.parametrize("profile, noted", [
+    (HELD, 1), ("<p>Resume_Alex_SDE.pdf (80 KB, 12/30/2026)</p>", 1), ("<button>Download Resume_Alex_SDE.pdf</button>", 1), ("<p>Resume: Resume_Alex_SDE.pdf</p><p>Cover_Letter_Alex.pdf</p>", 1),
+    ("<p>You applied for Data Intern on 12/30/2026</p>", 0),                             # an earlier application is no proof
+    ("<p>We accept .pdf and .docx</p>", 0), ("<a href='/en_US/careers/EditProfile?id=1'>Edit my resume</a>", 0),
+    ("<form><input type=password></form>" + HELD, 0)])                                   # signed out by now
+def test_the_resume_the_account_holds_is_noted_only_by_its_name(site, tmp_path, profile, noted):
+    """The second application starts at the employer's questions, and the last check saw no resume."""
+    page, a, ctx = site(SECOND, {"ApplicationAdditionalQuestions": f"<a href='{K}Profile' style='display:none'>My profile</a>" + wizard(NAME, after="Success"), "Profile": profile}, resume_pdf=tmp_path / "Resume_Alex_SDE.pdf")
+    page.locator("#n").fill("Alex")
+    for _ in range(2):
+        a.check(page, forms.snapshot(page, None), ctx)
+    assert [(q["kind"], q["value"], q["basis"]) for q in ctx.qa] == [("file", "resume", "kept")] * noted
+    assert page.locator("#n").input_value() == "Alex" and "/ApplicationAdditionalQuestions" in page.url and len(page.context.pages) == 1
+
+
+@pytest.mark.parametrize("profile", ["<p>Resume_Alex_AIE.pdf</p>", "<p>Old_Resume_Alex_SDE.pdf</p>", HELD + "<p>Resume_Alex_AIE.docx</p>"])
+def test_another_resume_in_the_account_stops(site, tmp_path, profile):
+    page, a, ctx = site(SECOND, {"ApplicationAdditionalQuestions": wizard(NAME, after="Success"), "Profile": profile}, resume_pdf=tmp_path / "Resume_Alex_SDE.pdf")
+    with pytest.raises(Failed, match="该用 Resume_Alex_SDE.pdf"):
+        a.check(page, forms.snapshot(page, None), ctx)
+    assert not ctx.qa
+
+
+def test_the_account_is_not_asked_while_a_page_follows_or_the_resume_went_up(site, tmp_path):
+    asked = []
+    for after, qa in (("AdditionalQuestions2", []), ("Success", [{"kind": "file", "value": "resume", "label": "Resume"}])):
+        page, a, ctx = site(SECOND, {"ApplicationAdditionalQuestions": wizard(NAME, after=after), "Profile": HELD}, resume_pdf=tmp_path / "Resume_Alex_SDE.pdf", qa=qa)
+        page.on("request", lambda r: asked.append(r.url))
+        a.check(page, forms.snapshot(page, None), ctx)
+    assert not any("/Profile" in u for u in asked)
+
+
 @pytest.mark.parametrize("drafted", [True, False])
 @pytest.mark.parametrize("said", ["Attach your resume as a .pdf", "Please have your resume ready (max 5 MB, .pdf or .docx)", "Upload resume on the next page. Accepted formats: .doc, .docx, .pdf"])
 def test_words_about_file_types_are_not_a_resume(site, tmp_path, said, drafted):

@@ -4,6 +4,7 @@ Several applications can be filled at the same time, each by its own program in 
 person is done first; then one window at a time comes forward, and once the click is made it hides again and the next one comes."""
 from __future__ import annotations
 
+import os
 import time
 from contextlib import contextmanager
 
@@ -11,7 +12,10 @@ from .. import config, shared
 from . import timing
 from .browser import put_away
 
-AWAY = "前一个窗口 5 分钟内没有点，本人可能不在：这一份的“我是真人”没有弹出来，没有提交"  # 找岗位/together.py and apply_jobs.py know these words
+# 找岗位/together.py and apply_jobs.py know the words of these: put back, and on the list again next time
+AWAY = "前一个窗口 5 分钟内没有点（或者你说了先停）：这一份的“我是真人”没有弹出来，没有提交"
+STOPPED = "你说了先停，窗口收起来了，申请没有提交；这份要你本人点（我是真人、提交）"
+SESSION = "JOBAGENT_CALLED_AT"  # in the environment: when 找岗位/together.py began to call him, in clock time
 
 
 def _file(name: str):
@@ -27,12 +31,20 @@ def _when(name: str) -> float:
         return 0
 
 
+def away_since(at: float) -> bool:
+    """Since then a window ran out of time with nobody at it, or he said "stop"."""
+    return _when("person.away") > at > 0
+
+
 def was_away(ctx) -> bool:
-    """A window ran out of time after this application was begun: the others don't come forward one by one for five minutes each."""
-    return _when("person.away") > (getattr(ctx, "started", 0) or 0) > 0
+    """The others don't come forward one by one for five minutes each, and the one in front goes away when he says "stop". An application whose
+    program was only just starting when he said so was begun a moment later: what counts is when the calling began."""
+    began = getattr(ctx, "started", 0) or 0
+    return began > 0 and away_since(min(began, float(os.environ.get(SESSION) or began)))
 
 
 def nobody_came() -> None:
+    """Also what "stop" does (找岗位/together.py stop, or `touch data/locks/person.away`)."""
     _file("person.away").touch()
 
 

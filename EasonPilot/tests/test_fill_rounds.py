@@ -123,3 +123,46 @@ def test_one_question_after_the_other_is_followed_to_the_end(monkeypatch, tmp_pa
         runner._fill_step(page, Lever(), forms.snapshot(page), {}, ctx, tmp_path / "r.pdf", qa)
         assert [page.locator(f"#q{n}").input_value() for n in range(1, filled + 1)] == ["Acme"] * filled
         assert [q["label"] for q in qa] == [f"Company {n}" for n in range(1, filled + 1)]
+
+
+def _asked(monkeypatch, tmp_path, page, new, cache=None):
+    """What the LLM is told about the `new` boxes of `page`: {label: what stands right above it}."""
+    import json
+
+    from jobagent import config
+    monkeypatch.setattr(answers, "_resume_for_llm", lambda *a: "resume")
+    monkeypatch.setattr(answers, "_shared_get", lambda k: None)
+    monkeypatch.setattr(answers, "_shared_put", lambda *a: None)
+    told = {}
+
+    class LLM:
+        def json_chat(self, system, user, **kw):
+            told.update({d["id"]: d for d in json.loads(user[user.index("Form fields:\n") + len("Form fields:\n"):])})
+            return {"answers": {i: {"value": "2026", "basis": "resume"} for i in told}}
+    row = {"company": "Melotech", "title": "Intern", "resume": "SDE", "ats": "ashby", "id": "x", "url": "https://x"}
+    answers.plan([f for f in page if f["id"] in new], LLM(), config.profile(), row, tmp_path / "r.pdf", {} if cache is None else cache, page=page)
+    return {told[i]["label"]: [(x["question"], x["answer"]) for x in told[i].get("boxes_right_above_this_one_on_the_form", [])] for i in told}
+
+
+def _box(i, label, value="", kind="text", **kw):
+    return {"id": i, "kind": kind, "label": label, "value": value, "options": ["Yes", "No"] if kind == "buttons" else [], "required": True, "nth": 0, **kw}
+
+
+def test_a_bare_box_of_a_later_round_is_shown_with_what_stands_above_it(monkeypatch, tmp_path):
+    """"End year" came up under the internship; asked alone it got the year of graduation."""
+    job = [_box("c", "Most recent company", "Initech"), _box("r", "Role", "Data Product Intern"), _box("s", "Start year", "2026", "number", nth=1), _box("w", "Do you still work here?", "No", "buttons")]
+    school = [_box("u", "University (second degree)", ""), _box("d", "Degree (second degree)", "")]
+    page = [_box("g", "Expected graduation year", "2027", "number"), *school, *job, _box("e", "End year", "", "number"), _box("m", "Add another company?", "Yes", "buttons")]
+    above = [("Most recent company", "Initech"), ("Role", "Data Product Intern"), ("Start year", "2026"), ("Do you still work here?", "No")]
+    assert _asked(monkeypatch, tmp_path, page, {"u", "d", "e"})["End year"] == above
+    # all asked together: they stand above each other in the list already
+    assert _asked(monkeypatch, tmp_path, [{**f, "value": ""} for f in page], {f["id"] for f in page})["End year"] == []
+    # a question that says itself what it is about needs no more
+    assert _asked(monkeypatch, tmp_path, [*job, _box("q", "Which year do you expect to finish your current degree?")], {"q"}) == {"Which year do you expect to finish your current degree?": []}
+
+
+def test_the_kept_answer_of_a_bare_date_goes_with_what_stands_above_it(monkeypatch, tmp_path):
+    cache = {}
+    first = [_box("c", "Company", "Initech"), _box("e", "End year", "", "number")]
+    assert _asked(monkeypatch, tmp_path, first, {"e"}, cache) and _asked(monkeypatch, tmp_path, first, {"e"}, cache) == {}
+    assert _asked(monkeypatch, tmp_path, [_box("c", "School", "Springfield College"), first[1]], {"e"}, cache) == {"End year": [("School", "Springfield College")]}

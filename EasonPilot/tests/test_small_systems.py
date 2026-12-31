@@ -416,13 +416,19 @@ def test_an_address_box_takes_the_right_suggestion(page):
 
 
 ID = "b01ae735-833d-4868-905e-2bdb9f444eb1"
+KEY = "Ab3d-xYz9-QR7STUvwxyzABcdEFghIJklMNopQR_stU"
 HELD = "https://careers.acme.com/jobs/708927-supply-chain-intern/applications/email_verification_needed"
 
 
 @pytest.mark.parametrize("url, sent", [
     (f"https://careers.acme.com/jobs/763897-it-intern/surveys?job_application_id={ID}&track=true", True),  # the voluntary EEO survey
     (f"https://acme.teamtailor.com/applications/{ID}/thanks", True),
+    (f"https://careers.acme.com/jobs/763897-it-intern/surveys/{KEY}", True),  # Apollo Mechanical
+    (f"https://careers.acme.com/jobs/763897-it-intern/surveys/{KEY}?job_application_id={ID}", True),
     ("https://careers.acme.com/jobs/763897-it-intern/surveys", False),
+    ("https://careers.acme.com/jobs/763897-it-intern/surveys/new", False),
+    ("https://careers.acme.com/jobs/763897-it-intern/surveys/how-was-it-to-apply-for-a-job-at-our-company", False),  # words, not a key
+    (f"https://careers.acme.com/jobs/763897-it-intern/applications/new?back=/surveys/{KEY}", False),
     ("https://careers.acme.com/jobs/763897-it-intern/applications/new", False),
     (HELD, False),
 ])

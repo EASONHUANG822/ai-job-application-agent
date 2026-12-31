@@ -141,6 +141,23 @@ def test_a_first_row_that_can_t_be_deleted_stays_empty(show, rows):
         a.prepare(page, CTX)
 
 
+@pytest.mark.parametrize("name", ["Name of School (High School, College, Other)", "Name of the University", "School"])
+def test_schools_under_a_long_name_are_schools(show, name):
+    """"Name of School (High School, College, Other)" was no school, so its one row, which has no "Delete",
+    was one too many and the job stopped. Two rows for jobs can't be deleted either."""
+    page, a = show(rows="[[], []]")
+    page.evaluate("""(name) => { Object.assign(PARTS[0], {title: 'Professional Experience', cols: ['Employer*', ['Start Date', 'End Date'], 'Position*', 'Reason for Leaving*'], stay: 2});
+      Object.assign(PARTS[1], {cols: [name + '*', ['Date Completed'], 'City*', 'State*', 'Did you graduate?*'], rows: [['State Univ']], stay: 1}); draw(); }""", name)
+    assert [k for k, *_ in count(page)][:2] == ["work", "edu"]
+    assert a.prepare(page, CTX) and [n for _, n, _ in count(page)] == [3, 2, 0, 0]
+    f = read(page, a)
+    byrule = resume_fill.resolve(list(f.values()), DATA)
+    got = {x["label"]: byrule[x["id"]] for x in f.values() if x["id"] in byrule}
+    assert [got[f"Education {n} — School or University"] for n in (1, 2)] == ["State University", "City College"] and got["Work Experience 3 — Company"] == "Initech"
+    assert not f["Education 1 — School or University"]["value"], "what the site had read is gone"
+    assert a.check(page, forms.snapshot(page, a.root), CTX), "empty schools are still found before sending"
+
+
 def test_the_employers_own_questions(show):
     """Barge, Kentucky: the question's name is raw HTML, a box takes only a number, and "I agree" was one question with the places to work."""
     page, a = show(rows="[]")

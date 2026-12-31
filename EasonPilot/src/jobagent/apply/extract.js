@@ -742,7 +742,8 @@
   const frames = Array.from(document.querySelectorAll('iframe')).filter(visible).map((f) => {
     const r = f.getBoundingClientRect();
     let host = '';
-    try { host = new URL(f.src).hostname; } catch (e) { /* about:blank etc. */ }
+    // Google shows its pictures from www.google.com: without the word, runner._pictures took them for some other window over the form
+    try { const u = new URL(f.src); host = u.hostname + (/^\/recaptcha\//.test(u.pathname) ? '/recaptcha' : ''); } catch (e) { /* about:blank etc. */ }
     return { src: f.src || '', host, w: Math.round(r.width), h: Math.round(r.height) };
   });
   // A visible "I'm not a robot" checkbox (~78px) is one too: Zotec's JazzHR form required it ("Please verify.")

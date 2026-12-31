@@ -291,22 +291,36 @@ def strict_option(want: str, options: list[str]) -> str | None:
         (o for o in options if w and norm(re.split(r"[/,;:(&–]|\s-\s|\band\b(?=(?:\W+\w+){1,2}\W*$)", o)[0]) == w), None)
 
 
-_PLAIN_TAIL = r"and|or|general|gen|studies|related|other|field|fields|not|listed|please|specify|degree|major|undeclared|unspecified|any|all|analytics|data|finance|financial"
-_NEAR_TAIL = r"management|commerce|economics|managerial|accounting|marketing|support|services|banking|insurance|investments?|real|estate|corporate"
+_PLAIN_TAIL = r"and|or|general|gen|studies|related|other|field|fields|not|listed|please|specify|degree|major|undeclared|unspecified|any|all|analytics|data|finance|financial|commerce"
+_NEAR_TAIL = r"management|economics|managerial|accounting|marketing|support|services|banking|insurance|investments?|real|estate|corporate"
 
 
-def strict_major(want: str, options: list[str]) -> str | None:
+def strict_major(want: str, options: list[str], near: bool | None = None) -> str | None:
     """strict_option for a major: "Business and Social Skills", "Business and Tourism" (Heidelberg) and "Business -
-    Airline Transport" are subjects of their own. The applicant's order then goes on to Finance."""
+    Airline Transport" are subjects of their own. The applicant's order then goes on to Finance.
+    `near`: only the plain name (False), only one with a neighbouring subject behind it, "Business - Accounting" (True), or the one, then the other."""
     words = r"[\W_]+".join(map(re.escape, norm(want).split()))
 
     def rest(o: str) -> str | None:
         m = re.match(rf"(?i)\W*{words}(?=\W|$)", o)
         return o[m.end():] if m else None
-    for allowed in (_PLAIN_TAIL, f"{_PLAIN_TAIL}|{_NEAR_TAIL}"):  # "Business - Finance" before "Business - Accounting"
-        if (o := strict_option(want, [o for o in options if (r := rest(o)) is not None and re.fullmatch(rf"(?i)(\W*\b({allowed})\b)*\W*", r)])):
+    # "Business Administration/Management" is how lists write Business Administration, no neighbour of it
+    plain = _PLAIN_TAIL + "|management" * ("administration" in norm(want).split())
+    for allowed in [plain] * (near is not True) + [f"{_PLAIN_TAIL}|management|managerial|corporate|support|services", f"{_PLAIN_TAIL}|{_NEAR_TAIL}"] * (near is not False):
+        # "Business - Finance" before "Business - Management", and that before "Business - Accounting", a subject the applicant has not studied
+        if (o := strict_option(want, [o for o in options if (r := rest(o)) is not None and re.fullmatch(rf"(?i)(\W*\b({allowed})\b)*\W*", r) and not _ANOTHER_MAJOR.search(r)])):
             return o
     return None
+
+
+# Delek's "Business/Managerial Economics": one subject, economics, with two names
+_ANOTHER_MAJOR = re.compile(r"(?i)\bmanagerial economics\b")
+
+
+def listed_major(alts: list[str], options: list[str]) -> str | None:
+    """The first of the applicant's replacements the list has: each by its plain name first. "Business", then "Finance", and only then
+    "Business - Accounting": with "Finance" in the list, nobody who studies it takes the other."""
+    return next((o for near in (False, True) for a in alts if (o := strict_major(a, options, near))), None)
 
 
 def shared_option(want: str, options: list[str], alts: list[str] = ()) -> str | None:
@@ -316,7 +330,7 @@ def shared_option(want: str, options: list[str], alts: list[str] = ()) -> str | 
     w, own = norm(want), [norm(a) for a in alts]
     for o in options:
         parts = [norm(p) for p in o.split("/")] if "/" in o and "(" not in o else []
-        if w and w in parts and not any(p.startswith(a + " ") or p.endswith(" " + a) for p in parts for a in own):
+        if w and w in parts and not _ANOTHER_MAJOR.search(o) and not any(p.startswith(a + " ") or p.endswith(" " + a) for p in parts for a in own):
             return o
     return None
 
@@ -327,6 +341,20 @@ _NAMED_SOURCE = re.compile(r"(\s[-–—]\s|[–—:])\s*(?!please|specify|not l
                            rf"^[^(]*[/,|]\s*{_PLATFORM}\b", re.I)
 
 
+# what a list hangs on a source without saying anything about it: the group in front and a code of
+# consonants in brackets behind it, on nearly every line
+_SOURCE_GROUP = re.compile(r"(?i)^(social (media|network(s|ing)?)( sites?)?|job (board|site)s?|online|internet|web ?sites?|digital( media)?|source) ?[-–—:/>] ?(?=\S)")
+_SOURCE_CODE = re.compile(r"(?i)\s*\((?!(?:hr|pr|tv|fb|x|tw|zr|gd|cb|ln|lk|lnk|tt|yt|cl|rps|rp|rpc|vp|bbb|nbc|cbs|wsj|nyt|mstr|hs|cf)\))[b-df-hj-np-tv-z]{1,3}\)\s*$")
+
+
+def _uncoded(options: list[str]) -> dict[str, str]:
+    """{the entry without such a code: the entry}. A code says nothing where other lines carry it too, or where a search brought up this one line
+    alone; one line's own may be short for a site or a person: "Social Media (KW)", and "(FB)" is so everywhere."""
+    codes = [m[0].strip().lower() for o in options if (m := _SOURCE_CODE.search(o))]
+    plain = lambda o: (m := _SOURCE_CODE.search(o)) and (len(options) == 1 or codes.count(m[0].strip().lower()) > 1)  # noqa: E731
+    return {_SOURCE_CODE.sub("", o) if plain(o) else o: o for o in options}
+
+
 def heard_option(want: str, options: list[str]) -> str | None:
     """strict_option for "how did you hear about us", where the rest of the name is a fact of its own: "Social Media" is the
     applicant's answer, "Social Media - Facebook" isn't. The company's own site stays that, whatever follows."""
@@ -334,11 +362,11 @@ def heard_option(want: str, options: list[str]) -> str | None:
         options = [o for o in options if not _PEOPLE.search(o)]
     if re.fullmatch(_PLATFORM, want.strip(), re.I):  # a platform he named himself: "LinkedIn", "Job Board - LinkedIn", "LinkedIn Job Posting"; not "Indeed / LinkedIn"
         named = re.compile(rf"(?i)\b{re.sub(r'(?i)^linked ?in$', 'linked ?in', re.escape(want.strip()).replace(chr(92) + ' ', ' '))}\b")
-        rest = {o: set(norm(named.sub(" ", o)).split()) for o in options if named.search(o)}
+        rest = {o: set(norm(named.sub(" ", _SOURCE_GROUP.sub("", bare))).split()) for bare, o in _uncoded(options).items() if named.search(o)}
         return next((o for o, left in sorted(rest.items(), key=lambda x: len(x[1]))
                      if left <= {"job", "jobs", "board", "boards", "posting", "post", "ad", "advertisement", "social", "media", "com", "www", "site", "website", "online", "internet", "network", "search", "page"}), None)
-    if (spelled := {re.sub(r"(?i)\bweb site\b", "website", o): o for o in options}).keys() != set(options):  # "Company Web Site": an employer
-        return spelled.get(heard_option(want, list(spelled)))
+    if (spelled := {re.sub(r"(?i)\bweb site\b", "website", bare): o for bare, o in _uncoded(options).items()}).keys() != set(options):  # "Company Web Site": an employer
+        return spelled.get(heard_option(_SOURCE_CODE.sub("", want), list(spelled)))  # his own entry may be written with the code
     if re.search(r"(?i)\b(web ?site|careers?|page)\b", want):
         # "Website - Corporate Website" beside "Website - Indeed": only the kind in front, the exact name after it
         if (own := next((o for o in options if norm(re.sub(r"(?i)^(web ?sites?|online|internet) ?[-–:/] ?", "", o)) == norm(want)), None)):
@@ -352,7 +380,7 @@ def heard_option(want: str, options: list[str]) -> str | None:
 
 _SITE_WORDS = {"website", "websites", "web", "site", "sites", "page", "pages", "career", "careers", "portal", "jobs", "com"}
 _SITE_FILLER = _SITE_WORDS | {"corporate", "corp", "company", "official", "online", "our", "the", "s"}
-_FIRM_ENDING = re.compile(r"(inc|llc|ltd|corp|corporation|co|plc|group|company|companies|holdings|usa|us|careers?|jobs|external)$")
+_FIRM_ENDING = re.compile(r"(inc|llc|ltd|corp|corporation|co|plc|group|company|companies|holdings|usa|us|careers?|jobs|external|(?<=county)government|(?<=city)government|(?<=town)government|(?<=township)government|(?<=village)government|(?<=borough)government|(?<=parish)government)$")  # "Richland County Career Portal" at Richland County Government
 
 
 def _names_of(company: str, url: str) -> set[str]:
@@ -361,13 +389,15 @@ def _names_of(company: str, url: str) -> set[str]:
     whole = {"".join(words), _tenant(url).replace("-", "")}
     out = {n for w in whole for n in (w, _FIRM_ENDING.sub("", w), _FIRM_ENDING.sub("", _FIRM_ENDING.sub("", w)))}
     initials = "".join(w[0] for w in words if w not in ("of", "and", "for"))
-    return {n for n in out | ({initials} if len(initials) > 2 else set()) if len(n) > 1 and n not in _SITE_FILLER | {"job"}}
+    return {n for n in out | ({initials} if len(initials) > 2 else set()) if len(n) > 1 and n not in _SITE_FILLER | {"job", "city", "county", "town", "village"}}
 
 
 def own_site_option(company: str, options: list[str], url: str = "") -> str | None:
     """"Maximus_Website" at an employer: the employer's own site, which the applicant picks when nothing on their list is offered.
     However the list writes it: "Halifax Health Website" at halifaxhealth, "Corporate Website Acciona", "SitusAMC Careers",
     "Taylor Morrison Career Page(s)"; last, a bare "Website"."""
+    if (coded := _uncoded(options)).keys() != set(options):
+        return coded.get(own_site_option(company, list(coded), url))
     name, names = norm(company), _names_of(company, url)
 
     def rest(o: str) -> list[str]:
@@ -399,7 +429,7 @@ def _own_web_address(option: str, name: str, url: str) -> bool:
         said = m[1].replace("-", "")
         # "SOM.com" at som.wd5.myworkdayjobs.com; som.org is somebody else's, and jobs.icims.com names nobody
         flat = name.replace(" ", "")  # "Bairdcareers.com"
-        return bool(flat) and said in (flat, f"{flat}careers", f"{flat}jobs") or said == site and m[2] in ("com", "jobs") and site not in ("jobs", "job", "careers", "career")
+        return bool(flat) and said in (flat, *(f"{flat}{x}" for x in ("careers", "jobs", "inc", "corp", "llc"))) or said == site and m[2] in ("com", "jobs") and site not in ("jobs", "job", "careers", "career")
     said = re.fullmatch(r"(.+?) (?:web ?site|careers? (?:web ?)?(?:site|page))", norm(option))
     return bool(said and len(site) > 3 and said[1].replace(" ", "") == site)
 
@@ -849,6 +879,58 @@ def broader_majors(value: str) -> list[str]:
     return first + next((alts for pat, alts in _BROADER_MAJOR if pat.search(value or "")), [])
 
 
+# Words that name no subject of their own in an entry of a list of majors
+_NO_SUBJECT = set("and or of in the for a an with to general gen other others related studies study science sciences pure applied theoretical field fields major majors degree "
+                  "program programs concentration emphasis bachelor bachelors master masters undergraduate graduate not listed please specify any all".split())
+_SAME_WORD = {"math": "mathematics", "maths": "mathematics", "mathematical": "mathematics"}
+_COMPUTING_WORDS = set("computer computers computing information systems technology software artificial intelligence machine learning robotics ai".split())
+_OTHER_MAJOR = re.compile(r"(?i)^(\d+ ?[-–.] ?)?(others?( (major|field|field of study|area of study|discipline))?( ?[-–(] ?((please )?specify|not listed)\)?)?|"
+                          r"((major|field of study|discipline|my major is) )?not listed)$")
+
+
+def _major_words(text: str) -> list[str]:
+    return [_SAME_WORD.get(w, w) for w in norm(re.sub(r"['\u2019]s\b", "", str(text or ""))).split()]
+
+
+def other_subject(want: str, option: str) -> bool:
+    """`option` names a subject that isn't in `want`: "Chemistry and Applied Mathematics" for "Mathematics and Applied Mathematics". Computing has many names: "Computer and Information Science"."""
+    own = set(_major_words(want))
+    known = own | _NO_SUBJECT | (_COMPUTING_WORDS | {"cs", "it"} if own & {"computer", "computing", "artificial"} else set())
+    return any(w not in known for w in _major_words(option) if (len(w) > 2 or w in ("ed", "cs", "it", "ee")) and w.isalpha())  # "Math Ed." trains teachers
+
+
+def same_subject(own: str, alts: list[str]) -> bool:
+    """The replacements are other names of the major itself ("Mathematics and Statistics" for mathematics), not majors that may stand in for it
+    ("Finance" for "Business Analytics")."""
+    subject = set(_major_words(own)) - _NO_SUBJECT
+    return bool(alts) and all(subject & set(_major_words(a)) for a in alts)
+
+
+def named_together(name: str, options: list[str]) -> str | None:
+    """A replacement that names two subjects, however the list joins them: "Mathematics / Statistics" for "Mathematics and Statistics". Not "Applied
+    Mathematics and Statistics", nor "Mathematics - Statistics", which is the second one alone."""
+    words = lambda x: sorted(w for w in _major_words(x) if w not in ("and", "or", "the", "general"))  # noqa: E731
+    return next((o for o in options if norm(o) == norm(name)), None) or next(
+        (o for o in options if words(o) == words(name) and not re.search(r"\s[-\u2013\u2014]\s|[:(>]", o)), None)
+
+
+def major_option(want: str, options: list[str]) -> str | None:
+    """The applicant's own major in a list of majors: the very name, else one of the two it is made of ("Mathematics", "Applied Mathematics"), else
+    another way to write it ("Math/Science", "Mathematics, General"). Never one with a subject beside it that the applicant didn't study."""
+    subject = set(_major_words(want)) - _NO_SUBJECT
+    fits = {o: " ".join(words) for o in options if subject & set(words := _major_words(o)) and not other_subject(want, o)}
+    names = [" ".join(_major_words(x)) for x in dict.fromkeys([want, *re.split(r"\s+(?:and|&)\s+", want or "")])]
+    return next((o for n in names for o, said in fits.items() if said == n), None) or \
+        next((o for n, loose in [*((n, False) for n in names), (names[0], True)] if (hit := best_option(n, [*fits.values()], loose))
+              for o, said in fits.items() if said == hit), None)
+
+
+def _own_subject(value: str) -> bool:
+    """The value is a major of the applicant's, or part of its name: the box may as well ask for the "closest major city"."""
+    names = [str(e.get("degree") or "").split(" in ", 1)[-1] for e in config.profile().get("education") or []]
+    return bool(norm(value)) and any(f" {norm(value)} " in f" {norm(n)} " for n in names)
+
+
 _STATES = dict(zip("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX "
                    "UT VT VA WA WV WI WY".split(), (
     "Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|District of Columbia|Florida|Georgia|Hawaii|Idaho|Illinois|"
@@ -924,8 +1006,15 @@ def _fill_combobox(page: Page, f: dict, value: str) -> str | None:
         if listed and f.get("option_count", 0) < (30 if heard else 100) and (heard or not f.get("editable")):
             picks = [p for p in picks if p[1](listed)]
             if not picks:
-                return f"{'没有允许选的来源' if heard else '列表里没有你指定的选项'}（这个列表只有：{'、'.join(listed[:12])}）"
-        return _fill_first(page, f, picks, lambda v, pick: _fill_combobox_once(page, f, v, False, pick))
+                gone = "没有允许选的来源" if heard else "列表里没有你指定的选项" if config.major_alternatives(value) else f"下拉框里找不到 {value!r}"
+                return f"{gone}（这个列表只有：{'、'.join(listed[:12])}）"
+
+        def once(v: str, pick: Callable) -> str | None:
+            got: list[str | None] = []
+            if (e := _fill_combobox_once(page, f, v, False, lambda texts: got.append(pick(texts)) or got[-1])) is None and got and got[-1]:
+                f["picked"] = got[-1]  # what stands there now: "Business (General)", not the "Business" looked for
+            return e
+        return _fill_first(page, f, picks, once)
     school = asks_school(f.get("label") or "")
     twin = _other_state_name(f, value)
     if twin and not f.get("editable"):
@@ -947,8 +1036,8 @@ def _fill_combobox(page: Page, f: dict, value: str) -> str | None:
         for broader in broader_majors(value):
             close_list(page)
             if _fill_combobox_once(page, f, broader, False) is None:
-                log.info("   「%s」的列表里没有「%s」，选了「%s」", (f.get("label") or "")[:50], value[:40], broader)
-                f["picked"] = broader
+                f["picked"] = f.get("picked") or broader
+                log.info("   「%s」的列表里没有「%s」，选了「%s」", (f.get("label") or "")[:50], value[:40], f["picked"])
                 return None
     if err and _DECLINES.search(value):
         # planned before the list was read: an employer offers "I do not wish to answer", "Prefer not to say"
@@ -980,20 +1069,30 @@ def asks_school(label: str) -> bool:
 
 def _own_picks(f: dict, value: str, merged: bool = True) -> list[tuple[str, Callable]]:
     """(text to look for, option chooser) in order, for the two questions where the applicant listed what may be
-    picked; [] for any other field, or when the profile doesn't list anything. `merged`: at the very end also an entry that
-    stands for several majors."""
+    picked, and for a major of theirs without such a list; [] for any other field. `merged`: at the very end also an entry that
+    stands for several majors, or the list's "Other"."""
     label = f.get("label") or ""
-    strict = lambda v: (v, lambda texts: strict_major(v, texts))  # noqa: E731
+    strict = lambda vs: [(v, lambda texts, v=v, near=near: strict_major(v, texts, near)) for near in (False, True) for v in vs]  # noqa: E731 - as in listed_major
     if _HEARD_LABEL.search(label):
         picks = [(v, lambda texts, v=v: heard_option(v, texts)) for v in f.get("heard") or config.heard_options()]
         # the list is often read only while filling, one level after the other: the employer's own site is known there too
         own = [(who, lambda texts: own_site_option(who, texts, url)) for who, url in [f.get("employer_site") or ("", "")] if who]
         return picks + own + [(v, lambda texts, v=v: heard_option(v, texts)) for v in f.get("heard_last") or []]
-    if _MAJOR_LABEL.search(label) and (alts := config.major_alternatives(value)):
+    alts = config.major_alternatives(value) if _MAJOR_LABEL.search(label) else []
+    if alts and not same_subject(value, alts):
         shared = [(v, lambda texts, v=v: shared_option(v, texts, alts)) for v in alts] if merged else []
         if value in alts:  # already one of the replacements: "Business" is not "Agricultural Business and Management" (Seagate)
-            return [strict(v) for v in alts[alts.index(value):]] + shared[alts.index(value):]
-        return [(value, lambda texts: own_major(value, texts))] + [strict(v) for v in alts] + shared
+            return strict(alts[alts.index(value):]) + shared[alts.index(value):]
+        return [(value, lambda texts: own_major(value, texts))] + strict(alts) + shared
+    if _MAJOR_LABEL.search(label) and (alts or _own_subject(value)):
+        two = [a for a in alts if other_subject(value, a)]
+        picks = [(v, lambda texts, v=v: major_option(value, texts) or major_option(v, texts)) for v in dict.fromkeys([value, *(a for a in alts if a not in two), *broader_majors(value)])]
+        picks += [(a, lambda texts, a=a: major_option(value, texts) or named_together(a, texts)) for a in two]
+        if "mathematics" in _major_words(value):  # a search for "Mathematics" doesn't bring up "Math/Science"
+            picks.append(("Math", picks[0][1]))
+        if merged and f.get("required"):  # like a school that isn't in the list. ACCIONA's has no mathematics at all, and the job stopped
+            picks.append(("Other", lambda texts: next((o for o in texts if _OTHER_MAJOR.match(o.strip())), None)))
+        return picks
     return []
 
 
@@ -1007,8 +1106,14 @@ def major_pick(f: dict, value, options: list[str]) -> tuple[bool, str | None]:
         own = re.split(r"[,;(]", own)[0].strip()  # "Business Analytics, Financial Technology concentration"
         if e.get("field_alternatives") and norm(own) != norm(value) and f" {norm(own)} " in f" {norm(value)} " and own_major(own, [value]) is None:
             value = own
-    if not config.major_alternatives(value):
-        return False, None
+    if not (alts := config.major_alternatives(value)) or same_subject(value, alts):
+        if not alts and not _own_subject(value):
+            return False, None
+        whole = len(options) < 100 and not f.get("editable")  # a list read only in part may have the major further down
+        own = major_option(value, options) or (next((o for _, pick in _own_picks(f, value) if (o := pick(options))), None) if whole else None)
+        # without one the caller goes on as with any other box, but not to a neighbour that has a second subject in it
+        loose = None if own else best_option(value, options)
+        return own is not None or loose is not None and other_subject(value, loose), own
     return True, next((o for _, pick in _own_picks(f, value) if (o := pick(options))), None)
 
 
@@ -1275,6 +1380,8 @@ def _fill_searched(page: Page, f: dict, value: str, school: bool, pick: Callable
         if opt is not None:
             click_option(page, visible_option_texts(page).index(opt))
             page.wait_for_timeout(300)
+            if norm(opt) != norm(value):
+                f["picked"] = opt
             return None
     close_list(page)
     return f"下拉框里找不到 {value!r}（搜到的选项：{'、'.join(texts[:6]) or '无'}）"
@@ -1335,6 +1442,8 @@ def _fill_combobox_once(page: Page, f: dict, value: str, school: bool, pick: Cal
             click_option(page, texts.index(opt))
             page.wait_for_timeout(300)
             _leave_cx(loc)
+            if norm(opt) != norm(value):
+                f["picked"] = opt
             return None
         close_list(page)
     shown = "、".join(texts[:6]) or "无"
@@ -1476,9 +1585,11 @@ def _fill_prompt(page: Page, f: dict, value: str, strict: bool = False) -> str |
             close_list(page)
             page.wait_for_timeout(400)
             if _fill_prompt_once(page, f, broader, False, False) is None:
-                log.info("   「%s」的列表里没有「%s」，选了「%s」", (f.get("label") or "")[:50], value[:40], broader)
-                f["picked"] = broader
+                f["picked"] = next(iter(_pill_texts(page, f)[-1:]), broader)
+                log.info("   「%s」的列表里没有「%s」，选了「%s」", (f.get("label") or "")[:50], value[:40], f["picked"])
                 return None
+    if err is None and not strict and (got := _pill_texts(page, f)) and norm(got[-1]) != norm(value):
+        f["picked"] = got[-1]  # the record says what stands there: "Chemistry and Applied Mathematics" was noted as the major looked for
     return err
 
 

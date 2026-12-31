@@ -1,13 +1,31 @@
+import subprocess
+import sys
 import threading
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
+import pytest
 from test_board import b  # noqa: F401  （先换成临时的资料夹，再导入别的）
+from test_lanes import held
 from test_manager import put
 
+import apply_jobs
 import board
 import manager
 import together
+from jobagent import config
+from jobagent.apply import person
+
+
+
+@pytest.fixture(autouse=True)
+def own_places(monkeypatch, tmp_path):
+    """位置和“没人在”的记号都用自己的：别的测试、真的在投的都碰不到。"""
+    monkeypatch.setattr(apply_jobs, "LOCKS", tmp_path)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(together, "AGAIN", 0.05)
+
 
 PLAN = {**manager.load_plan(), "Workday进得去的机房": ["wd12"], "同一家公司一共最多": 1, "拿不准也投的岗位": []}
 
@@ -161,3 +179,111 @@ def test_the_window_that_did_not_come_forward_counts_as_nobody_there(b):  # noqa
     import apply_jobs
     from jobagent.apply import person
     assert together.AWAY.search(person.AWAY) and apply_jobs.ONLY_PERSON.search(person.AWAY) and together.NEEDS_HIM.search(person.AWAY)
+
+
+def test_no_place_free_waits_and_tries_the_same_one_again(b, capsys):  # noqa: F811
+    """六个位置让 Workday 占了两个，apply_jobs 说“投递已经开满了”就退出，这里当成 JazzHR 在休息，剩下的全跳过，一共只投了 3 份。"""
+    jobs, ran = [dict(b.get(put(b, f"co{n}", ats="jazzhr", status=board.MANUAL, reason="人机验证"))) for n in range(3)], []
+
+    def run(cmd):
+        ran.append(cmd[-1])
+        if len(ran) < 3:
+            return SimpleNamespace(returncode=apply_jobs.FULL)
+        settle(cmd[-1], board.DONE)
+    together.go(jobs, run)
+    assert ran == [jobs[0]["id"]] * 2 + [r["id"] for r in jobs] and all(b.get(r["id"])["status"] == board.DONE for r in jobs)
+    out = capsys.readouterr().out
+    assert out.count("位置都占着") == 1 and "在休息" not in out
+    assert b.conn.execute("SELECT reason FROM log WHERE job_id = ? AND new = ? AND who = ?", (jobs[0]["id"], board.MANUAL, together.WHO)).fetchone()[0] == "人机验证"  # 等的时候放回原样
+
+
+def test_while_every_place_is_taken_nothing_is_put_in_the_queue(b, tmp_path, monkeypatch):  # noqa: F811
+    """放进 待投 再干等，会被自动投的那几路领走，在没人看的窗口里撞上验证。"""
+    monkeypatch.setitem(apply_jobs.PLACES, "本人点", ("投递-5",))
+    r, ran = dict(b.get(put(b, "one", ats="jazzhr"))), []
+    with held(tmp_path, "投递-5"):
+        t = threading.Thread(target=together.go, args=([r], lambda cmd: ran.append(cmd) or settle(cmd[-1], board.DONE)))
+        t.start(), time.sleep(0.4)
+        assert t.is_alive() and not ran and b.get(r["id"])["status"] == board.NEW
+    t.join(10)
+    assert len(ran) == 1 and b.get(r["id"])["status"] == board.DONE
+
+
+def test_apply_jobs_says_in_its_exit_code_that_there_was_no_place(tmp_path):
+    code = f"""import sys; sys.path[:0] = [{str(together.HERE)!r}, {str(together.HERE.parent / 'EasonPilot' / 'src')!r}]
+import apply_jobs, pathlib; apply_jobs.LOCKS = pathlib.Path({str(tmp_path)!r})
+with apply_jobs.alone('试填', 'x'), apply_jobs.alone('试填', '位置满了'): pass"""
+    p = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True)
+    assert p.returncode == apply_jobs.FULL == together.FULL and "位置满了" in p.stderr and together.BRAKED == apply_jobs.BRAKED and together.OFFLINE == apply_jobs.OFFLINE
+
+
+def test_a_resume_not_checked_yet_leaves_the_others_of_that_system(b):  # noqa: F811
+    jobs, ran = [dict(b.get(put(b, f"co{n}", ats="bamboohr"))) for n in range(2)], []
+
+    def run(cmd):
+        ran.append(cmd[-1])
+        if len(ran) == 1:
+            b.conn.execute("UPDATE jobs SET reason = '等你核对「x」简历，核对好后会自动投' WHERE id = ?", (cmd[-1],))
+        else:
+            settle(cmd[-1], board.DONE)
+    together.go(jobs, run)
+    assert ran == [r["id"] for r in jobs] and b.get(ran[0])["status"] == board.NEW
+
+
+def test_the_net_going_down_for_a_moment_is_no_rest_of_the_system(b):  # noqa: F811
+    jobs, ran = [dict(b.get(put(b, f"co{n}", ats="bamboohr"))) for n in range(2)], []
+
+    def run(cmd):
+        ran.append(cmd[-1])
+        if len(ran) == 1:
+            b.conn.execute("UPDATE jobs SET reason = ? WHERE id = ?", (f"{apply_jobs.OFFLINE}，没有提交，网好了再投：x", cmd[-1]))
+        else:
+            settle(cmd[-1], board.DONE)
+    together.go(jobs, run)
+    assert ran == [jobs[0]["id"], jobs[0]["id"], jobs[1]["id"]]
+
+
+@pytest.mark.parametrize("said, status", [
+    ("你点了提交，网站几次都把表退了回来，申请没有交上：Invalid file type", board.FAILED),
+    ("你点过提交，网站把表退了回来，之后 5 分钟没等到你点提交，申请没有提交；这份要你本人点（我是真人、提交）", board.MANUAL),
+    ("你动过这个窗口，但 5 分钟没等到你点提交，申请没有提交；这份要你本人点（我是真人、提交）", board.MANUAL),
+    ("你点了提交，网站又弹出真人检查，5 分钟没等到它做完，申请没有提交；这份要你本人点（我是真人、提交）", board.MANUAL),
+    ("窗口被关掉了，没看到点提交，申请没有提交；这份要你本人点（我是真人、提交）", board.MANUAL)])
+def test_he_was_there_so_the_next_window_comes(b, said, status):  # noqa: F811
+    """他点了，网站不收；后面三个窗口跟着全放回去了。"""
+    jobs, ran = [dict(b.get(put(b, f"co{n}", ats="jazzhr"))) for n in range(2)], []
+
+    def run(cmd):
+        ran.append(cmd[-1])
+        settle(cmd[-1], *((status, said) if len(ran) == 1 else (board.DONE, "")))
+    together.go(jobs, run)
+    assert ran == [r["id"] for r in jobs]
+    assert (jobs[0]["id"] in {r["id"] for r in together.waiting(b, PLAN)}) is (status == board.MANUAL)  # 没交成的下次还在名单里
+
+
+def test_after_stop_no_lane_opens_another_one(b, monkeypatch, capsys):  # noqa: F811
+    """说“停”的时候有一份刚交完：那一路不能再开一份新的。没人看着的那种（here=False）不归它管。"""
+    jobs, ran = [dict(b.get(put(b, f"co{n}", ats="bamboohr"))) for n in range(3)], []
+
+    def run(cmd):
+        ran.append(cmd[-1])
+        monkeypatch.setattr(sys, "argv", ["together.py", "stop"]), together.main()
+        settle(cmd[-1], board.DONE)
+    together.go(jobs, run)
+    assert len(ran) == 1 and [b.get(r["id"])["status"] for r in jobs] == [board.DONE, board.NEW, board.NEW] and "先停下" in capsys.readouterr().out
+    together.go(jobs[1:], run, here=False)
+    assert len(ran) == 3
+
+
+def test_what_was_put_back_after_stop_is_listed_again(b):  # noqa: F811
+    r = dict(b.get(put(b, "one", ats="bamboohr")))
+    together.go([r], lambda cmd: settle(cmd[-1], board.MANUAL, person.STOPPED))
+    assert [x["id"] for x in together.waiting(b, PLAN)] == [r["id"]] and apply_jobs.ONLY_PERSON.search(person.STOPPED)
+
+
+def test_the_programs_know_when_the_calling_began(b, monkeypatch):  # noqa: F811
+    """说“停”时才刚打开的那份，自己的开始时间比“停”还晚：看的是这一轮从什么时候开始弹的。"""
+    seen, r, began = [], dict(b.get(put(b, "one", ats="bamboohr"))), time.time()
+    monkeypatch.setattr(together.subprocess, "run", lambda cmd, env=None: seen.append(env) or settle(cmd[-1], board.DONE))
+    together.go([r])
+    assert began <= float(seen[0][person.SESSION]) <= time.time()

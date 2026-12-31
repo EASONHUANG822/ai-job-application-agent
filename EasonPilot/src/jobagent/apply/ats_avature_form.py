@@ -7,10 +7,15 @@ the bar is missing, the form's own note of the page that comes after it says so.
 Only the runner presses that button."""
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import re
+import sqlite3
+from datetime import datetime
 from urllib.parse import urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from ..resume import structured
@@ -57,6 +62,25 @@ _SKILLS_JS = """(keep) => { const all = [...document.querySelectorAll('select.se
   return {id: box.id, tags: [...box.selectedOptions].map((o) => o.text)}; }"""
 
 
+# every file name written on the applicant's own page, one by one. Read with a GET from the form's page: that page stays as it is
+_PROFILE_FILES_JS = """async (url) => { const r = await fetch(url, {credentials: 'same-origin'});
+  if (!r.ok || r.redirected && /\\/(login|register)\\b/i.test(new URL(r.url).pathname)) return null;
+  const doc = new DOMParser().parseFromString(await r.text(), 'text/html'), out = [], is = /\\.(pdf|docx?|rtf|txt|odt)\\b.{0,40}$/i;
+  if (doc.querySelector('input[type=password]')) return null;
+  doc.querySelectorAll('script, style, template, noscript').forEach((e) => e.remove());
+  for (const e of doc.querySelectorAll('*')) {
+    for (const n of e.childNodes) if (n.nodeType === 3 && is.test(n.data.trim())) out.push(n.data);
+    for (const k of ['title', 'download', 'aria-label', 'value', 'data-filename', 'data-file-name']) if (is.test((e.getAttribute(k) || '').trim())) out.push(e.getAttribute(k));
+  }
+  const tidy = (t) => t.replace(/\\s+/g, ' ').trim();
+  const near = [...doc.querySelectorAll('a[href], button')].filter((e) => /resume|\\bcv\\b|document|attach|file\\b/i.test(e.textContent + e.getAttribute('href')))
+    .map((e) => `${tidy(e.textContent).slice(0, 40)}→${(e.getAttribute('href') || '').split('?')[0].split('/').pop().slice(0, 40)}`);
+  return {files: out.map(tidy), near: [...new Set(near)].slice(0, 6)}; }"""
+_BEFORE_NAME = re.compile(r"(?i)^(your |my |current |attached |uploaded )*(resume|cv|curriculum vitae|file|document|attachment|download|view|remove|delete)s?( ?/ ?(resume|cv))?( file)?( name)?(\s*[:*]\s*|\s+)(?=\S)")
+_FILE_NAME = re.compile(r"(?i)(.{0,150}?[\w)\]]\.(?:pdf|docx?|rtf|txt|odt))(?![\w.])")
+_OTHER_PAPER = re.compile(r"(?i)cover[\W_]*letter|transcript|portfolio|certificat|reference")
+
+
 def own_skills(data: dict | None) -> list[str]:
     """The resume's skills one by one: "Python (pandas, NumPy)" is three."""
     out = [part.strip() for group in ((data or {}).get("skills") or {}).values() for s in group or [] for part in re.split(r"[(),]", str(s))]
@@ -68,6 +92,7 @@ class AvatureForm(Adapter):
     step = None        # [2, 3]: the second of three steps; None where the site shows no bar
     after = ""         # "AdditionalQuestions2", "Success": where the site goes once this form is through
     page_no = ""       # the page that was filled last, by the form's own count
+    looked = False     # read the applicant's own page for the resume it holds
     emptied = frozenset()  # boxes for the present job, cleared once
     new_account = None # (site, address) beside a new password: the account exists once the site shows us as signed in, or took the application
 
@@ -127,6 +152,8 @@ class AvatureForm(Adapter):
     def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
         self._where(page)
         self._resume_there(page, ctx)
+        if self.submit_button(snap) is not None:  # the page that is taken for the last one: the last check comes next
+            self._resume_on_profile(page, ctx)
         self._yearly_pay(page, snap, ctx)
         return super().check(page, snap, ctx)
 
@@ -139,6 +166,45 @@ class AvatureForm(Adapter):
             raise Failed(f"草稿里的简历是 {shown[1].strip()}，这个岗位该用 {ctx.resume_pdf.name}，没有继续")
         if re.search(r"(?i)\b(resume|cv)\b[\s*:]{0,6}" + re.escape(ctx.resume_pdf.name), page.inner_text("body")):
             ctx.qa.append({"label": "CV / Resume（草稿里已经有的文件）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
+
+    def _resume_on_profile(self, page: Page, ctx) -> None:
+        """CBRE takes the resume once: for the next job it goes straight to the employer's questions and uses what the account has, and the
+        last check, rightly, saw no resume. The applicant's own page names the file: only looked at, never changed. Noted when it is this
+        job's file by its whole name and the only resume there. An earlier application is no proof: it may have had another one."""
+        if self.looked or ctx.resume_pdf is None or any(q["kind"] == "file" and q["value"] == "resume" and not q.get("error") for q in ctx.qa):
+            return
+        self.looked = True
+        link = page.locator('a[href$="/Profile"]').first
+        url = link.evaluate("e => e.href") if link.count() else re.sub(r"/[^/]+/?$", "/Profile", page.url.split("?")[0].split("#")[0])
+        if urlsplit(url)[:2] != urlsplit(page.url)[:2]:
+            return  # another site's page: not this account's
+        try:
+            said = page.evaluate(_PROFILE_FILES_JS, url)
+        except PlaywrightError as e:
+            log.info("   账号的个人资料页没读到：%s", str(e).splitlines()[0][:100])
+            return
+        own = ctx.resume_pdf.name
+        names = {m[1].strip() for t in (said or {}).get("files") or [] if (m := _FILE_NAME.match(t))}  # not "We accept .pdf and .docx"
+        resumes = {n if n == own else _BEFORE_NAME.sub("", n).strip() for n in names if not _OTHER_PAPER.search(n)}
+        if not resumes:
+            log.info("   这家没让重新传简历，账号的个人资料页上%s", f"没写存的是哪个文件。页上和文件有关的：{'；'.join(said['near']) or '没有'}" if said is not None else "要重新登录才看得到")
+        elif resumes == {own} and not self._went_up_here(page, ctx):
+            log.info("   账号里存的也叫 %s，但没有这一版（%s 改过）在这个网站传上去的记录，可能是旧版，不算", own, f"{datetime.fromtimestamp(ctx.resume_pdf.stat().st_mtime):%m-%d %H:%M}")
+        elif resumes == {own}:
+            log.info("   这家没让重新传简历，用的是账号里存的 %s，正是这次该用的", own)
+            ctx.qa.append({"label": "CV / Resume（账号个人资料里存的文件）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
+        else:
+            raise Failed(f"这家没让重新传简历，账号里存的是 {'、'.join(sorted(resumes))[:200]}，这个岗位该用 {own}，没有投")
+
+    def _went_up_here(self, page: Page, ctx) -> bool:
+        """This version of the file was uploaded at this site: a new version keeps the name, and the account would go on with the old one."""
+        if not getattr(ctx, "db_path", None) or not ctx.resume_pdf.is_file():
+            return True  # nothing to go by (a test)
+        since, host = datetime.fromtimestamp(ctx.resume_pdf.stat().st_mtime).isoformat(), urlsplit(page.url).hostname
+        with contextlib.closing(sqlite3.connect(f"file:{ctx.db_path}?mode=ro", uri=True)) as conn:
+            rows = conn.execute("SELECT final_url, answers FROM attempts WHERE status IN ('submitted', 'unconfirmed') AND at >= ?", (since,)).fetchall()
+        return any(urlsplit(url or "").hostname == host and any(q.get("kind") == "file" and q.get("value") == "resume" and q.get("basis") != "kept" and not q.get("error") for q in json.loads(said or "[]"))
+                   for url, said in rows)
 
     def _yearly_pay(self, page: Page, snap: Snapshot, ctx) -> None:
         """An employer asks for the "Annual Gross Salary Expectation" in a box that keeps only the digits: "$38 per hour" became 38 a year."""

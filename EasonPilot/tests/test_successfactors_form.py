@@ -616,7 +616,7 @@ def test_a_replacement_major_is_that_very_one(form, monkeypatch):
     f = next(iter(read(page, a).values()))
     assert forms.fill_field(page, f, "Business", lambda v: None) is None
     assert page.locator("#c").input_value() == "Business"
-    assert [p[0] for p in forms._own_picks(f, "Business")] == ["Business", "Finance"] * 2, "the ones before it were not in the list"
+    assert [p[0] for p in forms._own_picks(f, "Business")] == ["Business", "Finance"] * 3, "itself, then \"Business - …\", then a merged entry; the ones before it were not in the list"
 
 
 def test_the_record_says_what_was_picked(form):

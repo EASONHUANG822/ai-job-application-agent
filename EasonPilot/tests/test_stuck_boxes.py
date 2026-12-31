@@ -389,5 +389,15 @@ def test_read_speak_and_write_are_levels():
     p = {"language_levels": {"Chinese": "highest", "English": "advanced"}}
     page = [box("l1", "Language", "Chinese (Mandarin)")] + [box(k, k, "Advanced", ["Beginner", "Intermediate", "Advanced", "Fluent"]) for k in ("Read", "Speak", "Write", "Understand")]
     assert levels(page, p) == {k: "Fluent" for k in ("Read", "Speak", "Write", "Understand")}
+    # a word for the bottom of the list that isn't known must not leave it all to the LLM; the page has "I am fluent in this language." in between
+    for low in ("Beginning", "Minimal", "Some", "Unable"):
+        page = [box("l1", "Language", "Chinese (Mandarin)"), {"id": "ok", "label": "I am fluent in this language.", "kind": "checkbox_single", "value": False}] + \
+               [box(k, k, "", ["Select One", low, "Intermediate", "Advanced", "Fluent"]) for k in ("Read", "Speak", "Write")]
+        assert {k: v for k, v in levels(page, p).items() if k != "ok"} == {k: "Fluent" for k in ("Read", "Speak", "Write")}
+    listed = ["Minimal", "Intermediate", "Advanced", "Fluent"]
+    assert answers._level(listed, "advanced") == "Advanced"
+    # nothing is guessed when the unknown word may be the top one, or the known ones don't reach it
+    for unsure in (["Advanced", "Fluent", "Superior"], ["Advanced", "Fluent", "C2"], ["Minimal", "Intermediate", "Advanced"], ["Minimal", "Expert", "Fluent"], ["Low", "Medium", "High"], ["Minimal", "Intermediate", "Fluent"]):
+        assert answers._level(unsure, "highest") is None, unsure
     # words that only begin like them
     assert not any(answers._LEVEL_BOX.match(x) for x in ("written warning", "write your name", "speaker", "read and agree", "understanding of excel"))

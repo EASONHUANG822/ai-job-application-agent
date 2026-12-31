@@ -35,7 +35,7 @@ class Problem:
     fix: str | None = None     # value to enter instead; None: can't be corrected automatically
     item: int | None = None    # index into this page's readback items
     nth: int | None = None
-    source: str = "rule"       # rule | llm
+    source: str = "rule"       # rule | llm | major (never "the closest the site offers")
 
     def text(self) -> str:
         return f"{self.field[:70]}：页面上是「{self.shown or '空'}」，应为「{self.expected}」"
@@ -123,6 +123,30 @@ def rule_problems(items: list[dict], profile: dict, row) -> list[Problem]:
         if (conflict := answers._sensitive_conflict(f, value, profile)):
             out.append(mk("与工作授权资料一致的答案", None))  # the planner never picks these: something else changed it
             log.warning("   总核对：工作授权类答案和资料不一致：%s", conflict)
+    return out
+
+
+_MAJOR_BOX = re.compile(r"^(education \d+ )?((primary |academic |college |degree )?major( field of study| area of study)?|fields? of study|(academic )?discipline|area of study|course of study)$")
+
+
+def major_problems(items: list[dict], profile: dict, seen: list[dict] = (), text: str = "", corrected: dict = {}) -> list[Problem]:  # noqa: B006
+    """A list's entry with one of the applicant's majors and a subject beside it that they didn't study: "Chemistry and Applied Mathematics"
+, "Applied Mathematics and Physics". An entry without any word of theirs is the judge's
+    to weigh: it may be the closest the list has. `seen`: the pages before a review page, whose `text` tells what became of a `corrected` one."""
+    majors = [(re.split(r"[,;(]", str(e.get("degree") or "").split(" in ", 1)[-1])[0].strip(), e.get("field_alternatives") or []) for e in profile.get("education") or []]
+    known = [w for own, alts in majors for w in (own, *alts, *forms.broader_majors(own)) if w]
+    out, last = [], {(f.get("label"), f.get("nth", 0)): f for f in seen}
+    for i, f in [*enumerate(items), *((None, f) for f in last.values())]:
+        label, value = f.get("label", ""), re.sub(r"\s*[×✕]\s*(Clear)?\s*$", "", shown(f))
+        if not value or f["kind"] not in ("combobox", "select", "radio") or not _MAJOR_BOX.match(norm(label)):
+            continue
+        if any(not forms.other_subject(w, value) for w in known) or any(forms.major_pick(f, own, [value])[1] for own, _ in majors):
+            continue
+        if i is None and ((norm(label), f.get("nth")) in corrected or (norm(label), None) in corrected) and norm(value) not in norm(text):
+            continue  # put right since
+        meant = next((own for own, alts in majors if (not alts or forms.same_subject(own, alts)) and (set(forms._major_words(own)) - forms._NO_SUBJECT) & set(forms._major_words(value))), None)
+        if meant:
+            out.append(Problem(label, shown(f), meant, meant, i, f.get("nth"), "major"))
     return out
 
 
@@ -243,8 +267,9 @@ def judge(llm, profile: dict, row, items: list[dict], text: str, qa: list[dict],
         if _eeo_agrees(label, shown_now, profile):
             continue  # An employer: "Man" is the profile's gender; the judge mixed it up with the transgender question
         words = {w for w in norm(fix or "").split() if len(w) > 3}
-        if words and re.search(r"field of study|major|discipline", norm(label)) and words <= set(norm(shown_now).split()):
-            continue  # "Artificial Intelligence and Robotics" already is the closest the list offers
+        if words and re.search(r"field of study|major|discipline", norm(label)) and words <= set(norm(shown_now).split()) and not forms.other_subject(fix, shown_now):
+            continue  # "Artificial Intelligence and Robotics" already is the closest the list offers. "Chemistry and Applied Mathematics" is no such thing:
+            # the judge had seen it, and it was let through here because every word of the right major is in it
         if re.fullmatch(r"(websites?|languages?|(type to add )?skills|certifications?|licenses and certifications|"
                         r"social network urls)", norm(label)) and norm(shown_now) in ("", "no response"):
             # an empty optional section (an employer: "Websites: No Response"; Trinity's Workday skills box "Type to Add Skills",
@@ -368,7 +393,7 @@ def run(page: Page, adapter, snap: forms.Snapshot, ctx, qa: list[dict]) -> tuple
     # no such choice
     known = getattr(ctx, "field_options", None) or {}
     items = [{**f, "options": f.get("options") or known.get((f.get("label"), f.get("nth", 0))) or []} for f in items]
-    problems = rule_problems(items, ctx.profile, ctx.row)
+    problems = rule_problems(items, ctx.profile, ctx.row) + major_problems(items, ctx.profile, (getattr(ctx, "seen", None) or []) if text else [], text, getattr(ctx, "corrections", None) or {})
     if text and ctx.row is not None:
         from .adapters import resume_targets
         problems += missing_entries(text, resume_targets(ctx))

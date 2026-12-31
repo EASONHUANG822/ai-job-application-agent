@@ -82,6 +82,7 @@ def test_pay_is_read_where_it_is_written(monkeypatch):
         sheet = {"files": [{"label": "Resume", "what": "resume", "file": "r.pdf"}], "fields": [], "page_title": "", "text": "", "posting": page}
         assert final_check.check({"company": "Acme", "title": "Intern", "location": "", "url": "", "jd": jd}, {"company": "Acme", "resume": "BA"}, sheet, llm) == ([], [])
     assert "$25 per hour, the middle" in told[0] and "$22 per hour, the middle" in told[1] and "expectation for this job" not in told[2]
+    assert "page today" in told[1] and "Pay: $20 - $24/hour." in told[1] and "page today" not in told[0] + told[2]  # 数不一样时，网页上的原话也给核对看
 
 
 def test_the_checker_reads_every_confirmed_resume(monkeypatch, tmp_path):

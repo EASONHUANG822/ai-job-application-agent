@@ -431,6 +431,8 @@ def _leave_puzzle_to_person(page: Page, ctx, site: Site) -> None:
             if time.time() > end:
                 person.nobody_came()
                 raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有做完 {site.name} 的拼图验证，没有登录或注册，也没有提交")
+            if person.was_away(ctx):  # he said "stop"
+                raise Blocked(person.STOPPED)
             page.wait_for_timeout(500)
         person.came()
     page.wait_for_timeout(3000)
@@ -462,6 +464,8 @@ def human_check(page: Page, ctx, site: Site) -> None:
                     return
             except PlaywrightError:
                 break
+            if person.was_away(ctx):  # he said "stop"
+                raise Blocked(person.STOPPED)
         person.nobody_came()
     raise Blocked(f"{PERSON_WAIT // 60} 分钟内没有点登录页的“我是真人”，没有登录，也没有提交")
 

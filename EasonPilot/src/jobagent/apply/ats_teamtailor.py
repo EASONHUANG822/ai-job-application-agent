@@ -23,7 +23,10 @@ from .forms import Snapshot, snapshot
 OTHER_JOBS = re.compile(r"(?i)\b(other|future|new|upcoming) (job|employment|career|position|role|opportunit|posting|vacanc)")
 POSTING = re.compile(r"(?i)^(https://[^/?#]+(?:/[a-z]{2}(?:-[a-z]{2})?)?/jobs/\d+[^/?#]*)")
 HELD = re.compile(r"(?i)^https://([^/?#]+)(?:/[a-z]{2}(?:-[a-z]{2})?)?/jobs/(\d+)[^/?#]*/applications/email_verification_needed\b")
-SENT = re.compile(r"(?i)/applications/[0-9a-f-]{36}/thanks|/jobs/\d+[^/?#]*/surveys\?(?:[^#]*&)?job_application_id=[0-9a-f-]{36}")
+# the voluntary survey comes once the application is in: at /surveys?job_application_id=…, or behind a key of its own, 32 random bytes as
+# text, with or without the number
+SENT = re.compile(r"(?i)/applications/[0-9a-f-]{36}/thanks|/jobs/\d+[^/?#]*/surveys(?:\?(?:[^#]*&)?job_application_id=[0-9a-f-]{36}|"
+                  r"/(?-i:(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z]))[\w-]{40,}/?(?:[?#]|$))")
 MAIL_WAIT = 90  # seconds; MacLean-Fogg's came within one
 
 

@@ -94,15 +94,15 @@ def test_he_ticks_and_presses_and_the_window_stays_until_it_is_in(site):
 
 def test_a_tick_alone_sends_nothing_and_the_window_stays(site):
     site.do = [tick]
-    with pytest.raises(Blocked, match="没有点提交.*申请没有提交.*真人"):
+    with pytest.raises(Blocked, match="动过这个窗口.*没等到你点提交.*申请没有提交.*真人"):
         site.go()
-    assert site.posts == [] and person.was_away(site.ctx)
+    assert site.posts == [] and not person.was_away(site.ctx)  # somebody ticked it: the next window comes
 
 
 def test_nobody_there(site):
     with pytest.raises(Blocked, match=r"\d+ 分钟内没有点"):
         site.go()
-    assert site.posts == []
+    assert site.posts == [] and person.was_away(site.ctx) and site.hidden == 1
 
 
 def test_a_form_that_comes_back_gets_its_resume_again_and_waits_for_him(site):
@@ -127,6 +127,94 @@ def test_a_site_that_never_takes_it_is_not_asked_for_ever(site):
         site.go()
     assert len(site.said) == 1 + runner.GIVEN_BACK
     assert not person.was_away(site.ctx)  # he was there: the other windows go on
+
+
+def test_given_back_once_and_left_alone_is_not_nobody_there(site):
+    """He had pressed, the site didn't take it and he couldn't mend it. The windows behind it still come."""
+    site.answers = [FORM.format(red="Invalid file type", onclick=SEND, more="")]
+    site.do = [tick_and_press]
+    with pytest.raises(Blocked, match="点过提交，网站把表退了回来.*没等到.*申请没有提交.*真人"):
+        site.go()
+    assert len(site.posts) == 1 and not person.was_away(site.ctx) and site.hidden == 1
+
+
+def test_the_time_runs_from_the_last_thing_he_did(site):
+    """He is still correcting a line: the window doesn't go from under his hands."""
+    def types(page):
+        real, began = page.wait_for_timeout, time.time()
+
+        def wait(ms):
+            real(ms)
+            if time.time() - began < 6:
+                page.locator("[name=city]").press("x")
+            elif not site.posts:
+                tick_and_press(page)
+        page.wait_for_timeout = wait
+    site.do = [types]
+    assert site.go().status == "submitted"
+
+
+def stop():
+    """What 找岗位/together.py stop does."""
+    (config.DATA_DIR / "locks" / "person.away").touch()
+
+
+def test_stop_puts_the_window_away_at_once_and_nothing_is_sent(site, monkeypatch):
+    monkeypatch.setattr(runner, "PERSON_WAIT", 60)
+    site.do = [lambda page: (tick(page), stop())]
+    began = time.time()
+    with pytest.raises(Blocked, match="说了先停.*申请没有提交.*我是真人"):
+        site.go()
+    assert time.time() - began < 15 and site.posts == [] and site.hidden == 1 and shared.hold("person")
+
+
+def test_stop_leaves_alone_what_he_has_sent(site):
+    site.do = [lambda page: (tick_and_press(page), stop())]
+    assert site.go().status == "submitted" and len(site.posts) == 1
+
+
+def test_a_press_in_the_moment_of_the_stop_is_for_the_mailbox(site, monkeypatch):
+    """Between the last look and the window's going: "not sent" would put it on the list once more, and he would apply twice."""
+    real, done = person.was_away, []
+
+    def away(ctx):
+        if (said := real(ctx)) and site.said and not done:
+            done.append(press(site.page))
+        return said
+    monkeypatch.setattr(person, "was_away", away)
+    site.do = [lambda page: (tick(page), page.wait_for_timeout(100), stop())]
+    with pytest.raises(Unconfirmed, match="说了先停.*先查邮箱"):
+        site.go()
+    assert done and shared.hold("person")
+
+
+def test_stop_after_something_went_out_is_for_the_mailbox_too(site):
+    """He pressed a button of the site's own ("Yes, send it") and said stop."""
+    site.html = FORM.format(red="", onclick=SEND, more="<button id=other onclick=\"fetch('/save', {method: 'POST', body: '1'})\">Yes, send it</button>")
+    site.do = [lambda page: (page.locator("#other").click(), page.wait_for_timeout(300), stop())]
+    with pytest.raises(Unconfirmed, match="说了先停.*先查邮箱"):
+        site.go()
+
+
+def test_after_stop_a_form_that_comes_back_is_not_shown_again(site):
+    site.answers = [FORM.format(red="Invalid file type", onclick=SEND, more="")]
+    site.do = [lambda page: (tick_and_press(page), stop())]
+    with pytest.raises(Blocked, match="说了先停.*申请没有提交"):
+        site.go()
+    assert len(site.posts) == 1
+
+
+def test_pictures_he_leaves_after_his_press_are_not_nobody_there(site, monkeypatch):
+    up = "document.body.insertAdjacentHTML('beforeend', '<iframe id=big src=https://www.google.com/recaptcha/api2/bframe?k=1 width=400 height=580></iframe>')"
+    site.html = f"""<body><form id=f method=post action=/apply><input name=a value=1><input name=b value=2><input name=c value=3>
+        <button type=button id=go onclick="{up}">Submit</button></form></body>"""
+    site.do = [press]
+    began = time.time()
+    monkeypatch.setattr(runner, "time", SimpleNamespace(time=lambda: began + (time.time() - began) * 20, sleep=time.sleep, monotonic=time.monotonic))
+    monkeypatch.setattr(runner, "PERSON_WAIT", 300)
+    with pytest.raises(Blocked, match="又弹出真人检查.*申请没有提交.*我是真人"):
+        site.go()
+    assert not person.was_away(site.ctx)
 
 
 def test_pressed_without_the_box_the_window_stays(site):

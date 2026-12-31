@@ -2215,6 +2215,10 @@ def test_a_question_that_counts_student_visas_as_sponsorship():
         assert not _names_own_status(listed.format(other), {"f1_counts_when_named": True}), other
 
 
+REPUBLIC = ("Will you now or in the future require employment-based immigration sponsorship to work for our company (for example, H-1B, TN, L-1, E-3, O-1, Adjustment of Status portability, etc.)? "
+            "Note: {}")
+
+
 @pytest.mark.parametrize("label, named", [
     ("Will you require work authorization sponsorship by our company now or in the future? For example, if you are temporarily authorized to work pursuant to an F-1 "
      "student visa, H-1B visa, or similar status, but will require company sponsorship in the future, you should answer \"Yes\".", False),  # An employer
@@ -2245,6 +2249,16 @@ def test_a_question_that_counts_student_visas_as_sponsorship():
      "to work in the United States)?* * Candidates in F1 OPT/CPT status should answer \"Yes\" to Question 3 when they anticipate they will require sponsorship to continue "
      "employment beyond their OPT/CPT status. Candidates eligible to renew employment authorization without Snap’s sponsorship should answer “No” to Question 2.", False),
     ("Will you require sponsorship? Candidates in F1 OPT/CPT status should answer \"Yes\".", True),
+    (REPUBLIC.format("Individuals working pursuant to F-1 OPT/STEM OPT/CPT and planning to ask for employment sponsorship in the future should answer “Yes.”"), False),
+    (REPUBLIC.format("Candidates on F-1 OPT or CPT who plan to seek sponsorship later should select 'Yes'."), False),
+    (REPUBLIC.format("Those in F-1 status (OPT, CPT) and intending to request company sponsorship in the future must answer Yes"), False),
+    # F-1, OPT or CPT itself gets the Yes there
+    (REPUBLIC.format("Individuals working pursuant to F-1 OPT/STEM OPT/CPT should answer “Yes.”"), True),
+    (REPUBLIC.format("Individuals working pursuant to F-1 OPT/STEM OPT/CPT or planning to ask for employment sponsorship in the future should answer “Yes.”"), True),
+    (REPUBLIC.format("Individuals working pursuant to F-1 OPT and planning to ask for CPT sponsorship in the future should answer “Yes.”"), True),
+    (REPUBLIC.format("Individuals working pursuant to F-1 OPT and planning to ask for employment sponsorship in the future should answer “Yes.” So should anyone on CPT."), True),
+    (REPUBLIC.format("Individuals working pursuant to F-1 OPT and planning to work in the future should answer “Yes.”"), True),
+    (REPUBLIC.format("").replace("O-1,", "O-1, F-1 CPT,"), True),
     ("Will you require sponsorship? Candidates in F1 OPT/CPT status should answer \"Yes\" when they apply.", True),
     ("Will you require sponsorship once your OPT or CPT expires?", False),
     ("Will you need employer sponsorship upon the expiration of your F-1 OPT or STEM OPT?", False),
@@ -2267,6 +2281,24 @@ def test_f1_as_todays_status_of_somebody_who_needs_sponsorship_later(label, name
     wa = {"requires_sponsorship_now_or_future": False, "f1_counts_when_named": True, "cpt_counts_when_named": True}
     assert _names_own_status(label, wa) is named and _needs_sponsorship(label, wa) is named
     assert _needs_sponsorship(label, {**wa, "requires_sponsorship_now_or_future": True})
+
+
+def test_republics_question_is_not_stopped():
+    """The No the program had written itself was held to go against the profile. An employer that offers sponsorship gets Yes."""
+    import copy
+
+    from jobagent import config
+    from jobagent.apply.answers import _sensitive_conflict
+    prof = copy.deepcopy(config.profile())
+    prof["work_authorization"] |= {"requires_sponsorship_now_or_future": False, "requires_sponsorship_now": False, "f1_counts_when_named": True, "cpt_counts_when_named": True}
+    f = {"kind": "radio", "options": ["Yes", "No", "Unsure or I need clarification"],
+         "label": REPUBLIC.format("Individuals working pursuant to F-1 OPT/STEM OPT/CPT and planning to ask for employment sponsorship in the future should answer “Yes.”")}
+    assert not _sensitive_conflict(f, "No", prof) and _sensitive_conflict(f, "Yes", prof)
+    prof["work_authorization"]["requires_sponsorship_now_or_future"] = True
+    assert _sensitive_conflict(f, "No", prof) and not _sensitive_conflict(f, "Yes", prof)
+    named = {**f, "label": REPUBLIC.format("Individuals working pursuant to F-1 OPT/STEM OPT/CPT should answer “Yes.”")}
+    prof["work_authorization"]["requires_sponsorship_now_or_future"] = False
+    assert _sensitive_conflict(named, "No", prof) and not _sensitive_conflict(named, "Yes", prof)
 
 
 @pytest.mark.parametrize("label, named", [

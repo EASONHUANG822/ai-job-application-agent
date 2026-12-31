@@ -78,6 +78,8 @@ class UKG(UKGForm):
                         go.click()
                         settle(page, 4000)
                         break
+                    if getattr(ctx, "person_turn", None) and person.was_away(ctx):  # he said "stop"
+                        raise Blocked(person.STOPPED)
                     page.wait_for_timeout(500)
                 except PlaywrightError:
                     settle(page, 2000)

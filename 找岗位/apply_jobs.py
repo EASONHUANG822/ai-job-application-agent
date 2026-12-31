@@ -90,7 +90,7 @@ LOCKS = HERE  # 测试换成临时文件夹：真的在试填时，测试不该�
 
 @contextmanager
 def alone(name: str, busy: str):
-    """投递同时最多跑三个，另有一路专门投 Workday，试填一个。程序退出时锁自动放开。"""
+    """投递同时最多跑三个，另有一路专门投 Workday，试填一个。程序退出时锁自动放开。没有位置：退出码 FULL，什么也没动，叫它的程序过一会儿再来。"""
     for place in PLACES[name]:
         with (LOCKS / f"{place}.lock").open("w") as lock:
             try:
@@ -99,10 +99,26 @@ def alone(name: str, busy: str):
                 continue
             yield
             return
-    sys.exit(busy)
+    print(busy, file=sys.stderr, flush=True)
+    full = SystemExit(busy)
+    full.code = FULL
+    raise full
+
+
+def room(name: str) -> bool:
+    """现在还有没有位置。只看一眼，不占。"""
+    for place in PLACES[name]:
+        with (LOCKS / f"{place}.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                continue
+    return False
 
 
 BRAKED = 3  # 因为刹车停下时的退出码
+FULL = 4  # 位置满了、没有开始时的退出码。以前和别的出错一样是 1，together.py 分不出来，当成“这个系统在休息”，把它剩下的全跳过了
 HELD_BACK = "否决过没有打开"  # 核对否决过的，在总入口拦下；不算“没填完”
 SITE_DOWN = "网站在维护"  # ats_oracle 写的；manager.after_maintenance 过几个小时放回去
 UNFINISHED = 6  # 连着这么多份都没填完，就停
@@ -493,6 +509,8 @@ def main() -> None:
                     print("没有处理任何岗位：总表里没有 待投 的，或者今天到上限了")
             except runner.AlreadyRunning as e:
                 print(e)
+                if a.id and not a.watch:
+                    sys.exit(FULL)
             if stopped:
                 sys.exit(BRAKED)  # 一直开着的也停：要人查清楚再开，不能过一分钟自己接着投
             if not a.watch:

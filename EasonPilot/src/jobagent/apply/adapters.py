@@ -80,6 +80,8 @@ _CLOSED = re.compile(
     r"job (posting )?(is )?(no longer|not) (available|found|active)|this (job|position|posting) (has )?(expired|closed)|"
     r"the page you (are looking for|requested) (doesn.t|does not|could not)|job not found"
 )
+# the address says it, whatever the page does: Paylocity sends a job that was taken down to /Recruiting/Jobs/JobNotFound
+_CLOSED_AT = re.compile(r"(?i)/(job|posting|position|requisition|vacancy)s?[-_]?(not[-_]?found|no[-_]?longer[-_]?available|unavailable|closed|expired)(\.\w{2,5})?/?$")
 _COOKIES = re.compile(r"(?i)^(accept( all)?( cookies)?|allow all( cookies)?|i accept|agree|got it|ok)$")
 
 
@@ -542,6 +544,7 @@ class Adapter:
     root: str | None = None
     may_have_sent = False  # a human check seen after Submit doesn't prove that nothing was sent
     person_submits = True  # in a window that comes forward the person presses Submit himself (runner._his_to_send)
+    next_never_sends = False  # the button to the next page can't be the one that sends the application: that one is always called something else
     redraws_steps = False  # each step replaces the fields of the one before: wait for that before reading the next
     NEXT = re.compile(r"(?i)^(next|continue|save (and|&) continue|next step|proceed|continue (to|with) (apply|(the |your )?application))$")
     SUBMIT = re.compile(r"(?i)^(submit( (my |your )?application)?|send( my)? application|finish|complete application)$")
@@ -873,7 +876,7 @@ class Adapter:
         return False
 
     def is_closed(self, snap: Snapshot) -> bool:
-        return bool(_CLOSED.search(snap.text[:3000]))
+        return bool(_CLOSED.search(snap.text[:3000]) or _CLOSED_AT.search(urlsplit(snap.url or "").path))
 
     def assessment(self, page: Page) -> bool:
         """This step is an online test the applicant takes themselves, not a part of the form."""
@@ -1305,6 +1308,44 @@ OTHER_SCHOOL = re.compile(r"(?i)^education (\d+) — if (?:other|not listed)\b.{
 EDU_SCHOOL = re.compile(r"(?i)^education (\d+) — (?:school or university|college/university(?:/school)?|school(?! type\b)|university|name of (?:the )?(?:school|university|college|institution))\b")
 
 
+# the box for the name of a school the list lacks: "Education 2 — If Other School" (Delek), "If your school is not listed, please enter it"
+_NAME_OF_OTHER = re.compile(r"(?i)^(?:education (?P<n>\d+) — )?(?=.*\bif\b)(?=.*\b(?:other|not (?:listed|found|shown|on the list)|unlisted)\b)(?=.*\b(?:school|institution|university|college)\b)(?!.*\b(?:high school|degree|major|field|program|employe[er]|reference|city|state|country|address|gpa|grades?|years?|dates?|type|credits?|explain|why|how|relative\w*|referr\w*|worked|district|fraternity|sorority|club|financial|attended other|website|phone)\b).{0,110}$")
+
+
+def name_unlisted_school(page: Page, snap: Snapshot, ctx) -> bool:
+    """The list has no such school and "Other" was picked: its name goes into the box for that. What was picked is known only once the list is
+    filled, and the planner had left the box empty before. Only for the one school of the resume that no entry names."""
+    from ..resume import structured
+    from .forms import best_option, fill_field, is_unlisted_school, same_school
+    empty = lambda f: re.fullmatch(r"(?i)\W*(n/?a|none|not applicable)?\W*", str(f.get("value") or ""))  # noqa: E731
+    if not any(f["kind"] == "text" and empty(f) and _NAME_OF_OTHER.match(f.get("label") or "") for f in snap.fields):
+        return False
+    schools = [e["school"] for e in (structured(dict(ctx.row).get("resume")) or {}).get("education") or [] if e.get("school")]
+    picked = [f for f in snap.fields if f["kind"] in ("combobox", "select") and re.match(
+        r"(?i)^(education \d+ — )?(your |name of )?(the )?(school|university|college|institution)\b(?! (type|continent|country|state|city|location|address)\b)", f.get("label") or "")]
+    left = [s for s in schools if not any(best_option(s, [f["value"]], fuzzy=False) or same_school(s, [f["value"]]) for f in picked if f.get("value") and not is_unlisted_school(f["value"]))]
+    done = False
+    for i, f in enumerate(snap.fields):
+        if f["kind"] != "text" or not (m := _NAME_OF_OTHER.match(f.get("label") or "")):
+            continue
+        if not empty(f):
+            left = [s for s in left if not same_school(s, [f["value"]])]
+            continue
+        above = [p for p in picked if p["label"].lower().startswith(f"education {m['n']} — ")] if m["n"] else [p for p in snap.fields[:i] if p in picked][-1:]
+        if len(above) != 1 or not is_unlisted_school(above[0].get("value") or ""):
+            continue
+        own = schools[int(m["n"]) - 1] if m["n"] and 0 < int(m["n"]) <= len(schools) else ""
+        name = own if own in left else left[0] if len(left) == 1 else ""
+        if not name:
+            continue
+        err = fill_field(page, f, name, lambda v: None)
+        ctx.qa.append({"label": f["label"], "kind": "text", "value": name, "basis": "resume", "error": err, "nth": f.get("nth", 0)})
+        log.info("   「%s」写了列表里没有的那所学校", f["label"][:60])
+        left = [s for s in left if s != name]
+        done = True
+    return done
+
+
 def entry_problems(snap: Snapshot, ctx) -> list[str]:
     """Experience / education entries on any site: every resume school and job present (sites may re-sort them),
     and no entry with an empty school, degree, job title, company or start date."""
@@ -1405,6 +1446,7 @@ class Workday(Adapter):
     name = "workday"
     person_submits = False  # its check comes before the form; the window is behind by the time it is filled
     redraws_steps = True
+    next_never_sends = True  # "Save and Continue" leads to the review at the latest, and only that has "Submit"
     root = '[data-automation-id="applyFlowPage"], main, body'
     SUBMIT = re.compile(r"(?i)^submit$")
 
