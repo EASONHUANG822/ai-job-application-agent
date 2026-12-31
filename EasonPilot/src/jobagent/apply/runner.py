@@ -76,6 +76,7 @@ class Outcome:
     screenshots: list[str] = field(default_factory=list)
     url: str = ""
     wall: bool = False  # stopped by a whole-page security check
+    turned: bool = False  # "Next" was pressed and no other page was seen after it: on some sites that sends the application
 
 
 @dataclass
@@ -120,6 +121,7 @@ class ApplyContext:
     audit_settled: dict = field(default_factory=dict)  # (label, value) that stayed after re-entering the fix
     db_path: Path | None = None                        # where the "submitting" marker goes before a real submit
     submit_clicked: bool = False                       # this job's submit button was (maybe) clicked
+    turned: str = ""                                   # the page "Next" was pressed on, until another one has come
     part_sent: bool = False                            # a "Submit" was clicked and another page came: failing there is "unconfirmed"
     code_active: bool = False                          # no further screenshots or raw errors for this application
     qa: list = field(default_factory=list)             # this job's answers so far (an adapter adds what it chose in a dialog)
@@ -1756,7 +1758,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
     ctx.workday_signin_tried = ctx.workday_account_created = ctx.workday_verified = False
     ctx.answer_cache, ctx.corrections, ctx.audit_rounds, ctx.seen, ctx.field_options = {}, {}, 0, [], {}
     ctx.audit_settled, ctx.submit_clicked, ctx.code_active, ctx.guest_tried = {}, False, False, False
-    ctx.part_sent, ctx.sections = False, set()
+    ctx.part_sent, ctx.sections, ctx.turned = False, set(), ""
     resume_pdf = ctx.resume_pdf = resolve_file(ctx.profile, row, "resume", "")
     ctx.dialog_upload, ctx.resume_step, ctx.posting, ctx.person_checks, ctx.started = False, False, "", 0, time.time()
     ctx.letter_sent, ctx.letter, ctx.unlisted, ctx.insists = False, None, set(), set()
@@ -1850,6 +1852,8 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         if _refused(page):  # An employer's own site: "403 Forbidden", said to be a missing form
                             raise Blocked("网站拒绝访问（不会尝试绕过），请手动投")
                         raise (Blocked if adapter.name == "generic" else Failed)("页面上没有找到申请表" + _MANUAL[adapter.name == "generic"])
+                    if ctx.turned and (now_on := forms.page_signature(page)) and now_on != ctx.turned:
+                        ctx.turned = ""
                     timing.mark("填")
                     if (fields or adds) and adapter.prepare(page, ctx):  # e.g. Workday: add missing experience / education entries
                         snap = forms.snapshot(page, adapter.root)
@@ -1914,6 +1918,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         timing.mark("翻页")
                         ctx.binds += _binding_text(page, snap, ctx, adapter)
                         adapter.save(page, ctx)
+                        ctx.turned = step_sig or "?"
                         press_through(page, nxt)
                         if not adapter.redraws_steps:
                             settle(page, 3000)
@@ -2376,6 +2381,7 @@ def _run_apply(db: DB, mode: str, target: int | None, ids: list[str] | None, hea
                     log.info("→ [w%d] %s — %s（%s，%s 简历）", i + 1, row["company"], row["title"], row["ats"], row["resume"])
                     timing.start(row, mode)
                     out = apply_job(session, row, ctx)
+                    out.turned = bool(ctx.turned)
                     met = rules.detect_ats(out.url) if out.url and row["ats"] in ("", "other", None) else ""
                     seen_as = pause.as_seen(row, "" if met == "other" else met)
                     if out.wall:
@@ -2400,7 +2406,7 @@ def _run_apply(db: DB, mode: str, target: int | None, ids: list[str] | None, hea
         except queue.Empty:
             return False
         if out.status == "retry" and not requeued:
-            out = Outcome("failed", out.reason, out.answers, out.screenshots, out.url)  # retried enough
+            out = Outcome("failed", out.reason, out.answers, out.screenshots, out.url, turned=out.turned)  # retried enough
         if out.status != "held":
             _record(db, row, out, mode)
         if not requeued:  # a job that is tried again keeps its claim

@@ -51,6 +51,7 @@ config.DATA_DIR, config.DB_PATH, config.APPLICATIONS_CSV, board.DB_PATH, apply_j
 apply_jobs.LOCKS = T
 site_pace._folder, site_pace.LIMITS = (lambda: T / "site_visits"), {{"": site_pace.Limit(9, 0, 60)}}
 apply_jobs.accounts_ok, board.refill_if_low, board.Board.export = (lambda: False), (lambda b: False), (lambda self: None)
+apply_jobs.online = lambda: True
 apply_jobs.report.write_manual_list, runner.write_review = (lambda db: None), (lambda *a: "x")
 def run_apply(db, mode, ids=None, **kw):
     with (T / "sent").open("a") as f:

@@ -329,7 +329,7 @@
   // An employer titles them "Your Work Experience 2" / "Your Experience 1" / "Your Education 1", an employer "Professional
   // Experience 1", an employer "Work or Other Experience 5", an employer "Work History (Optional) 1" / "Education (Required) 1":
   // all named "Work Experience N" / "Education N" like everywhere else (section headings: forms.WORK_SECTION)
-  const ENTRY = new RegExp(String.raw`^(your\s+)?(professional\s+)?(work( or other)? experience|experience|employment|`
+  const ENTRY = new RegExp(String.raw`^((your|my)\s+)?(professional\s+)?(work( or other)? experience|experience|employment|`
     + String.raw`(employment|work) (history|details?)|where have you worked\??|education( history)?|schools? attended)(\s*\((optional|required)\))?\s*\d+$`, 'i');
   const entryLabel = (t) => `${/education|school/i.test(t) ? 'Education' : 'Work Experience'} ${t.match(/\d+$/)[0]}`;
   // SuccessFactors: "Row number 2" of a section named by its bar ("Previous Employment", "Formal Education", "Language Skills")

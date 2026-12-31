@@ -28,6 +28,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import requests
 import yaml
 
 HERE = Path(__file__).resolve().parent
@@ -109,8 +110,50 @@ ONLY_PERSON = re.compile("人机验证|本人|我是真人|手动投|激活|网�
                          # 没有推荐人，必须填的投不了，不再问；声明里顺带一句“reference requests”的不算
                          r"要一位推荐人|(?i:\b(list|provide|give|enter)\b[^.;：；]{0,40}\breferences\b|\breference #\d)")
 NO_CREDIT = re.compile(r"API 限流|hit your \S+ limit|Claude 现在用不了")
+NET_DOWN = re.compile(r"ERR_(NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|CERT_AUTHORITY_INVALID)")
+OFFLINE = "家里的网断了一会儿"  # 不是岗位的毛病：原样放回去。断了七分钟，五个岗位被记成“没填完”“需手动投”
 IS_WORKDAY = "myworkdayjobs.com"  # 弹了整页检查：头一次停 30 分钟，恢复后一小时内又弹停两小时
 REFUSED = re.compile("网站拒绝|选图片")  # 网站不让程序进：这个招聘系统先停（总管计划.yaml 的“遇到安全检查停几分钟”），不一家家去试
+
+
+def online() -> bool:
+    """电脑现在上不上得了网：问一声大模型的网站，回什么都算通。证书不对也算断：路由器断网时会用自己的页面顶替所有网站。"""
+    try:
+        requests.head("https://api.anthropic.com", timeout=8)
+    except requests.RequestException:
+        return False
+    return True
+
+
+def wait_online(most: int = 1800, every: int = 15) -> str | None:
+    """断网的时候不领岗位，等网好了再接着投；最多等半小时。一直通着：什么也不返回；断过：“好了”或“还断着”。"""
+    if online():
+        return None
+    logging.warning("网断了，先不领新岗位，等网好了接着投")
+    end = time.time() + most
+    while time.time() < end:
+        time.sleep(every)
+        if online():
+            logging.info("网好了，接着投")
+            return "好了"
+    return "还断着"
+
+
+def last_attempt(adb: DB) -> int:
+    """投递记录现在到第几条。认“这一次”用它，不用钟点：钟会被拨回去。"""
+    return adb.conn.execute("SELECT COALESCE(MAX(id), 0) FROM attempts").fetchone()[0]
+
+
+def net_went_down(b: board.Board, adb: DB, jid: str, out, since: int) -> bool:
+    """这份停下是不是因为断网。点过提交的不算（since 以后有记录）；同一个岗位一天只这样放回两次：网站自己没了，也会说“找不到网址”。
+    点了“下一页”、新的一页一直没出来的也不算：有的网站最后一个按钮就叫“下一页”，点完就交了，没有点过提交的记录。"""
+    if out.turned or re.search("提交后|点了提交|已经提交", out.reason) or adb.conn.execute(
+            "SELECT 1 FROM attempts WHERE job_id = ? AND status IN ('submitting', 'submitted', 'unconfirmed') AND id > ?", (jid, since)).fetchone():
+        return False
+    if not NET_DOWN.search(out.reason) and online():
+        return False
+    before = b.conn.execute("SELECT COUNT(*) FROM log WHERE job_id = ? AND instr(reason, ?) > 0 AND at >= ?", (jid, OFFLINE, f"{datetime.now() - timedelta(days=1):%Y-%m-%dT%H:%M:%S}")).fetchone()[0]
+    return before < 2
 
 
 def unfinished(out) -> bool:
@@ -122,13 +165,19 @@ def write_back(b: board.Board, jid: str, status: str, reason: str) -> None:
     b.move(jid, RESULT[status], WHO, reason, only_from=(board.APPLYING, board.QUEUED))
 
 
+def put_back(b: board.Board, jid: str) -> bool:
+    """待投里的这个，是投递 agent 看过结果、自己放回来的（断网、额度用完）。看记录，不看总表上的说明：它会被“这个系统要休息到几点”盖掉。"""
+    last = b.conn.execute("SELECT who, old, new FROM log WHERE job_id = ? ORDER BY n DESC LIMIT 1", (jid,)).fetchone()
+    return last is not None and (last["who"], last["old"], last["new"]) == (WHO, board.APPLYING, board.QUEUED)
+
+
 def catch_up(b: board.Board, adb: DB) -> None:
     """上次中途断掉的，和绕过总表直接用 EasonPilot 投的：按 EasonPilot 的投递记录把结果补上。"""
     for r in b.rows(board.APPLYING, board.QUEUED, board.NEW):
         a = adb.conn.execute("SELECT * FROM attempts WHERE job_id = ? AND mode = 'submit' ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
         # 投出去过的（或者可能投出去了的）不管多早都要补上；没投成的旧结果不算：改好以后放回 新找到 的，会被它打回去
         sent = a is not None and RESULT.get(a["status"]) in (board.DONE, board.UNSURE)
-        fresh = a is not None and (sent if r["status"] == board.NEW else a["at"] >= r["status_at"])  # 没填完、放回 新找到 的，不能再被改成没投成
+        fresh = a is not None and (sent if r["status"] == board.NEW else a["at"] >= r["status_at"] and (sent or not put_back(b, r["id"])))  # 没填完、放回 新找到 的，不能再被改成没投成
         if r["status"] == board.APPLYING or (fresh and a["status"] in RESULT):
             if (mine := shared.hold("job-" + r["id"])) is None:
                 continue  # 另一个投递正在投它，不是中断
@@ -210,6 +259,7 @@ def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, min
     """投一个，返回结果说明。真的提交时 job 已经领走（投递中），mine 是领的时候占住的公司和网站。
     chrome：这些招聘系统用普通 Chrome 窗口投，没人看着，弹了人机验证就跳过。"""
     notes: list[str] = []  # 总核对的提醒，不拦
+    since, opened = last_attempt(adb), False
     if mode == "submit" and (why := b.vetoed(job["id"])):  # 不管从哪条路排进来的，都拦在这里
         out = runner.Outcome("blocked", f"{why}（{HELD_BACK}，还没写明改了什么：board.py release）")
         save_trial(b, job["id"], out)
@@ -224,6 +274,7 @@ def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, min
         if mode == "submit" and (why := resume_hold(adb, job["id"])):  # 刚加进 EasonPilot 的，现在才知道配哪份简历
             b.move(job["id"], board.QUEUED, WHO, why, only_from=(board.APPLYING,))
             return why
+        opened = True
         results = runner.run_apply(adb, mode, ids=[job["id"]], target=1, workers=1, headless=False if headed or job["ats"] in chrome else None, allow_accounts=accounts_ok(),
                                    reviewer=final_check.reviewer(dict(b.get(job["id"])), notes), attended=headed, held={job["id"]: mine} if mine else None,
                                    descriptions={job["id"]: b.get(job["id"])["jd"] or ""}, places={job["id"]: b.get(job["id"])["location"] or ""},
@@ -234,7 +285,9 @@ def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, min
         raise
     except (Exception, SystemExit) as e:  # EasonPilot 用 SystemExit 报告读不到链接等问题
         logging.exception("投递出错")
-        if mode == "submit":
+        if mode == "submit" and not opened and net_went_down(b, adb, job["id"], out := runner.Outcome("failed", f"程序出错：{e}"), since):
+            b.move(job["id"], board.QUEUED, WHO, f"{OFFLINE}，没有提交，网好了再投：{out.reason}"[:300], only_from=(board.APPLYING,))
+        elif mode == "submit":
             catch_up_one(b, adb, job["id"], f"程序出错：{e}")
         return f"程序出错：{e}"
     out = next((o for r, o in results if r["id"] == job["id"]), None)
@@ -257,6 +310,8 @@ def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, min
     b.veto(job["id"], out.reason if out.status != "submitted" else "")
     if out.status in ("failed", "retry") and NO_CREDIT.search(out.reason):  # 额度用完不是这个岗位的毛病：原样放回去，不记成“试填没完成”
         out.status = "held"
+    if mode == "submit" and out.status in ("failed", "retry", "blocked") and net_went_down(b, adb, job["id"], out, since):
+        out.status, out.reason = "held", f"{OFFLINE}，没有提交，网好了再投：{out.reason}"[:300]
     if out.status == "held":  # 这个招聘系统先停：没有打开过，状态和试填结果都不动
         if mode == "submit":
             b.move(job["id"], board.QUEUED, WHO, out.reason, only_from=(board.APPLYING,))
@@ -355,7 +410,7 @@ def brake(b: board.Board, start: int, unsure: set[str]) -> str:
 def run(mode: str, limit: int, only: str | None = None, headed: bool = False, chrome: tuple = (), systems: tuple = (), stopped: list | None = None, checked: bool = False) -> int:
     """投完（或试填完）现在所有待投的岗位，返回处理了几个。systems：只投这些招聘系统的。因为刹车停下的，原因放进 stopped。
     checked：上次刹车的原因人已经查过了，以前的不算，只看这次新出的。"""
-    n, held = 0, set()
+    n, held, asked = 0, set(), None
     config.profile.cache_clear(), config.settings.cache_clear()  # --watch 开着的时候，简历可能刚核对好
     answers.extra_answers.cache_clear()  # 试填完接着投的时候，answers.yaml 可能刚改过
     site_limits()
@@ -378,6 +433,13 @@ def run(mode: str, limit: int, only: str | None = None, headed: bool = False, ch
                 if b.submitted_today() >= limit:
                     logging.info("今天已经投了 %d 个，到每日上限了，剩下的明天再投（改上限：--max）", limit)
                     break
+                if asked is None or time.monotonic() - asked > 30:  # 等着轮到下一份的时候每两秒转一圈，不用每圈都问
+                    if net := wait_online():
+                        if net == "还断着":  # 不拿岗位去试；定时程序会再叫
+                            logging.warning("网还断着，这一路先收工")
+                            break
+                        continue  # 等了一阵：刹车、名额、程序新不新，重新看一遍
+                    asked = time.monotonic()
                 job, mine = next_job(b, adb, only, held, limit, systems)
                 if job is None and mine:
                     time.sleep(2)

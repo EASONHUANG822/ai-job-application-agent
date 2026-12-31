@@ -39,6 +39,13 @@ WORK_SECTION = (r"(?:(?:your |professional )?(?:work (?:or other )?)?experience|
                 + _SECTION_TAG)
 EDU_SECTION = r"(?:(?:your )?education|schools? attended)" + _SECTION_TAG
 
+
+def work_section(text: str) -> str:
+    """The name of the jobs' section on a page with this text. "My Experience" is the title of every Workday step of that kind;
+    Sysco also calls the section and its entries so: only the numbers ("My Experience 1") tell."""
+    return "my experience" if re.search(r"(?im)^\s*my experience \d+\s*$", text) else WORK_SECTION
+
+
 # Marks the currently open dropdown's options with data-ja-opt=<index> and returns their texts.
 # Selected "pills" of other Workday widgets also use promptOption, so anything inside a selected-items list is skipped.
 _OPTIONS_JS = """() => {

@@ -381,3 +381,13 @@ def test_a_longer_or_narrower_visa_question_is_not_the_bmw_one(label):
     """These ask something else, so the an employer answer must not reach them."""
     assert not answers._ON_TEMPORARY.search(label)
     assert answers._ON_TEMPORARY.search("Are you currently on a sponsored visa or temporary work authorization? *")
+
+
+def test_read_speak_and_write_are_levels():
+    """Dana-Farber asks Read / Speak / Write: the native language went in one step too low."""
+    box = lambda i, label, value="", opts=(): {"id": i, "label": label, "kind": "combobox", "value": value, "options": list(opts)}  # noqa: E731
+    p = {"language_levels": {"Chinese": "highest", "English": "advanced"}}
+    page = [box("l1", "Language", "Chinese (Mandarin)")] + [box(k, k, "Advanced", ["Beginner", "Intermediate", "Advanced", "Fluent"]) for k in ("Read", "Speak", "Write", "Understand")]
+    assert levels(page, p) == {k: "Fluent" for k in ("Read", "Speak", "Write", "Understand")}
+    # words that only begin like them
+    assert not any(answers._LEVEL_BOX.match(x) for x in ("written warning", "write your name", "speaker", "read and agree", "understanding of excel"))

@@ -350,7 +350,7 @@ def missing_entries(text: str, targets: dict[str, int]) -> list[Problem]:
     """A review page numbering fewer schools or jobs than the resume lists: an entry was lost on the way.
     Only pages that number their entries ("Education 1", "Work Experience 2") are checked."""
     out = []
-    for key, pattern, name in (("edu", forms.EDU_SECTION, "教育经历"), ("work", forms.WORK_SECTION, "工作经历")):
+    for key, pattern, name in (("edu", forms.EDU_SECTION, "教育经历"), ("work", forms.work_section(text), "工作经历")):
         shown_n = len(set(re.findall(rf"(?im)^\s*{pattern} (\d+)\s*$", text)))
         if shown_n and shown_n < targets.get(key, 0):
             out.append(Problem(f"{name}条数", f"{shown_n} 条", f"简历上的 {targets[key]} 条", None))

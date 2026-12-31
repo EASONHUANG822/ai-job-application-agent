@@ -229,6 +229,7 @@ def cleared() -> None:
 def workday() -> str:
     """Workday 那一路：一家接一家，投完为止，没投成的放一边、投下一家。
     网站要安全检查（整个 Workday 都先不去了）、点了提交却没看到确认、连着 BRAKE 家出错：歇半小时再来。"""
+    import apply_jobs
     import board
     import manager
     with (HERE / "投递-workday.lock").open("a") as lock:
@@ -251,7 +252,7 @@ def workday() -> str:
             program("apply_jobs.py", "--submit", "--only-ats", "workday", "--id", job["id"]).wait()
             with closing(board.Board()) as b:
                 r = dict(b.get(job["id"]))
-                now, twin = r["status"], manager.SAME in (r.get("reason") or "")  # 同一个岗位的另一条正在投，这条接着排：不是网站要歇
+                now, twin = r["status"], manager.SAME in (r.get("reason") or "") or (r.get("reason") or "").startswith(apply_jobs.OFFLINE)  # 同一个岗位的另一条正在投，或者家里断了网，这条接着排：不是网站要歇
                 bad = 0 if now == board.DONE else bad + (now == board.FAILED)  # 停在提交前、等本人答题的不算出错
                 if (now not in (board.QUEUED, board.UNSURE) or now == board.QUEUED and twin) and bad < manager.BRAKE:
                     continue

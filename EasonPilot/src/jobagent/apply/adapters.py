@@ -21,7 +21,7 @@ from .. import config, site_pace
 from ..rules import detect_ats, normalize_url
 from . import accounts, timing, ui5
 from .answers import posted_pay
-from .forms import CHOICE_KINDS, EDU_SECTION, WORK_SECTION, Snapshot, snapshot
+from .forms import CHOICE_KINDS, EDU_SECTION, WORK_SECTION, Snapshot, snapshot, work_section
 from .mail import CODE_TIMEOUT
 
 log = logging.getLogger("jobagent")
@@ -1206,8 +1206,14 @@ class Ashby(Adapter):
 # Add / Add Another button with data-ja-add=work|edu. Walks the page in document order between section headings.
 _ENTRIES_JS = """(deleteLast) => {
   const txt = (e) => (e.innerText || '').replace(/\\s+/g, ' ').trim();
-  // forms.WORK_SECTION / EDU_SECTION, filled in below (never the page title "My Experience")
-  const SECTION = {work: new RegExp(__WORK__, 'i'), edu: new RegExp(__EDU__, 'i')};
+  // forms.WORK_SECTION / EDU_SECTION, filled in below. "My Experience" is the page's title; Sysco's section has the same name and
+  // numbers its entries "My Experience 1" (forms.work_section). Not seen as jobs, they were all entered a second time (2026-12-30)
+  // The section's own heading is the last one before the first entry; with no entry yet, a second one with Add right under it
+  const heads = Array.from(document.querySelectorAll('h1, h2, h3, h4, h5, [role="heading"], button')), says = (e, re) => !!e && e.tagName !== 'BUTTON' && re.test(txt(e));
+  const first = heads.findIndex((e) => says(e, /^my experience \\d+$/i)), named = heads.filter((e, i) => says(e, /^my experience$/i) && (first < 0 || i < first));
+  const last = named[named.length - 1], under = heads[heads.indexOf(last) + 1];
+  const own = first >= 0 ? last : named.length > 1 && under && under.tagName === 'BUTTON' && /^add$/i.test(txt(under)) ? last : null;
+  const SECTION = {work: own ? /^my experience$/i : new RegExp(__WORK__, 'i'), edu: new RegExp(__EDU__, 'i')};
   // "Employment Details" can also head a few plain questions: a section only once it has an entry or an Add button
   const LOOSE = /\\bdetails?\\b/i, see = (k) => { out[k] = out[k] || 0; dels[k] = dels[k] || []; };
   const out = {}, dels = {}; let cur = null, curTag = null;
@@ -1215,7 +1221,7 @@ _ENTRIES_JS = """(deleteLast) => {
   for (const el of document.querySelectorAll('h1, h2, h3, h4, h5, [role="heading"], button')) {
     const t = txt(el);
     if (el.tagName !== 'BUTTON') {
-      const key = Object.keys(SECTION).find((k) => SECTION[k].test(t));
+      const key = Object.keys(SECTION).find((k) => SECTION[k].test(t) && (k !== 'work' || !own || el === own));
       if (key) { cur = key; curTag = el.tagName; if (!LOOSE.test(t)) see(key); continue; }
       if (cur && el.tagName === curTag) cur = null;   // the next section started
       continue;
@@ -1517,7 +1523,7 @@ class Workday(Adapter):
         """Review page: every resume job and school must appear (when the form has those sections at all)."""
         text = page.locator("body").inner_text()
         targets, problems = self._targets(ctx), []
-        for key, section, name in (("work", WORK_SECTION, "Work Experience"), ("edu", EDU_SECTION, "Education")):
+        for key, section, name in (("work", work_section(text), "Work Experience"), ("edu", EDU_SECTION, "Education")):
             n = targets.get(key, 0)
             if not n or not re.search(rf"(?im)^\s*{section}\s*$", text):
                 continue  # this form has no such section

@@ -1450,6 +1450,12 @@ def _fits(value: str, limit: int) -> str:
     return value[:ends[-1]].strip() if ends else UNKNOWN
 
 
+def _short_title(f: dict, value: str) -> str:
+    """A job title too long for its box, with the usual short forms. Trinity shows no employer beside it, so
+    _experience_by_company can't tell whose job it is; the title came back empty and the job stopped at "Investment Assistant Intern"."""
+    return job_title({"title": value}, int(f["maxlength"])) if f.get("kind") != "textarea" and re.search(r"(?i)\b(job|position) title\b|(^|— )title\W*$", f.get("label") or "") else value
+
+
 def _describe(f: dict, company: str = "") -> dict:
     # a long question keeps its end, where the actual question usually is: an employer puts 290 characters about export
     # control before "Are you a citizen … of Iran, Cuba …?", and a cut at 300 left the LLM nothing to answer
@@ -1820,7 +1826,7 @@ def _education_by_school(fields: list[dict], row) -> dict[str, Item]:
     return out
 
 
-_LEVEL_BOX = re.compile(r"^(language(s)? \d+ )?(overall|comprehension|reading|speaking|writing|all skills|(overall |language )?proficiency)( (ability|proficiency|level))?$")
+_LEVEL_BOX = re.compile(r"^(language(s)? \d+ )?(overall|comprehension|read(ing)?|speak(ing)?|writ(e|ing)|understand(ing)?|all skills|(overall |language )?proficiency)( (ability|proficiency|level))?$")  # Dana-Farber: "Read", "Speak", "Write"
 _LANGUAGE_BOX = re.compile(r"^(language(s)? \d+ )?language( name)?$")
 _FLUENT_BOX = re.compile(r"fluent in this language|native (language|speaker)")
 _HOW_WELL = [(None, r"\b(non|less than)\b"), (0, r"\bnot\b|unspecified"), (3, r"somewhat"), (6, r"native|bilingual|mother tongue"),
@@ -2666,7 +2672,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
             if (figure := _one_figure(f, value, profile)):
                 value = figure
             if f.get("maxlength") and isinstance(value, str) and value not in (UNKNOWN, OPEN_ENDED):
-                value = _fits(value, int(f["maxlength"]))
+                value = _fits(_short_title(f, value), int(f["maxlength"]))
             if checked is not None and f["id"] not in known:
                 checked.answered(f, value)
             if value in (UNKNOWN, "", None) and f.get("required") and f["kind"] in ("text", "textarea") \

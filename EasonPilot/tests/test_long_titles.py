@@ -31,3 +31,24 @@ def test_the_box_gets_a_whole_title(site, monkeypatch, size, want):  # noqa: F81
     assert answers._experience_by_company([company, box], {"resume": "X"})[box["id"]].value == want
     assert resume_fill._work_value(box, "job title", JOBS["experience"][0]) == want
     assert forms.fill_field(page, box, want, lambda v: None) is None and page.input_value("#t") == want
+
+
+def test_a_title_without_its_employer_beside_it(site, monkeypatch):  # noqa: F811
+    """Trinity has no box for the employer, and says only after the click how much fits: the title was emptied, answered in full
+    again, found too long, and left to the person."""
+    from types import SimpleNamespace
+    from test_agreements import plan
+    from jobagent.apply.ats_taleo_form import TaleoForm
+    page = site("""<div class="message-error" role="alert">The value in the field "Job Title" exceeds the maximum length allowed (25).</div>
+      <fieldset><legend>Work Experience 2</legend><label for="t">Job Title</label><input type="text" id="t" value="Investment Assistant Intern"></fieldset>""")
+    taleo = TaleoForm.__new__(TaleoForm)
+    taleo.root, taleo._leave = None, set()
+    snap = forms.snapshot(page, None)
+    assert taleo.too_long(page, snap if snap.errors else SimpleNamespace(fields=snap.fields, errors=['The value in the field "Job Title" exceeds the maximum length allowed (25).']))
+    box = next(f for f in forms.snapshot(page, None).fields if f["label"].endswith("Job Title"))
+    assert box["maxlength"] == 25 and not box["value"]
+    out = plan(monkeypatch, [box], {box["label"]: "Investment Assistant Intern"})
+    assert [it.value for it in out.items] == ["Investment Asst. Intern"] and not out.unknown
+    # any other box keeps the whole-sentence rule
+    other = {**box, "label": "Work Experience 2 — Department", "required": True}
+    assert plan(monkeypatch, [other], {other["label"]: "Investment Assistant Intern"}).unknown
