@@ -24,7 +24,7 @@ from playwright.sync_api import Page
 
 from .. import config
 from ..resume import description, structured
-from . import resume_fill
+from . import forms, resume_fill
 from .adapters import (_APPLIED, _CLOSED, Adapter, Blocked, Failed, Skip, Unconfirmed, already_applied_reason, click_through,
                        dismiss_cookies, keep_posting)
 from .forms import _STATES, Snapshot, best_option, fill_field, is_empty, load_dropdown_options, norm, snapshot, visible_option_texts
@@ -531,17 +531,27 @@ class Oracle(Adapter):
             given, said = {}, {}
             for again in range(2):
                 for f in snapshot(page, "[data-entry]").fields:
+                    names = []
                     value = given.get(f["label"], answer(f, entry)) if again else answer(f, entry)
                     if isinstance(value, list):  # names of one thing: the one its list has
                         load_dropdown_options(page, [f])
-                        value = next((o for v in value if (o := best_option(v, [x for x in f.get("options") or [] if not resume_fill.only_a_certificate(x)], fuzzy=False))), None)
+                        if f["kind"] == "text" and not f.get("options"):  # Technip Energies has a plain box, and takes no application without a school
+                            names, value = value, value[1] if len(value) > 1 else value[0] or None
+                            forms._mark_options(page)
+                        else:
+                            value = next((o for v in value if (o := best_option(v, [x for x in f.get("options") or [] if not resume_fill.only_a_certificate(x)], fuzzy=False))), None)
                     if value is None and f.get("required"):
-                        why = f"必填的「{f['label']}」答不了"
+                        listed = "、".join(str(x) for x in f.get("options") or [])[:300]  # Technip's degrees were none of ours, and nothing said what they were
+                        why = f"必填的「{f['label']}」答不了，" + (f"它的选项：{listed}" if listed else "没读到它的选项")
                     elif value is not None and is_empty(f):
                         if f["kind"] == "buttons" and f["label"] in given and not said[f["label"]] and _lit(page, f):
                             continue  # slower still: pressed once more, it would go out again
                         given[f["label"]] = value
                         said[f["label"]] = fill_field(page, f, value, lambda v: None)
+                        if names and forms._settled(page, 700) and page.evaluate(forms._NEW_OPTION_JS):  # no plain box after all: what is only typed there is lost, or turns into its first hit
+                            hits = [t for t in visible_option_texts(page) if not resume_fill.only_a_certificate(t)]
+                            if (own := next((o for v in names if v and (o := best_option(v, hits, fuzzy=False))), None)) and forms._click_text(page, own):
+                                f["picked"] = own if norm(own) != norm(value) else None
                         self._took.pop(f["label"], None)  # the second time round it may be the very school asked for
                         if f.get("picked") and not said[f["label"]]:
                             self._took[f["label"]] = str(f["picked"])

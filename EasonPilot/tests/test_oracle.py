@@ -428,6 +428,22 @@ def test_a_certificate_is_not_the_degree(page, monkeypatch):
     assert page.evaluate("window.got") == ["MA/MS", "BA/BS"]
 
 
+def test_a_degree_that_is_typed_in_is_the_plain_name_of_it(page, monkeypatch):
+    # A plain box, not a list; both schools were left out, and it takes no application without one
+    monkeypatch.setattr(ats_oracle.resume_fill.config, "bachelor_kind", lambda: "science")
+    box = "<label>Degree *<input id='deg' required></label>"
+    html = SCHOOL_FORM.replace("window.added = ", "(window.got = window.got || []).push(deg.value); deg.value = ''; window.added = ")
+    changed, tiles, qa = history(page, monkeypatch, extra=box, data=SCHOOLS, html=html)
+    assert page.evaluate("window.got") == ["Master of Science", "Bachelor of Science"] and len(tiles) == len(qa) == 2
+
+
+def test_a_degree_no_list_has_is_logged_with_what_the_list_has(page, monkeypatch, caplog):
+    caplog.set_level("INFO")
+    box = "<label>Degree *<select id='deg' required><option></option><option>Secondary</option><option>Apprenticeship</option></select></label>"
+    changed, tiles, qa = history(page, monkeypatch, extra=box, data=SCHOOLS, html=SCHOOL_FORM)
+    assert tiles == [] and qa == [] and "它的选项：Secondary、Apprenticeship" in caplog.text
+
+
 def test_the_same_school_twice_is_never_finished(page, monkeypatch):
     history(page, monkeypatch, data=SCHOOLS, html=SCHOOL_FORM)
     a, ctx = Oracle(), SimpleNamespace(qa=[], row={"resume": "DS"})
