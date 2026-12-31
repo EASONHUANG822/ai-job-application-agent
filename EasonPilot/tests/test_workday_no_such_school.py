@@ -46,6 +46,8 @@ def key(n):
     (["State University", "City of Glasgow College", "Notre Dame College"], 200, 2),  # a lone hit, which the site takes by itself, is taken out again
     ([*OTHERS, "City College"], 200, 0),                # it was there all along
     ([*OTHERS, "Other"], 200, 0), ([*OTHERS, "Other - Not Listed"], 200, 0), ([*OTHERS, "Foreign University"], 200, 0), ([*OTHERS, "Unlisted"], 200, 0),
+    ([*OTHERS, "Unlisted High School"], 200, 2), ([*OTHERS, "Other - High School (Not Listed)"], 200, 2),  # Jefferson Health's: no way out for a university
+    ([*OTHERS, "Unlisted High School/College"], 200, 0), ([*OTHERS, "Unlisted High School or University"], 200, 0), ([*OTHERS, "Unlisted High School", "Unlisted"], 200, 0),
     (OTHERS, 60000, 0)])                                # no answer: that says nothing about the school
 def test_only_the_site_s_own_answer_takes_the_entry_off(form, listed, lag, gone):
     page, ctx, a = form

@@ -1824,6 +1824,8 @@ def _drop_pill(page: Page, f: dict, text: str) -> bool:
 
 _ANY_OTHER = re.compile(r"(?i)\b(others?|not|unlisted|none|unknown|outside|unavailable)\b|\bnon\W?(u\W?s|listed|american)\b|^\W*n\W?a\W*$|"  # rather stop at a word too many
                         r"^\W*(foreign|international)(\W+(schools?|universit\w+|univ|institut\w+|colleges?|or|and|foreign|international))*\W*$")
+# "Unlisted High School": the way out for a high school only, never for a university
+_OTHER_HIGH_SCHOOL = re.compile(r"(?i)^\W*((unlisted|other|unknown|non[ -]?listed|not (listed|found))[\s-]+)?(u\W?s\W? )?high schools?([\s(-]+(unlisted|other|unknown|not (listed|found)))?\W*$")
 # What the page itself tells those to do whose school the list lacks: "If you are unable to find your school, please enter "Not Found"" (Eversource),
 # "If your school is not listed, choose "Other-[Country Name]"", "... please search and select "Other""
 _LACKING = r"(\bnot\b|n['’]t\b|\bcannot\b|\bunable to\b|\bunlisted\b).{0,40}\b(list\w*|find|found|locate\w*|see|appear\w*|shown|available|there|option)|\bunlisted\b|\b(choose|select|enter|pick|use|type)\W{1,3}(other|not)\b"
@@ -1868,6 +1870,11 @@ def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: st
     def works() -> bool:
         return any(norm(listed) in map(norm, look(term) or []) for term in _search_terms(listed))
 
+    college = not any("high school" in norm(n) for n in names)
+
+    def way_out(t: str) -> bool:
+        return bool(_ANY_OTHER.search(t) or is_unlisted_school(t)) and not (college and _OTHER_HIGH_SCHOOL.match(t))
+
     why = ""
     try:
         if not works():
@@ -1876,8 +1883,8 @@ def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: st
         for word in dict.fromkeys([*(str(n).split()[0] for n in names if str(n).split()), "Other", *([f"Other {country}"] if country else []), "Not", "Foreign",
                                    "International", "Unlisted", "None", "Non", "Non-US", "N/A", "Unknown", "Outside"]):
             hits = look(word)
-            if hits is None or any(_ANY_OTHER.search(t) or is_unlisted_school(t) for t in hits) or any(own_school(n, hits) or any(school_named(n, t) for t in hits) for n in names):
-                told = [t for t in hits or [] if _ANY_OTHER.search(t) or is_unlisted_school(t)] or hits or []
+            if hits is None or any(map(way_out, hits)) or any(own_school(n, hits) or any(school_named(n, t) for t in hits) for n in names):
+                told = [t for t in hits or [] if way_out(t)] or hits or []
                 why = f"搜「{word}」{'网站没答清楚' if hits is None else '有：' + '、'.join(told[:3])}"
                 return False
         if not works():
