@@ -32,10 +32,10 @@ _NO_OPTIONS = re.compile(r"(?i)^(no options|no results|no matches|no items|loadi
 
 # Headings of the repeated work / education sections (entries repeat them with a number: "Work History (Optional) 1").
 # An employer "Your Experience", an employer "Professional Experience", an employer "Work or Other Experience", an employer
-# "Work History (Optional)" / "Education (Required)", NCR Atleos "Where have you worked?" / "Schools Attended". Shared by the Workday entry counter and both review-page checks;
+# "Work History (Optional)" / "Education (Required)", Ocean Spray "Job History", NCR Atleos "Where have you worked?" / "Schools Attended". Shared by the Workday entry counter and both review-page checks;
 # extract.js names the entries with its own copy (ENTRY), keep the two in step.
 _SECTION_TAG = r"(?:\s*\((?:optional|required)\))?"
-WORK_SECTION = (r"(?:(?:your |professional )?(?:work (?:or other )?)?experience|(?:your )?(?:employment|work) (?:history|details?)|where have you worked\??)"
+WORK_SECTION = (r"(?:(?:your |professional )?(?:work (?:or other )?)?experience|(?:your )?(?:employment|work) (?:history|details?)|(?:your )?job history|where have you worked\??)"
                 + _SECTION_TAG)
 EDU_SECTION = r"(?:(?:your )?education|schools? attended)" + _SECTION_TAG
 
@@ -123,8 +123,37 @@ def snapshot(page: Page, root: str | None = None) -> Snapshot:
         for f in snap.fields:  # position among same-label fields on this page
             k = (f["kind"], f.get("label") or "")
             f["nth"], seen[k] = seen.get(k, 0), seen.get(k, 0) + 1
+            if (said := f.pop("said", None)) and not f.get("value"):
+                f["value"] = next((name for t in said if (name := file_there(t))), "")
         return snap
     raise AssertionError("unreachable")
+
+
+_FILE_KIND = r"\.(?:pdf|docx?|rtf|txt)"
+# "Please name your file LastName_FirstName.pdf", "Download Consent-Form.pdf", "Job Description.pdf": what to send or to read, not what is there
+_NOT_SENT = re.compile(r"(?i)(?<![a-z])(?:(?:first|last|full)[ _-]*name|e\.?g|examples?|samples?|please|name[ds]?|save[ds]?|uploads?|attach|download|fill|sign(?:ed)?|max|only|as|in|or|accept(?:ed|s)?|formats?|types?|templates?|forms?|\d+ ?mb|"
+                       r"instructions?|guidelines?|guide|descriptions?|disclosures?|notices?|handbook|policy|policies|brochure|checklist|agreements?|consent|waiver|benefits|flyer|faqs?)(?![a-z])")
+_WHAT_IT_IS = re.compile(r"(?i)(?:un)?official|resum[eé]|cv|curriculum|vitae|cover|letter|transcripts?|portfolio|your|my|the|of|file|documents?|attachments?|copy|required|optional|[^a-z]")
+
+
+def file_there(said: str) -> str:
+    """The name of a file that the site already holds, read from the words at an empty upload box; '' when they only tell what to send. A required box was
+    taken for filled because it said "Accepted types: .pdf, .doc, .docx". One of the applicant's own files is known by its
+    name, whatever stands before it. Any other name has to be all there is, so that a stranger's file still reaches the last check."""
+    last = re.search(rf"(?i)[^\s/\\:]*[\w)\]-]{_FILE_KIND}$", said)  # "a .pdf" has no name
+    if not last:
+        return ""
+    p = config.profile()
+    known = [Path(str(v)).stem for r in [*(p.get("resumes") or {}).values(), {"pdf": p.get("transcript")}, p.get("transcripts") or {}] if isinstance(r, dict) for v in r.values()
+             if v and re.search(rf"(?i){_FILE_KIND}$", str(v))]
+    name = {norm(n) for n in ((p.get("name") or {}).get("first"), (p.get("name") or {}).get("last")) if n}
+    for stem in known:  # may have blanks in it. "Transcript.pdf" may just as well say what to send
+        if _WHAT_IT_IS.sub("", stem) and (m := re.search(rf"(?i)(?<!\w){re.escape(stem)}{_FILE_KIND}$", said)):
+            return m[0]
+    if name and name <= set(norm(last[0]).split()):  # his letters: Alex_Rivera_Cover_Letter.pdf
+        return last[0]
+    plain = re.fullmatch(rf"(?i)[^/\\,:\n]{{1,150}}{_FILE_KIND}", said) and len(re.findall(rf"(?i){_FILE_KIND}\b", said)) == 1
+    return said if plain and not _NOT_SENT.search(said) and _WHAT_IT_IS.sub("", re.sub(rf"(?i){_FILE_KIND}$", "", said)) else ""
 
 
 def norm(s) -> str:

@@ -230,7 +230,7 @@ def blockers(fields: list[dict], r, known: dict) -> tuple[list[dict], int]:
         add(label, OWN_WORDS)
     for label in p.conflicts:
         add(label, VISA)
-    if p.cover_letter_required and not (cover_letter.wanted(config.profile()) and any(map(cover_letter.box, fields)) and not cover_letter.forbidden(r["jd"])):
+    if p.cover_letter_required and not (cover_letter.wanted(config.profile()) and any(cover_letter.box(f) or cover_letter.both_in_one(f) for f in fields) and not cover_letter.forbidden(r["jd"])):
         add("Cover Letter", LETTER)
     for it in p.items:
         if it.field["kind"] == "file" and str(it.value).startswith("transcript") and runner.resolve_file(config.profile(), row, it.value, "") is None:

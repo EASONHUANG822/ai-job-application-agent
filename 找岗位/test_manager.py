@@ -602,3 +602,13 @@ def test_sites_under_maintenance_dont_stop_the_line(b, monkeypatch):  # noqa: F8
     monkeypatch.setattr(apply_jobs.runner, "run_apply", lambda db, mode, ids=None, **kw: [(db.get(ids[0]), apply_jobs.runner.Outcome("failed", "网站在维护，过几个小时程序自己再试", [], [], "u"))])
     apply_jobs.run("submit", 99)
     assert {b.get(i)["status"] for i in ids} == {board.NEW} and all("试填没完成：网站在维护" in b.get(i)["trial"] for i in ids)
+
+
+def test_the_employers_own_site_with_a_greenhouse_job_tells_who_it_is():
+    """某公司投满 5 份以后，同一个网站上来的岗位写着某公司 Holdings, LLC，当成了另一家。"""
+    who = lambda company, url: manager.employer({"company": company, "url": url, "ats": "greenhouse"})  # noqa: E731
+    assert who("Acme Entertainment", "https://acmeentertainment.com/job/1?gh_jid=1") & who("Acme Entertainment Holdings, LLC", "https://www.acmeentertainment.com/job/2?gh_jid=2")
+    assert who("Oak", "https://www.oakhealth.com/jobs/?gh_jid=3") & who("Oak Health", "https://www.oakhealth.com/jobs/?gh_jid=4")
+    # 好几家合用的网站、不是 Greenhouse 岗位的网址：不算
+    assert not who("Acme", "https://app.careerhub.com/job/1?gh_jid=1") & who("Other", "https://app.careerhub.com/job/2?gh_jid=2")
+    assert who("Acme", "https://www.acme.com/job/1") == {"acme"} and who("Acme", "https://boards.greenhouse.io/acme/jobs/1?gh_jid=1") == {"acme", "招聘页 acme"}

@@ -384,3 +384,21 @@ def test_answers_about_a_place_are_not_shared_between_places(label, own, monkeyp
     p, f = config.profile(), {"id": "a", "kind": "select", "label": label, "options": ["Yes", "No"], "nth": 0}
     seattle, austin = (answers._shared_version(f, {**p, "job_place": x}, "/x/r.pdf", "SDE") for x in ("Seattle, WA", "Austin, TX"))
     assert (seattle != austin) == own
+
+
+@pytest.mark.parametrize("posting, pay", [
+    ("Pay range: $20 - 40 hours", ("20", "hour")),
+    ("Pay Range: $20 - 40 hours per week", ("20", "hour")),
+    ("Pay range: $20.50 – 40 hrs/week", ("20.50", "hour")),
+    ("Hourly pay: $20 - 40+ hours a week", ("20", "hour")),
+    ("Hourly rate: $20 - 30-40 hours per week", ("20", "hour")),
+    ("Pay range: $20 - 40-hour work week", ("20", "hour")),
+    ("Salary: $60,000 - 40 hours per week", ("60000", "year")),
+    ("Pay: $20 per hour - 40 hours per week", ("20", "hour")),
+    # a second dollar sign, or "an hour" right behind the figure: that is money
+    ("Pay Ranges: $20 - $27hr", ("24", "hour")), ("Pay Range: $25- $27 hr", ("26", "hour")), ("Pay range: $20 - $40 hours", ("30", "hour")),
+    ("Pay range: $20 - 27 hr", ("24", "hour")), ("Pay: $20 - 27/hr, 40 hours per week", ("24", "hour")), ("$20 to 27 an hour", ("24", "hour")),
+    ("Weekly pay range: $800 - 40 hours", None)])
+def test_the_hours_of_a_week_are_no_dollars(posting, pay):
+    """"Pay range: $20 - 40 hours" came out as $30 an hour."""
+    assert answers.posted_pay(posting) == (dict(zip(("amount", "per"), pay)) if pay else {})

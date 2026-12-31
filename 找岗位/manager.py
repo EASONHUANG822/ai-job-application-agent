@@ -317,6 +317,9 @@ def employer(r: dict) -> set[str]:
     corner = f"workday {corner[1].lower()}" if corner else host if _OWN_CORNER.match(host) else ""
     if host == "jobs.dayforcehcm.com" and (org := re.match(r"/(?:[a-z]{2}-[a-z]{2}/)?([\w-]+)/", url.path, re.I)):
         corner = f"dayforce {org[1].lower()}"  # 几家公司 Group
+    if "gh_jid=" in url.query and not host.endswith("greenhouse.io"):  # msgentertainment.com/job/…?gh_jid=…：几家公司 Holdings, LLC
+        site, name = "".join(re.findall(r"[a-z0-9]", host.split(".")[-2] if "." in host else "")), "".join(re.findall(r"[a-z0-9]", r["company"].lower()))
+        own = own or bool(site and name) and (name.startswith(site) or site.startswith(name))  # 好几家合用的网站（app.careerpuck.com）不算
     return {name_key(r["company"])} | ({"招聘页 " + page[1].lower()} if page and page[1] not in ("embed", "jobs") else set()) | ({"网站 " + host.removeprefix("www.")} if own and host else set()) \
         | ({"招聘页 " + corner} if corner else set())
 

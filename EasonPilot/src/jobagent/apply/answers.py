@@ -137,7 +137,10 @@ _RIGHT_TO_WORK = re.compile(r"(?i)\b(legal |lawful )?right to (live and |reside 
 # "Do you have the right to live and work in the UK / Canada?": No is the truth there
 _WORK_ELSEWHERE = re.compile(r"(?i)^(?!.*(?:(?-i:\bU\.?S\b)|\bunited states\b)).*\bwork (?:\w+ ){0,2}?in (?:the )?(?:UK|U\.K|united kingdom|great britain|canada|EU|european union|europe|EEA|ireland|germany|france|netherlands|switzerland|spain|italy|poland|"
                              r"israel|india|china|hong kong|singapore|japan|australia|new zealand|mexico|brazil)\b")
-_CITIZEN_OR_RIGHT = re.compile(r"(?i)\bcitizens?,? or (individuals?|persons?|people|those|others?|candidates?|applicants?|anyone)\b[^?.]{0,40}\bright to work\b|"
+# narrower than "may work": a green card, a refugee, "Are you a U.S. person as defined by ITAR?"
+_NARROWER = re.compile(r"(?i)\bgreen[ -]?cards?\b|\blpr\b|\bpermanent residen|\blawfully admitted\b|\brefugees?\b|\basylees?\b|\basylum\b|"
+                       r"\b(u\.? ?s\.?|united states|protected) persons?\b|\bitar\b|\bexport control|\b1324b\b")
+_CITIZEN_OR_RIGHT = re.compile(r"(?i)\bcitizens?,? or (?:an? )?(?:(?:legal|lawful|authorized) )?(individuals?|persons?|people|those|others?|candidates?|applicants?|anyone|aliens?|non-?citizens?|foreign nationals?)\b[^?.]{0,40}\bright to work\b|"
                                # Allen Lund: "evidence of your U.S. citizenship or proof of your legal right to live and work in this country"
                                r"\bcitizenship,? or (?:(?:proof|evidence|verification|documentation) of )?(?:your |the |a )?(?:legal |lawful )?right to (?:live and |reside and )?work\b|"
                                # EMC Insurance: "Are you legally qualified to work …? (If hired, you will be required to submit proof of U.S. citizenship or visa status.)"
@@ -245,7 +248,10 @@ def sponsorship_offer(posting: str) -> str:
 
 
 _PER = r"(?P<per%d>hour|hr|year|yr|annum)\b|(?P<ly%d>hourly|annually|annual(?=\s*(?:$|\n|[.,;)]|(?:base )?(?:salary|pay|compensation|wage)))|yearly)\b"
-_AMOUNT = r"\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?(?:(?:\s*USD(?=\s*(?:-|–|—|to|and)\s*(?:(?:USD|US)?\s*\$|[\d,.]+\s*k?\s*USD)))?\s*(?:-|–|—|to|and)\s*(?:(?:USD|US)\s*(?=\$))?\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?)?"  # "USD $75,000 to USD $102,000"
+# "Pay range: $20 - 40 hours": 40 is the hours of a week, not dollars; it came out as $30 an hour. With a dollar sign
+# ("$20 - $27 hrs"), or as "20 - 27 hr" and "20 - 27/hr", it is money
+_HOURS_A_WEEK = r"\d+(?:\.\d+)?\+?(?:\s*(?:-|–|—|to)\s*\d+\+?)?(?:\s*(?:hours|hrs)\b(?!\s*(?:rate|pay|wage))|\s*-?\s*(?:hour|hr)s?\.?\s*(?:/|per |an? |each |-)?\s*(?:work\s?)?(?:week|wk)s?\b)"
+_AMOUNT = r"\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?(?:(?:\s*USD(?=\s*(?:-|–|—|to|and)\s*(?:(?:USD|US)?\s*\$|[\d,.]+\s*k?\s*USD)))?\s*(?:-|–|—|to|and)\s*(?:(?:USD|US)\s*(?=\$))?(?!\s?" + _HOURS_A_WEEK + r")\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?)?"  # "USD $75,000 to USD $102,000"
 # "$23.00 per hour", "$23 - $25 an hour", "$90,000–$110,000 annually"; or the other way round, "Hourly rate: $23.00"
 _PAID = (re.compile(rf"(?i){_AMOUNT}(?:\s*USD)?\s*(?:/|\(|per |an? |paid )?\s*(?:{_PER % (1, 1)})"),
          re.compile(rf"(?i)\b(?:(?P<ly1>hourly|annual|yearly)|(?P<per1>hour|year))\b[^$.\n]{{0,60}}{_AMOUNT}"))
@@ -253,7 +259,7 @@ _PAID = (re.compile(rf"(?i){_AMOUNT}(?:\s*USD)?\s*(?:/|\(|per |an? |paid )?\s*(?
 # , "The annual salary for this role is USD $21.37 - $28.84" (INITECH)
 _PAY_RANGE = re.compile(r"(?i)\b(?:(?:(?:pay|salary|compensation|wage|hiring)(?: rate)? (?:range|scale|band)|hourly (?:[\w']+ ){0,2}(?:pay|rate)|(?:salary|pay) for (?:this|the) (?:role|position) is)\b"
                         r"(?:[^$.\d]|U\.S\.|(?<!\d)\d(?!\d)){0,60}|(?:salary|compensation)\b[\s*:_-]{0,12})\$\s?(?P<low>\d[\d,]*(?:\.\d+)?)(?P<k>k\b)?(?:\s*USD(?=\s*(?:-|–|—|to)\s*(?:(?:USD|US)?\s*\$|[\d,.]+\s*k?\s*USD)))?\s*(?:-|–|—|to)\s*"
-                        r"(?:(?:USD|US)\s*(?=\$))?\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?(?![\d.,]*\d)")
+                        r"(?:(?P<hours>" + _HOURS_A_WEEK + r")|(?:(?:USD|US)\s*(?=\$))?\$?\s?(?P<high>\d[\d,]*(?:\.\d+)?)(?P<k2>k\b)?(?![\d.,]*\d))")
 # the same line says it is something else: "$200.00 - $250.00/day", "Weekly pay range", "range for the sign-on bonus"
 _NOT_BASE_PAY = re.compile(r"(?i)\b(days?|daily|diem|(bi-?)?week(s|ly)?|(semi-?)?month(s|ly)?|shifts?|sessions?|credits?|semesters?|terms?|stipends?|bonus(es)?|sign-?on|signing|"
                            r"housing|relocation|allowances?|commissions?|equity|project|class|course|visit)\b")
@@ -345,6 +351,8 @@ def _pay_stated(posting: str) -> tuple[str, float, float, bool] | None:
     if not any(found.values()):  # "Pay Range: $29.32 - $43.99": the size tells the period
         for m in _PAY_RANGE.finditer(posting):
             line = posting[posting.rfind("\n", 0, m.start()) + 1:m.start()][-60:].rsplit(". ", 1)[-1] + m[0] + re.split(r"\n|\bplus\b", posting[m.end():m.end() + 30])[0]
+            if m["hours"]:  # the "week" is that of the hours
+                line = re.sub(re.escape(m["hours"]) + r"(?i:\s*(?:/|per |an? |each )?\s*(?:week|wk)\b)?", "", line, count=1)
             if _NOT_BASE_PAY.search(line):
                 continue
             after, at = _said_after(posting, m.end())
@@ -355,7 +363,7 @@ def _pay_stated(posting: str) -> tuple[str, float, float, bool] | None:
                     break
                 rows, at = [*rows, (n, who)], end
             for r, who in rows:
-                low, high = (float(r[k].replace(",", "")) for k in ("low", "high"))
+                low, high = (float((r[k] or r["low"]).replace(",", "")) for k in ("low", "high"))  # hours and no second figure: the one figure is the pay
                 low, high = low * (1000 if r["k"] or r["k2"] else 1), high * (1000 if r["k2"] else 1)
                 for per, (least, most) in {"hour": (10, 100), "year": _LIKELY["year"]}.items():
                     if least <= low <= high <= most:
@@ -420,6 +428,57 @@ def _one_figure(f: dict, value, profile: dict) -> str:
     if len(figures) == 1 and (fits or re.search(r"(?i)\dk\b", str(value)) or yearly and re.search(r"(?i)\bhour", label)):
         return ""
     return pay_number(f["label"], (profile.get("defaults") or {}).get("salary_expectation"), profile)
+
+
+_WANTS_PAY = re.compile(r"(?i)^(?=.*\b(desired?|expect\w*|requirements?|preferred|seeking|target)\b)(?=.*\b(salary|pay|compensation|wages?)\b)(?!.*\b(last|recent|current(ly)?|present|previous|prior|past|former|ending|final|bonus(es)?|"
+                        r"experience|month(ly)?|weekly|week|bi-?weekly|daily|day|frequency|type|currency|negotiable|total|minimum|lowest|least|floor|maximum|highest|was|were|did|earn(ed|ing|s)?|made|received|"
+                        r"pay periods?|fortnight(ly)?|thousands?|increases?|raises?|over-?time|commissions?|variable|incentives?|percent(age)?|on-?target|ote|ctc|lakhs?|lpa|in \w+ years|after|how (many|long)|"
+                        r"cad|gbp|eur(os?)?|inr|aud|nzd|sgd|hkd|mxn|brl|chf|jpy|cny|rmb|canadian|pounds?|rupees?|pesos?)\b|[£€₹¥])")
+_BAND = re.compile(r"(?i)^\W*(?P<below>(?:less|lower) than|under|below|up to)?\W*(?P<low>\d[\d,]*(?:\.\d+)?)\s*(?P<k>k\b)?(?:\s*(?:per |an? |/ ?)(?:year|annum|hour|hr)\b)?"
+                   r"(?:\s*(?:-|–|—|to)\s*\$?\s*(?P<high>\d[\d,]*(?:\.\d+)?)\s*(?P<k2>k\b)?|\s*(?P<above>\+|(?:and|or) (?:above|more|over|higher|up)))?(?:\s*(?:usd|per |an? |/ ?|year(?:ly)?|annum|annual(?:ly)?|hour(?:ly)?|hr))*\W*$")
+_ABOVE = re.compile(r"(?i)^\W*(?:more than|over|above|greater than)\W*(?P<low>\d[\d,]*(?:\.\d+)?)\s*(?P<k>k\b)?(?:\s*(?:usd|per |an? |/ ?|year(?:ly)?|annum|annual(?:ly)?|hour(?:ly)?|hr))*\W*$")
+
+
+def pay_band(f: dict, profile: dict) -> str:
+    """The one range of a list that the pay to name falls in. The sum had been told to the model, which still picked "$80,000 - $89,999" for
+    $23 to $30 an hour, twice. "" when the list, or the question, isn't plainly about that."""
+    if f.get("kind") not in ("select", "radio", "buttons", "combobox") or not _WANTS_PAY.search(f.get("label") or "") or not (pay := expected_pay(profile)):
+        return ""
+    bands = []
+    for o in f.get("options") or []:
+        if not re.search(r"\d", str(o)):
+            continue  # "Select One", "Negotiable"
+        m, over = _BAND.match(str(o)), _ABOVE.match(str(o))
+        if not (m or over):
+            return ""
+        n = lambda x, k: float(x.replace(",", "")) * (1000 if k else 1)  # noqa: E731
+        if over:
+            bands.append((n(over["low"], over["k"]), math.inf, o))
+        elif m["below"]:
+            bands.append((0, n(m["low"], m["k"]), o))
+        elif m["high"]:
+            bands.append((n(m["low"], m["k"] or m["k2"]), n(m["high"], m["k2"]), o))
+        elif m["above"]:
+            bands.append((n(m["low"], m["k"]), math.inf, o))
+        else:
+            return ""  # single figures: nothing to fall in
+    size = [x for low, high, _ in bands for x in (low, high) if 0 < x < math.inf]
+    if len(bands) < 2 or not size:
+        return ""
+    yearly = min(size) >= 5000
+    if yearly and max(size) < 20000:
+        return ""  # "Less than $5,000" to "$10,000+": by the month
+    if not yearly and not re.search(r"(?i)\$|\bhour|\bhr\b", " ".join([f["label"], *(o for *_, o in bands)])):
+        return ""  # "25-50", "50-75": thousands, hours or percent just as well
+    if not yearly and max(size) > 200 or re.search(r"(?i)\bhour(ly)?\b" if yearly else r"(?i)\b(annual(ly)?|year(ly)?)\b", f["label"]):
+        return ""  # by the month, or thousands without a "k"
+    amount, own = float(pay["amount"]), (profile.get("defaults") or {}).get("salary_if_number") or {}
+    if yearly and pay["per"] == "hour":
+        amount = amount * 2080 if profile.get("posted_pay") or not own.get("year") else float(own["year"])
+    elif not yearly and pay["per"] == "year":
+        amount /= 2080
+    fits = [o for low, high, o in bands if low <= amount <= high]
+    return fits[0] if len(fits) == 1 else ""  # on the line between two, or between "$59,999" and "$60,000": the planner decides
 
 
 def _pay_wanted(p: dict) -> str:
@@ -844,6 +903,113 @@ _BINDS = re.compile(r"(?i)non-?\s?disclosure|\bndas?\b|confidentiality agreement
                     r"\b(i|you)\b[^.?;]{0,30}\b(agree|will|shall|must|may)\b[^.?;]{0,40}\b((not|never) (\w+ )?(contact|approach|call on|deal with|do business with|accept (work|business) from)|refrain from (contacting|approaching|calling on|dealing with|doing business with))\b[^.?;]{0,40}\b(clients?|customers?|accounts|vendors?)\b|"
                     r"\b(deduct\w*|withh[eo]ld\w*|tak(e|en)|recover\w*)\b[^.?;]{0,80}\bfrom (my|your|any|the|his or her) (\w+ ){0,3}(wages?|pay|pay ?checks?|salary|compensation|earnings)\b|"
                     r"\b(claims?|complaints?|disputes?|grievances?|charges?)\b[^.?;]{0,160}\b(shorter|shortened|reduced)\b[^.?;]{0,30}\b(period|time|limits?|deadlines?|window)\b")
+# ... and promises that need none of those words: "I agree not to work for a competitor", "I give up my right to sue", "I will not give interviews to
+# reporters", "I will repay the cost of my training". Always what the
+# applicant takes on now: "I will not …", "you agree to …". "You will maintain confidentiality" is a duty in a posting, "Acme will keep my data
+# confidential" is the employer's word: neither is one
+_SO_FAR = r"(?:[^.?;]|(?<=\b[Ii]nc)\.|(?<=\b[Cc]orp)\.|(?<=\b[Cc]o)\.|(?<=\b[Ll]td)\.)"
+_ONE_WHO_AGREES = r"\b(?:i|you|applicants?|candidates?|employees?|undersigned|parties)\b(?:[\s,]+[\w-]+){0,4}?[\s,]+(?:agree|promise|undertake|covenant|commit|pledge|consent)s?\b"
+_ONE_WHO_KNOWS = r"\b(?:i|you|applicants?|candidates?|undersigned)\b(?:[\s,]+[\w-]+){0,4}?[\s,]+(?:understand|acknowledge|accept|confirm|certify|recogni[sz]e)s?\b"
+_UP_TO = rf"(?:(?!\b(?:will|shall|that|may|has|have|is|are|would|can)\b){_SO_FAR}){{0,100}}?"
+_UNABLE = r"(?! (?:be )?(?:able|required|asked|expected|obliged|need\w*|eligible)\b)"
+_NOT_TO = (rf"(?:\bi (?:\w+ ){{0,2}}?(?:will|shall|must|may)(?:,? \w+,?){{0,3}}? (?:not|never|refrain from)\b{_UNABLE}|\bi (?:won['’]t|mustn['’]t|shan['’]t)\b{_UNABLE}|\bi['’]ll (?:not|never)\b{_UNABLE}|\byou shall (?:not|never)\b{_UNABLE}|"
+           r"\bi am (?:not (?:to|allowed to|permitted to)|prohibited from|forbidden (?:to|from)|barred from)\b|\b(?:the |any |each |every )?(?:applicants?|candidates?|undersigned) (?:shall|must|may) (?:not|never)\b|"
+           rf"(?:{_ONE_WHO_AGREES}|{_ONE_WHO_KNOWS}){_SO_FAR}{{0,60}}?\bi can(?: ?not|['’]t)\b|"
+           rf"{_ONE_WHO_AGREES}{_UP_TO}\b(?:(?:not|never) (?:to|\w+ing)|(?:to|and) (?:not|never|refrain from|abstain from|avoid)|from \w+ing)\b|"
+           rf"{_ONE_WHO_AGREES}{_SO_FAR}{{0,100}}?\b(?:you|he or she|they|applicants?|candidates?|employees?) (?:will|shall|must|may|can) (?:not|never)\b)")
+_TO = (rf"(?:\bi (?:\w+ ){{0,2}}?(?:will|shall|must)\b|\bi['’]ll\b|\bi (?:am|will be|may be|shall be) (?:required|obligated|obliged|bound|responsible|liable)\b|\byou shall\b|"
+       r"\b(?:i have an?|my) (?:\w+ ){0,2}(?:duty|obligation|responsibility) to\b|"
+       rf"{_ONE_WHO_AGREES}{_UP_TO}\bto\b|{_ONE_WHO_AGREES}{_SO_FAR}{{0,60}}?\b(?:you|he or she|they|applicants?|candidates?|employees?) (?:will|shall|must)\b)(?! (?:not|never|be able)\b)")
+# from "I agree to" to what he does: not over to what the employer does ("I agree to the Privacy Policy, under which we keep your data confidential")
+_HE = rf"(?:(?!\b(?:we|which|who|whom|whose|(?:company|employer|firm|organi[sz]ation) (?:will|shall|may|must|agrees|has to))\b){_SO_FAR})"
+_KEPT_SECRET = (r"(?:confidential\w*|proprietary(?! (?:notices?|rights?|legends?|materials?|software|content))|trade secrets?|non-?public|inside information|secrets?|company information|"
+                r"(?:any|all) (?:information|details)(?! (?:\w+ ){0,3}(?:on|from|through) (?:this|the|our) (?:web ?)?(?:site|page|portal)s?\b)|anything (?:that )?(?:i|you) (?:see|learn|hear|am told|are told))")
+_KEEPS_A_SECRET = re.compile(
+    "(?i)" + "|".join((
+        rf"{_NOT_TO}{_SO_FAR}{{0,60}}?\b(?:disclos|divulg|reveal|shar(?:e|ing)|discuss|publish|communicat|disseminat|use(?!r|ful)|using|cop(?:y(?!right)|ies)|transmit|misus)\w*\b{_SO_FAR}{{0,160}}?\b{_KEPT_SECRET}\b",
+        rf"{_TO}{_HE}{{0,80}}?\b(?:keep|maintain|hold|treat|preserve|protect|safeguard|respect)\b{_SO_FAR}{{0,140}}?\b(?:confidential\w*|in (?:\w+ )?confidence|secret|secrecy|trade secrets?)\b",
+        rf"(?:{_ONE_WHO_AGREES}|{_ONE_WHO_KNOWS}){_SO_FAR}{{0,40}}?\b(?:everything|anything|all|any|what(?:ever)?)\b{_SO_FAR}{{0,40}}?\b(?:i|you) (?:may |might )?(?:see|learn|hear|receive|obtain|am (?:given|told|shown)|are (?:given|told|shown))\b{_SO_FAR}{{0,60}}?\b(?:confidential|secret)\b",
+    )))
+_TAKES_ON = re.compile(
+    "(?i)" + "|".join((
+        # another employer
+        rf"{_NOT_TO}{_SO_FAR}{{0,80}}?\b(?:work|be employed|employment|accept|take|taking|join|engage|provide services|start|establish|own|compete|consult)\w*\b{_SO_FAR}{{0,80}}?\b(?:competitors?|compet(?:es?|ing|itive|ition(?! \w))|rivals?)\b",
+        rf"{_NOT_TO}{_SO_FAR}{{0,3}}?\W+(?:\w+ ){{0,3}}?(?:compete|recruit|hire|entice|induce|poach|solicit)\b",
+        rf"{_TO}{_HE}{{0,60}}?\b(?:bound by|sign|execute|enter into|accept)\b{_SO_FAR}{{0,60}}?\brestrictive covenants?\b",
+        rf"{_TO}{_HE}{{0,20}}?\b(?:stay|keep|remain) (?:out of|away from)\b{_SO_FAR}{{0,40}}?\b(?:industry|business|market|field|competitors?|customers?|clients?)\b",
+        # going to court
+        rf"{_NOT_TO}{_SO_FAR}{{0,60}}?\b(?:sue|suing|to court|(?:bring|fil|commenc|initiat|pursu|institut|maintain|assert|join|participat|tak|seek)\w*\b{_SO_FAR}{{0,60}}?"
+        r"\b(?:lawsuits?|suits?|claims?|legal (?:action|proceeding|remed)\w*|litigation|charges?|court|(?:class|collective|representative|group) (?:and \w+ |or \w+ )?(?:actions?|proceedings?|arbitrations?|claims?|(?:law)?suits?)))\b",
+        rf"{_NOT_TO}{_SO_FAR}{{0,20}}?\bhold\b{_SO_FAR}{{0,120}}?\b(?:liable|responsible|accountable|liability)\b",
+        r"\bcovenants? not to sue\b",
+        r"\b(?:i|you|my|your|applicants?|candidates?|employees?|parties)\b" + (_GIVEN_UP := rf"{_SO_FAR}{{0,80}}?\b(?:giv(?:e|es|ing) up|relinquish\w*|forfeit\w*|surrender\w*|abandon\w*|forego\w*|forgo\w*)\b{_SO_FAR}{{0,80}}?") + r"\bclaims?\b",
+        rf"\bclaims?\b{_SO_FAR}{{0,60}}?\bonly\b{_SO_FAR}{{0,30}}?\bindividual(?:ly| basis| capacity)\b",
+        # what he may say about them
+        rf"{_NOT_TO}{_SO_FAR}{{0,60}}?\b(?:criticiz\w*|criticis\w*|disparag\w*|defam\w*|bad-?mouth\w*|(?:give|grant|giving|granting) (?:\w+ ){{0,3}}interviews? (?:to|with)|"
+        rf"(?:speak|talk|discuss|make|making|post|publish|writ|comment|say|blog|tweet|shar|leav)\w*\b{_SO_FAR}{{0,60}}?\b(?:negative\w*|derogatory|disparaging|defamatory|unfavou?rabl[ey]|harmful|critical|(?:bad|anything bad|bad things) (?:about|on|of)|reporters?|journalists?|"
+        rf"(?:to|with) the (?:press|media))|(?:post|publish|writ|comment|blog|tweet)\w*\b{_SO_FAR}{{0,20}}?\babout (?:the |this |our )?(?:company|employer|firm|organi[sz]ation))\b",
+        # money back, or a penalty
+        rf"{_TO}{_HE}{{0,60}}?\b(?:repay|pay back|reimburse|refund|return(?={_SO_FAR}{{0,60}}?\b(?:bonus|advances?|stipend|money|funds|payments?)))\b{_SO_FAR}{{0,100}}?\b(?:training|tuition|bonus(?:es)?|relocation|sign-?on|costs?|expenses?|advances?|stipends?|amounts?|money)\b",
+        rf"\b(?:training|tuition|bonus(?:es)?|relocation|sign-?on)\b{_SO_FAR}{{0,80}}?\b(?:repaid|reimbursed|paid back|refunded|returned) (?:\w+ ){{0,3}}?by (?:me|you|the (?:employee|applicant|candidate))\b",
+        rf"(?:{_TO}{_HE}{{0,40}}?\b(?:pay|be (?:charged|billed)) for|\bi (?:\w+ ){{0,2}}?owe)\b{_SO_FAR}{{0,40}}?\b(?:training|tuition)\b",  # his own move he pays himself anywhere
+        rf"{_TO}{_HE}{{0,20}}?\bpay\b{_SO_FAR}{{0,60}}?(?:\b(?:penalt(?:y|ies)|damages|(?:legal|attorney['’]?s?['’]?|court) (?:fees|costs))\b|\$\s?\d[\d,.]*\s(?:\w+ )?(?:fee|fine)\b)",
+        # what he makes
+        rf"\bi (?:\w+ ){{0,3}}?(?:assign|transfer)\b{_SO_FAR}{{0,80}}?\b(?:inventions?|discover(?:y|ies)|patents?|intellectual property|work product)\b|{_TO}{_HE}{{0,40}}?\b(?:assign|transfer)\b{_SO_FAR}{{0,80}}?\b(?:inventions?|discover(?:y|ies)|patents?|intellectual property|work product)\b",
+        rf"\bi (?:\w+ ){{0,2}}?(?:give|grant|assign|transfer)\b{_SO_FAR}{{0,40}}?\b(?:rights?|ownership|title|licen[cs]e)\b{_SO_FAR}{{0,40}}?\b(?:ideas?|inventions?|submissions?|creations?|work product)\b",
+    )))
+# the courts or a jury given up in so many words. Not beside arbitration, which means just that: _worse_beside reads such a page
+_NO_JURY = re.compile(r"(?i)\bjury\b(?! (?:duty|service))[^.?;]{0,60}\b(?:is|are) (?:hereby )?(?:waived|given up|relinquished)\b|\bwaiv\w*\b[^.?;]{0,60}\bjury\b(?! (?:duty|service))|\b(?:and|but) not (?:by )?(?:a )?jury\b(?! (?:duty|service))|\b(?:without|instead of|rather than) (?:a |any )?(?:trial by )?jury\b(?! (?:duty|service))|"
+                      r"\bno (?:right to (?:a )?)?(?:jury trial|trial by jury)\b|\b(?:i|you|my|your|applicants?|candidates?|employees?|parties)\b" + _GIVEN_UP + r"\b(?:sue|lawsuits?|suits?|litigat\w*|jury|court|legal action)\b")
+
+# ... and the same six kinds in words that were still missed: the thing is named instead of done ("I accept a duty of
+# confidentiality", "I assume all risk of injury"), or the other side is the subject ("the Company shall not be liable", "training costs must be repaid")
+_OURS = r"(?:company|employer|firm|organi[sz]ation|its|corporation|business)"
+_TAKES_ON_TOO = re.compile(
+    "(?i)" + "|".join((
+        # secrets
+        rf"{_ONE_WHO_AGREES}{_UP_TO}\b(?:to (?:\w+ ){{0,2}}?(?:confidentiality|secrecy|non-?disclosure)\b(?! polic)|(?:confidentiality|secrecy|non-?disclosure) (?:obligations?|duties|undertakings?|terms|provisions?|covenants?))\b|"
+        rf"\bi (?:\w+ )?(?:promise|swear|undertake) (?:\w+ ){{0,2}}?(?:confidentiality|secrecy|silence)\b|\bi (?:\w+ )?commit(?: myself)? to (?:\w+ ){{0,2}}?(?:confidentiality|secrecy|silence)\b",
+        r"\b(?:accept|acknowledge|recogni[sz]e|understand|assume|have|under)s?\b(?: that i (?:have|am under))? (?:my|an?|the|this|these) (?:\w+ ){0,2}?(?:obligations?|dut(?:y|ies)|responsibilit(?:y|ies)) of (?:\w+ ){0,2}?(?:confidentiality|secrecy|non-?disclosure)\b",
+        rf"{_TO}{_HE}{{0,40}}?\b(?:hold|keep)\b{_SO_FAR}{{0,100}}?\bin (?:\w+ ){{0,3}}?confidence\b",
+        rf"{_NOT_TO}{_SO_FAR}{{0,20}}?\b(?:tell|inform)\b{_SO_FAR}{{0,40}}?\b(?:anyone|anybody|others|any ?(?:other )?(?:person|one|body)|third part(?:y|ies))\b",
+        rf"{_NOT_TO}{_SO_FAR}{{0,60}}?\b(?:disclos|divulg|reveal)\w*\b{_SO_FAR}{{0,60}}?\bto (?:any |other )?(?:third part(?:y|ies)|other persons?|anyone|others|outsiders)\b",
+        rf"\b(?:information|everything|anything|details|materials?)\b{_SO_FAR}{{0,40}}?\b(?:(?:shared|discussed) with|(?:disclosed|provided|given|told|shown|made (?:available|known)|revealed) to) (?:me|you)\b(?=[^.?;]*\b(?:confidential|secret)\b)[^.?;]*\b"
+        rf"(?:must|may|shall|should|can|will) ?not\b[^.?;]{{0,30}}\b(?:disclos|shar|reveal|discuss|divulg|us|cop)\w*\b",
+        # another employer
+        rf"{_NOT_TO}{_SO_FAR}{{0,60}}?\b(?:work|be employed|employment|provide services|engage|consult|start|join)\w*\b{_SO_FAR}{{0,60}}?\b(?:in (?:the|this) (?:same |entire )?industry|(?:same|similar) (?:industry|business|field|line of (?:work|business))|business(?:es)? similar)\b",
+        rf"{_NOT_TO}{_SO_FAR}{{0,20}}?\b(?:apply|applying|interview|interviewing)\b (?:to|with|for|at)\b{_SO_FAR}{{0,30}}?\b(?:competitors?|(?:other|another) (?:employers?|compan(?:y|ies)))\b",
+        rf"{_TO}{_HE}{{0,30}}?\b(?:work|be employed|render services)\b{_SO_FAR}{{0,20}}?\b(?:exclusively for|only for|for no one else)\b|{_ONE_WHO_AGREES}{_UP_TO}\bexclusivity\b",
+        # going to court, and who answers for a harm
+        rf"{_NOT_TO}{_SO_FAR}{{0,20}}?\b(?:litigat\w*|any (?:form of )?litigation)\b|\bi (?:\w+ ){{0,3}}?have no right to (?:sue|bring|file|take legal)\b|\brefrain from (?:\w+ ){{0,2}}?(?:litigation|legal action|suing)\b",
+        r"\bno (?:law ?suits?|suits?|legal (?:actions?|proceedings?)|claims?)\b[^.?;]{0,40}\b(?:may|shall|can|will) be (?:brought|filed|made|commenced|maintained)\b[^.?;]{0,40}\bagainst\b",
+        r"\bactions? (?:\w+ ){0,3}?(?:must|shall|has to|may only) be (?:filed|brought|commenced|started)\b[^.?;]{0,60}\bwithin\b",
+        rf"\bi (?:\w+ ){{0,3}}?assum(?:e|ing) (?:all|any|full|the|every)(?: and all)? (?:\w+ ){{0,3}}?(?:risks?|liabilit(?:y|ies))\b|{_ONE_WHO_AGREES}{_UP_TO}\bassume (?:all|any|full|the)(?: and all)? (?:\w+ ){{0,3}}?(?:risks?|liabilit(?:y|ies))\b",
+        rf"\b(?:i|applicants?|candidates?|undersigned)\b{_SO_FAR}{{0,60}}?\b(?:discharg|absolv|exonerat|excus)\w*\b{_SO_FAR}{{0,60}}?\b(?:liabilit(?:y|ies)|responsibilit(?:y|ies)|claims?|obligations?)\b",
+        rf"\b{_OURS}\b{_SO_FAR}{{0,80}}?\b(?:is|are|be) (?:hereby )?(?:released|discharged|absolved|free) (?:and \w+ )?(?:from|of)\b{_SO_FAR}{{0,40}}?\b(?:liabilit(?:y|ies)|responsibilit(?:y|ies)|claims?)\b",
+        rf"\b{_OURS}\b[^.?;]{{0,40}}\b(?:is|are|will|shall|may|can) ?not (?:be )?(?:held )?(?:liable|responsible|accountable)\b[^.?;]{{0,60}}\b(?:injur\w*|death)\b[^.?;]{{0,40}}\b(?:i|me|my|applicants?|candidates?)\b",
+        rf"(?:{_ONE_WHO_AGREES}|{_ONE_WHO_KNOWS})[^.?;]{{0,60}}\b{_OURS}\b[^.?;]{{0,80}}\b(?:is|are|will|shall|may|can) ?not (?:be )?(?:held )?(?:liable|responsible|accountable)\b[^.?;]{{0,60}}\b(?:injur\w*|death|illness|damages?|harm|loss(?:es)?(?! of (?:my |personal )?(?:belongings|property)))\b",
+        r"\bclaims?\b[^.?;]{0,60}\b(?:not|never) be (?:joined|consolidated|combined|aggregated)\b|\b(?:my|any|all|bring|pursue|file) (?:\w+ ){0,3}?claims?\b[^.?;]{0,60}\bnot as (?:an? )?(?:part|member) of (?:a|any) (?:class|group|collective)\b",
+        rf"{_ONE_WHO_AGREES}{_SO_FAR}{{0,60}}?\b(?:limit|cap)\w*\b{_SO_FAR}{{0,30}}?\b(?:my|any|the) (?:\w+ )?(?:damages|recovery)\b",
+        # what he may say about them
+        rf"{_NOT_TO}{_SO_FAR}{{0,40}}?\b(?:post|publish|writ|leav)\w*\b{_SO_FAR}{{0,30}}?\breviews? (?:of|about|on)\b|{_NOT_TO}{_SO_FAR}{{0,40}}?\b(?:damag|harm|injur|hurt|tarnish)\w*\b{_SO_FAR}{{0,40}}?\b(?:reputation|goodwill|good name)\b|"
+        rf"{_TO}{_HE}{{0,30}}?\b(?:speak|talk|comment)\b (?:\w+ ){{0,2}}?(?:only )?(?:positively|favou?rably)\b",
+        # money back, or a penalty
+        r"\b(?:training|tuition|bonus(?:es)?|relocation|sign-?on)\b[^.?;]{0,60}\b(?:must|shall|will|has to|have to) be (?:\w+ )?(?:repaid|paid back|refunded|returned)\b",
+        rf"{_TO}{_HE}{{0,60}}?\b(?:pay|repay|cover|bear|reimburse|refund|return|be (?:held )?(?:liable|responsible|charged|billed) for)\b[^.?;]{{0,100}}\b(?:if|should|in case|in the event) (?:that )?i (?:\w+ ){{0,2}}?(?:leave|quit|resign|decline|withdraw|fail|am terminated|terminate|do not|don['’]t|break|breach)\b",
+        rf"\bif i (?:\w+ ){{0,2}}?(?:leave|quit|resign|decline|withdraw|fail|am terminated|terminate|do not|don['’]t|break|breach)\b[^.?;]{{0,80}}\bi (?:\w+ )?(?:will|shall|must|agree to|have to|may) (?:\w+ ){{0,3}}?(?:pay|repay|cover|bear|reimburse|refund|forfeit|be (?:held )?(?:liable|responsible|charged|billed) for)\b",
+        rf"{_TO}{_HE}{{0,30}}?\b(?:compensate|make|reimburse|pay|indemnify)\b (?:the |this )?(?:\w+ )?{_OURS}\b[^.?;]{{0,40}}\b(?:loss(?:es)?|damages?|whole|harm)\b|{_TO}{_HE}{{0,20}}?\bdefend\b[^.?;]{{0,60}}\b(?:claims?|law ?suits?|suits?|actions?)\b|"
+        rf"{_TO}{_HE}{{0,40}}?\b(?:cover|bear|pay|reimburse)\b[^.?;]{{0,40}}\b(?:attorneys?|lawyers?|legal)['’]?s?['’]? (?:fees|costs|expenses)\b",
+        r"\b(?:i|you|applicants?|candidates?|employees?)\b[^.?;]{0,40}\bforfeit\w*\b[^.?;]{0,40}\b(?:pay ?checks?|wages?|salary|commissions?|bonus(?:es)?)\b",
+        # what he makes
+        rf"\b(?:ideas?|inventions?|creations?|my submissions?|anything i (?:create|invent|make)|everything i (?:have )?(?:created?|invent(?:ed)?|made|make))\b[^.?;]{{0,80}}(?:\b(?:become|be|are|is|remain)s?\b(?: \w+){{0,3}} (?:property of|owned by)|\bbelongs? (?:solely |only )?to)\b[^.?;]{{0,20}}(?:\b{_OURS}\b|$)|\bmy submissions? (?:shall |will )?becomes? (?:the )?(?:exclusive |sole )?property of\b",
+        r"\b(?:owns?|belongs? to|property of|assign|transfer)\b[^.?;]{0,100}\b(?:before|prior to) (?:i (?:was|am|have been) |my |being )?(?:hired|employ\w*|joining|the start)\b",
+        r"\bi (?:\w+ ){0,3}?grant\b[^.?;]{0,60}\blicen[cs]e\b[^.?;]{0,60}\b(?:samples?|portfolio|ideas?|submissions?|work)\b",
+    )))
+# a judge without a jury, in the words that leave the jury out
+_JUDGE_ALONE = re.compile(r"(?i)\bnon-?jury\b|\bbench trial\b|\b(?:tried|heard|decided|determined)\b[^.?;]{0,30}\b(?:by|before) (?:a )?judge (?:alone|only)\b|\ba judge alone\b")
+# rules of a website: "You agree not to post any material that is defamatory or obscene"
+_RULES_OF_A_SITE = re.compile(r"(?i)\b(?:obscene|vulgar|pornograph\w*|unlawful|illegal|infring\w*|harass\w*|threatening|abusive|hateful|virus(?:es)?|web ?sites?|(?:this|the|our) (?:site|page|portal|platform))\b")
+
 _ACCEPTS = re.compile(r"(?i)^\W*(yes|i (hereby )?(agree|accept|acknowledge|consent|understand|confirm)|agreed?|accept(ed)?|acknowledged?|confirm(ed)?|true)\b")
 
 
@@ -1109,7 +1275,7 @@ def _rest(s: str) -> str:
 # "no going to court", so this has a switch of its own
 _AS_A_GROUP = re.compile(r"(?i)(?<!protected )\bclass(?:es)?\b(?:(?:[ ,/-]|and/or|or|and|wide|collective|representative|consolidated|mass|private|attorney|general)*)(?:actions?|claims?|proceedings?|basis|arbitrations?|waivers?|capacity|relief|litigation|members?|lawsuits?|treatment)\b|"
                          r"\bclass-?wide\b|\bcollective(?:ly)? (?:actions?|claims?|proceedings?|basis|arbitrations?|or)\b|\brepresentative (?:actions?|claims?|proceedings?|basis|capacity)\b|"
-                         r"\bindividual (?:basis|capacity|claims? only)\b|\b(?:claims?|disputes?|arbitrat\w*|brought|proceed\w*|resolved?|pursued?)\b[^.;]{0,60}\bindividually\b|\bindividually\b[^.;]{0,60}\b(?:claims?|disputes?|arbitrat\w*|brought|proceed\w*)\b|"
+                         r"\bindividual(?:ized)? (?:basis|capacity|claims? only|relief)\b|\b(?:claims?|disputes?|arbitrat\w*|brought|proceed\w*|resolved?|pursued?)\b[^.;]{0,60}\bindividually\b|\bindividually\b[^.;]{0,60}\b(?:claims?|disputes?|arbitrat\w*|brought|proceed\w*)\b|"
                          r"\b(?:consolidat\w*|join(?:ed|der|ing)?|combin\w*|together)\b[^.;]{0,60}\b(?:claims?|disputes?|arbitrations?|other (?:employees?|persons?|applicants?|individuals?|parties|party))\b|"
                          r"\b(?:group|multi-?party|multi-?plaintiff|class member)\w* (?:actions?|claims?|proceedings?|arbitrations?|basis|in any)\b|\b(?:in|of|as|for|be|join|represent)(?: part of)? (?:a|any) (?:\w+ )?(?:class|collective|group)\b(?! of (?:work|jobs?|positions?|employment))|"
                          r"\bjoinder\b|\battorneys?[- ]general\b[^.;]{0,20}(?:$|[.;,]|\b(?:act|basis|capacity|actions?|claims?)\b)|\b(?:not|never|no|without|or) (?:\w+ ){0,3}with (?:any )?other (?:employees?|persons?|applicants?|individuals?|people)\b|"
@@ -1434,11 +1600,72 @@ def _without_info_release(text: str) -> str:
     return text
 
 
+# secrets he already owes to somebody else: "I will not disclose to the Company any confidential information of a former employer". Asked of everybody, and
+# nothing is taken on towards this one
+# Whose they are has to be said: in "I will not disclose any confidential information to any third party" the third party is who may not hear them
+_OF_ANOTHER_EMPLOYER = re.compile(r"(?i)\b(?:former|previous|prior|past)[- ](?:or \w+ )?(?:employers?|compan(?:y|ies))\b|\b(?:of|from|belong(?:s|ing)? to|owned by) (?:\w+ ){0,2}?(?:(?:other|another|third)[- ](?:employers?|part(?:y|ies)|compan(?:y|ies)|persons?)|others)\b|"
+                                  r"\b(?:other|another|third)[- ](?:employers?|part(?:y|ies)|compan(?:y|ies)|persons?)['’]s?\b")
+# his own password for the site he registers on
+_A_PASSWORD = re.compile(r"(?i)\bpasswords?\b|\b(?:my|your|his|her|their|user) (?:[\w-]+ ){0,3}?(?:log-?ins?|user ?(?:names?|ids?)|credentials|account)\b")
+# ... but the same sentence is about the employer's own
+_AND_THEIR_OWN = re.compile(r"(?i)\b(?:of|about|from|regarding|concerning|belonging to) (?:the |this )?(?:company|employer|firm)\b|\b(?:company|employer|firm|clients?|customers?|patients?)(?:['’]s?)? (?!(?:any|all|the|no|or|and)\b)(?:\w+ ){0,3}?(?:information|data|secrets?|accounts?)\b")
+# "I will not bring any legal claims against my former employers due to their responses to any reference request": the release he said yes to in other words
+_NOT_OVER_REFERENCES = re.compile(
+    r"(?i)\b(?:against|sue|hold)\b(?:(?!\b(?:and|or) i\b)[^.;?]){1,120}\b(?:for|due to|because of|as a result of|arising (?:from|out of)|resulting from|in connection with|over|relat(?:ed|ing) to) (?:\w+ ){0,2}?"
+    r"(?:responses?|disclosures?|disclosing|providing|furnishing|giving|supplying|provision|verif\w*|references?|information)\b(?:(?!\b(?:and|or) i\b|\b(?:application|decision|hire|hiring|employment with|test|drug|medical)\b)[^.;?]){0,80}\W*$")
+# only what he hears as an applicant.
+_AS_APPLICANT = re.compile(r"(?i)\b(?:interviews?|interviewing|assessments?|(?:application|recruit(?:ment|ing)|hiring|selection|interview) process)\b")
+_MORE_THAN_APPLICANT = re.compile(r"(?i)\b(?:employ(?:ed|ment|ees?)|hired|compet\w*|solicit\w*|su(?:e|ing|its?)|claims?|damages|indemn\w*|injunct\w*|liquidated|fees|arbitrat\w*|jury|waiv\w*|releas\w*|\d+|days?|months?|years?|work(?:ing)? for|repay|"
+                                  r"reimburse|media|press|assign|invent\w*|recruit (?!ment)|hire|clients?|customers?|reporters?|journalists?)\b")
+
+
+# "I agree to the following:" and one promise a line under it, none of them with an "I" of its own
+_LIST_OF_PROMISES = re.compile(rf"(?i)(?:{_ONE_WHO_AGREES}|\bi (?:will|shall|must)\b)[^.?;]*:\W*$")
+_ONE_OF_THE_LIST = re.compile(r"(?i)^\W*(?:\(?(?:\d{1,2}|[a-z])[.)]\s*)?(?:to )?(?=(?:not|never|refrain from|keep|maintain|hold|treat|protect|repay|reimburse|pay back|give up|waive|assign|sign)\b)")
+
+
+def _only_a_secret_of_the_interview(s: str) -> bool:
+    return bool(_AS_APPLICANT.search(s)) and not _MORE_THAN_APPLICANT.search(s) and _agreed("interview confidentiality agreement")
+
+
+_ONE_SENTENCE = re.compile(rf"(?i){_SO_FAR}+")
+# one of these stands in whatever the patterns below can find: without it they aren't tried. "I agree to" five thousand times over took them seven seconds
+_WORTH_READING = re.compile(r"(?i)confiden|proprietar|secre|non-?public|inside info|information|details|anything|everything|disclos|compet|rival|recruit|hire|entic|induc|poach|solicit|covenant|industry|business|market|field|customer|client|"
+                            r"\bsu(?:e|ing)\b|suits?\b|court|claim|legal|litigat|charge|class|collective|group|action|liab|responsib|accountab|jury|judge|bench|critici|disparag|defam|mouth|interview|negativ|derogat|unfavo|harm|critical|\bbad\b|reporter|"
+                            r"journalist|press|media|company|employer|firm|organi[sz]ation|training|tuition|bonus|relocation|sign-?on|cost|expense|advance|stipend|amount|money|penalt|damage|fee|fine|invent|discover|patent|propert|work product|idea|"
+                            r"submission|creation|risk|review|reputation|goodwill|favou?rabl|positive|loss|whole|repa|refund|return|forfeit|pay|wage|salar|commission|licen[cs]e|exclusiv|only for|no one else|tell")
+
+
+def _in_sentences(rx: re.Pattern, text: str):
+    for part in _ONE_SENTENCE.finditer(text):
+        if _WORTH_READING.search(text, part.start(), part.end()):
+            yield from rx.finditer(text, part.start(), part.end())
+
+
+def _takes_on(text: str, arbitrated: bool):
+    """Where the applicant promises something now that his general yes doesn't cover. `arbitrated`: arbitration stands on the same page."""
+    checks = (config.profile().get("agreements") or {}).get("release_for_background_checks")
+    for rx in (_KEEPS_A_SECRET, _TAKES_ON, _TAKES_ON_TOO) if arbitrated else (_KEEPS_A_SECRET, _TAKES_ON, _TAKES_ON_TOO, _NO_JURY, _JUDGE_ALONE):
+        for m in _in_sentences(rx, text):
+            s = _sentence_at(text, m)
+            if settled(s):
+                continue
+            if rx is _KEEPS_A_SECRET or rx is _TAKES_ON_TOO and re.search(r"(?i)confiden|secre|disclos|reveal|divulg|\btell\b|inform", m[0]):
+                others = _OF_ANOTHER_EMPLOYER.search(s) and not _AND_THEIR_OWN.search(_OF_ANOTHER_EMPLOYER.sub(" ", s))
+                if others or _A_PASSWORD.search(s) and not _AND_THEIR_OWN.search(s) and not re.search(r"(?i)trade secret|proprietary", s) or _only_a_secret_of_the_interview(s):
+                    continue
+            elif _RULES_OF_A_SITE.search(s) and re.match(r"(?i)\W*(?:users?|you|by (?:using|accessing))\b", s):
+                continue
+            if rx is _TAKES_ON and checks and _NOT_OVER_REFERENCES.search(s) and not _BINDS.search(s) and len([*_TAKES_ON.finditer(s)]) == 1:
+                continue
+            yield m
+
+
 def _open_part(text: str, beside: str = "") -> re.Match | None:
     """The first binding part of a text that the applicant's general yes doesn't cover."""
     text = _without_offer_items(_US_OFFICE.sub("US   ", text), beside)
     left = _without_info_release(text)  # not for what stands beside an arbitration agreement: that is read whole
-    return next((m for m in _BINDS.finditer(left) if not settled(_sentence_at(left, m))), None) or _worse_beside(text)
+    return next((m for m in _BINDS.finditer(left) if not settled(_sentence_at(left, m))), None) or next(_takes_on(left, bool(_ARBITRATES.search(text))), None) or _worse_beside(text)
 
 
 def binding_part(f: dict) -> str:
@@ -1498,10 +1725,11 @@ def binding_sentences(text: str) -> list[str]:
     and an employer print them above a box that is headed only "First & Last Name", and the name was
     typed under "I hereby waive any and all rights and claims". A question ("Are you subject to a non-compete agreement?") isn't one.
     Whole, however long: cut at 300 characters, one that goes on to arbitration after them read like the one agreed to."""
-    out, asked = [], False
+    out, asked, listed, arbitrated = [], False, False, bool(_ARBITRATES.search(text or ""))
     text = re.sub(r"(?<![.!?;\n])[ \t]*\n+(?=[a-z])", " ", _without_offer_items(_US_OFFICE.sub("US   ", text or "")))  # a sentence broken over two lines, or a list after "I agree:"
     for s in re.split(r"(?<=[.!?;:])\s+(?![a-z(\"“])|(?<=[a-z]\.)(?=[A-Z])|\n+", _without_info_release(text)):
         s = " ".join(s.split())
+        listed = bool(_LIST_OF_PROMISES.search(s)) or listed and (not re.search(r"[A-Za-z]{2}", s) or bool(_ONE_OF_THE_LIST.match(s)))
         asks = re.search(r"\?\W*(\(?required\)?)?\W*$", s) or re.match(r"(?i)\W*(are|do|does|did|have|has|is|will|would|if yes)\b", s)
         if asked and _SAYS_WHAT_IT_IS.match(s):
             continue
@@ -1509,7 +1737,8 @@ def binding_sentences(text: str) -> list[str]:
             asked = bool(re.search(r"\?\W*(\(?required\)?)?\W*$", s))
         if _TIES_ELSEWHERE.match(s) and not _GIVES_UP.search(_COMPETES.sub("", s)):
             continue
-        if not asks and not (_NOT_BOUND.match(s)) and _GIVES_UP.search(s) and _COMMITS.search(s) and _IN_OWN_NAME.search(s) and not settled(s) and s not in out:
+        if not asks and not (_NOT_BOUND.match(s)) and s not in out and (_GIVES_UP.search(s) and _COMMITS.search(s) and _IN_OWN_NAME.search(s) and not settled(s)
+                or next(_takes_on(_ONE_OF_THE_LIST.sub("I will ", s) if listed else s, arbitrated), None)):
             out.append(s)
     if not out and (worse := _worse_beside(text)):
         out.append(" ".join(worse[0].split()))
@@ -1786,6 +2015,8 @@ def _deterministic(f: dict, profile: dict, row) -> Item | None:
     if f.get("required") and f.get("amount_only"):
         # Paylocity's required "Salary Range [ ] to [ ]": the same figure in both boxes
         return Item(f, expected_pay(profile).get("amount") or UNKNOWN, "posting")
+    if band := pay_band(f, profile):
+        return Item(f, band, "posting" if profile.get("posted_pay") else "fact")
     if f.get("required") and re.search(r"^desired salary type$", label) and (pay := expected_pay(profile)):
         fits = [o for o in f.get("options") or [] if re.search({"hour": r"(?i)hour", "year": r"(?i)annual|year|salar"}[pay["per"]], o)]
         if len(fits) == 1:
@@ -2381,7 +2612,7 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
         dated = named or _SPONSOR_NOW.search(label) or _SPONSOR_LATER.search(label) or "requires_sponsorship_now" not in wa
         ok = dated and first == _yn(not _needs_sponsorship(label, wa))
         return None if ok or first not in ("yes", "no") else f"{label[:300]} → {value}"
-    rest = _CITIZEN_OR_RIGHT.sub(" ", label)  # "Are you a citizen? (… proof of U.S. citizenship or visa status)": the question before it counts
+    rest = label if _NARROWER.search(label) else _CITIZEN_OR_RIGHT.sub(" ", label)  # "Are you a citizen? (… proof of U.S. citizenship or visa status)": the question before it counts
     matched = [(pat, _yn(_needs_sponsorship(label, wa)) if pat is _SPONSOR else want)
                for pat, want in _sensitive_rules(p) if pat.search(rest if pat is _CITIZEN_OR_PR and not re.search(r"(?i)\bcitizen", rest) else label)]  # "Are you a U.S. citizen? Proof of citizenship or right to work …" still asks it
     if _RIGHT_TO_WORK.search(label) and not matched:  # beside a question about citizenship or sponsorship, that one decides

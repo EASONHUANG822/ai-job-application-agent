@@ -330,7 +330,7 @@
   // Experience 1", an employer "Work or Other Experience 5", an employer "Work History (Optional) 1" / "Education (Required) 1":
   // all named "Work Experience N" / "Education N" like everywhere else (section headings: forms.WORK_SECTION)
   const ENTRY = new RegExp(String.raw`^((your|my)\s+)?(professional\s+)?(work( or other)? experience|experience|employment|`
-    + String.raw`(employment|work) (history|details?)|where have you worked\??|education( history)?|schools? attended)(\s*\((optional|required)\))?\s*\d+$`, 'i');
+    + String.raw`(employment|work) (history|details?)|job history|where have you worked\??|education( history)?|schools? attended)(\s*\((optional|required)\))?\s*\d+$`, 'i');
   const entryLabel = (t) => `${/education|school/i.test(t) ? 'Education' : 'Work Experience'} ${t.match(/\d+$/)[0]}`;
   // SuccessFactors: "Row number 2" of a section named by its bar ("Previous Employment", "Formal Education", "Language Skills")
   const sfRow = (el) => {
@@ -473,13 +473,12 @@
         opener = document.querySelectorAll('button[jv-add-attachment]')[boxes.indexOf(popup)] || null;
         if (opener) label = clean(opener.getAttribute('attachment-label') || '') || label;
       }
-      // An employer draws the box anew after the upload: the input is empty again, the file's name stands inside its label
+      // An employer draws the box anew after the upload: the input is empty again, the file's name stands inside its label. Breezy kept the file of a
+      // broken-off visit: the box is empty, and the file's name is the only caption it has. forms.file_there decides whether
+      // such words are a file's name, or say what to send ("Resume in .doc or .pdf", "Consent-Form.pdf")
       const wrap = el.closest('label');
-      // Breezy kept the file of a broken-off visit: the box is empty, and the file's name is the only caption it has
-      const named = (wrap && (text(wrap).match(/[^\s\/][^\/\n]*\.(pdf|docx?|rtf|txt)$/i) || [''])[0]) || (/^[^\/,:]*[\w)\]-]\.(pdf|docx?|rtf|txt)$/i.test(stripMarks(label))
-        // "Please name your file LastName_FirstName.pdf", "Download Consent-Form.pdf": what to send, not what is there
-        && !/\b(e\.?g|examples?|please|name[ds]?|save[ds]?|upload|attach|download|fill|sign(ed)?|max|only|accept(ed|s)?|formats?|types?|template|form|\d+ ?mb)\b/i.test(stripMarks(label)) ? stripMarks(label) : '');
-      fields.push({ id: tagId(el), kind: 'file', label: stripMarks(label), required: isRequired(opener || el, label, null), value: el.files && el.files.length ? el.files[0].name : named || '', accept: el.accept || '' });
+      const said = [wrap && text(wrap), stripMarks(label)].filter((t) => t && /\.(pdf|docx?|rtf|txt)$/i.test(t));
+      fields.push({ id: tagId(el), kind: 'file', label: stripMarks(label), required: isRequired(opener || el, label, null), value: el.files && el.files.length ? el.files[0].name : '', said, accept: el.accept || '' });
       continue;
     }
 

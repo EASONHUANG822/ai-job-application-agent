@@ -1,5 +1,6 @@
 """Offline Greenhouse email fixtures. No credentials or real mailbox are used."""
 import ssl
+import sys
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from types import SimpleNamespace
@@ -10,19 +11,22 @@ from jobagent.apply import mail
 
 
 ADDRESS = "alex@example.com"
-SINCE = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=3)
+SINCE = None  # when Submit was pressed: three seconds before each test begins (`inbox`). Set once for the whole run, it was a quarter of an hour old
+#               by the time these tests came up in the full suite, and a code that old no longer counts
 
 
-def message(*, sender="Greenhouse <no-reply@us.greenhouse-mail.io>", recipient=ADDRESS, sent=SINCE,
+def message(*, sender="Greenhouse <no-reply@us.greenhouse-mail.io>", recipient=ADDRESS, sent=None,
             subject="Security code for your application to Acme", body="Your verification code is 001234."):
     msg = EmailMessage()
-    msg["From"], msg["To"], msg["Date"], msg["Subject"] = sender, recipient, sent, subject
+    msg["From"], msg["To"], msg["Date"], msg["Subject"] = sender, recipient, sent or SINCE, subject
     msg.set_content(body)
     return msg
 
 
 @pytest.fixture
-def inbox(monkeypatch):
+def inbox(monkeypatch, request):
+    for module in {sys.modules[__name__], request.module}:  # another file that borrows this fixture has a SINCE of its own
+        monkeypatch.setattr(module, "SINCE", datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=3), raising=False)
     state = SimpleNamespace(messages=[], reads=[], seconds=0, polls=0, asked=[], headers=[], arrived={})
 
     def sleep(seconds):

@@ -19,7 +19,7 @@ from concurrent.futures import Future
 from pathlib import Path
 
 import requests
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from .. import config, http, jd
 from .forms import norm
@@ -102,8 +102,26 @@ def box(f: dict) -> bool:
     return f["kind"] == "file" and bool(f.get("required")) and "cover letter" in label and not re.search(r"\b(resume|cv|transcripts?|samples?)\b", label)
 
 
-_WANTS = r"\b(must|required?|requires|requirements?|mandatory|please|submit(ting|ted)?|include|attach|upload|provide|send)\b"
 _LETTER = r"\b(cover letters?|letters? of (interest|introduction|motivation)|motivation letters?)\b"
+_MORE_PAPERS = re.compile(r"\b(transcripts?|samples?|portfolio|references|recommendations?|statements?|essays?|certificat\w+|(additional|other|supporting) \w+|other than|besides|in addition|"
+                          r"(not|don t|without) (\w+ ){0,3}(resume|cv|cover letter))\b")
+
+
+def place(f: dict) -> bool:
+    """A box where a letter can go by itself, to upload or to type it."""
+    return f["kind"] in ("file", "textarea", "text") and bool(re.search(_LETTER, norm(f.get("label") or "")))
+
+
+def both_in_one(f: dict) -> bool:
+    """An upload that wants the resume and the letter in one document ("Resume and cover letter as one PDF"), and nothing else. "Resume/CV and
+    Cover Letter" alone isn't one: the resume will do there (answers.takes_both)."""
+    from . import answers
+    label, words = norm(f.get("label") or ""), norm(f"{f.get('label') or ''} {f.get('note') or ''}")
+    return f["kind"] == "file" and bool(re.search(_LETTER, label) and re.search(r"\b(resume|cv)\b", label)) and not _MORE_PAPERS.search(words) \
+        and not answers.takes_both(f.get("label") or "", f.get("note") or "")
+
+
+_WANTS = r"\b(must|required?|requires|requirements?|mandatory|please|submit(ting|ted)?|include|attach|upload|provide|send)\b"
 # "Cover letter (optional)", a benefit, a tip: no reason to write one. Nor when it goes somewhere else than into this form
 _NOT_ASKED = re.compile(rf"(?i)\b(optional\w*|not (be )?(required|mandatory|necessary|needed|accepted|considered|reviewed)|no cover letter|without|if (you )?(wish|desired|like|applicable|available|you)|"
                         rf"encourage\w*|welcome\w*|recommend\w*|may|can|do(es)? not|\w+n['’]t|no (need|longer)|never|skip|ideally|instead of|in lieu|e-?mail(ed)?|mail(ed)? to)\b|@|"
@@ -310,6 +328,36 @@ def prepare(llm, profile: dict, row, resume_pdf: Path, shown: str, asked: str = 
     draft.replace(path)
     record.write_text(json.dumps({"made_for": made_for, "paragraphs": paragraphs}, ensure_ascii=False, indent=1), encoding="utf-8")
     log.info("   写好了求职信（%d 词）：%s", sum(len(p.split()) for p in paragraphs), path)
+    return path
+
+
+def behind(jid: str, resume_pdf: Path) -> Path:
+    """Where the PDF with the resume and, behind it, this job's letter lies. It has the resume's own file name: by that name the page, the
+    adapters and the last check know that the right resume is there, and it is the resume that comes first in it."""
+    return _folder(jid) / "with_resume" / resume_pdf.name
+
+
+def join(jid: str, resume_pdf: Path, letter: Path) -> Path:
+    """Both in one PDF, for a form with a single upload box. The pages are taken over as they are; what the file says is read back and has to be
+    the resume, word for word, and then the letter. NoLetter: it can't be done."""
+    if resume_pdf.suffix.lower() != ".pdf":
+        raise NoLetter("简历没有 PDF 版，没法和求职信合成一个文件")
+    path = behind(jid, resume_pdf)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_name("draft.tmp")
+    try:
+        with PdfWriter() as out:
+            for part in (resume_pdf, letter):
+                out.append(part)
+            out.write(draft)
+        pages = lambda p: [_flat(x.extract_text() or "") for x in PdfReader(p).pages]  # noqa: E731
+        first, then, got = pages(resume_pdf), pages(letter), pages(draft)
+    except Exception as e:  # noqa: BLE001 - a damaged file makes pypdf stumble in many ways
+        raise NoLetter(f"简历和求职信没合成一个 PDF：{type(e).__name__} {str(e)[:120]}") from None
+    if got != first + then or not "".join(first) or not "".join(then):
+        raise NoLetter("简历和求职信合成的 PDF 读回来和原来的不一样")
+    draft.replace(path)
+    log.info("   简历和求职信合成了一个 PDF（%d 页）：%s", len(got), path)
     return path
 
 

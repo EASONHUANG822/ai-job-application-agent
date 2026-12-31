@@ -102,6 +102,7 @@ class ApplyContext:
     descriptions: dict = field(default_factory=dict)   # job id → the description the caller has on file
     places: dict = field(default_factory=dict)         # job id → where the caller says the job is
     dialog_upload: bool = False                # the resume was already given to a dialog in front of the form
+    letter_inside: bool = False                # the resume that was uploaded has the cover letter behind it, in the same PDF
     letter_sent: bool = False                  # the cover letter the posting wants stands beside the resume in the box for all files
     letter: Future | None = None               # ... being written
     insists: set = field(default_factory=set)  # questions without a star that the site called empty
@@ -146,6 +147,9 @@ def read_backup_password(path: Path) -> str:
     return p.group(1) if p else ""
 
 
+RESUME_AND_LETTER = "resume_and_letter"  # both in one PDF
+
+
 def resolve_file(profile: dict, row, what: str, accept: str) -> Path | None:
     if what == "resume":
         r = profile["resumes"].get(row["resume"]) or profile["resumes"][default_kind(profile)]
@@ -159,6 +163,8 @@ def resolve_file(profile: dict, row, what: str, accept: str) -> Path | None:
         latest = str((profile.get("education") or [{}])[0].get("level") or "")
         path = (profile.get("transcripts") or {}).get(level) or (profile.get("transcript") if level in ("", latest) else None)
         return config.ROOT / path if path else None
+    if what == RESUME_AND_LETTER:
+        return cover_letter.behind(row["id"], resolve_file(profile, row, "resume", ""))
     return cover_letter.on_file(row["id"]) if what == "cover_letter" else None
 
 
@@ -191,6 +197,20 @@ def _uploaded(page: Page, path: Path | None) -> bool:
                                   for name in {path.name, forms.SENT_AS.get(path.name, path.name)})
     except PlaywrightError:
         return False
+
+
+def _sent_now(page: Page, ctx: ApplyContext, row, what: str, path: Path | None, qa: list) -> bool:
+    """The file is up. The resume with the letter behind it has the resume's own name, and so has a new letter that of the one the last check stopped:
+    where a site kept the file of a broken-off visit (Breezy), the name doesn't tell which of them it is. Then it goes up once more."""
+    if not _uploaded(page, path):
+        return False
+    if what == RESUME_AND_LETTER:
+        return getattr(ctx, "letter_inside", False)
+    if any(q["kind"] == "file" and q["value"] == what and not q["error"] for q in qa):
+        return True
+    if what == "cover_letter":
+        return path.stat().st_mtime < getattr(ctx, "started", 0)  # else written since this visit began
+    return what != "resume" or not cover_letter.behind(row["id"], path).is_file()
 
 
 def _beside(work) -> Future:
@@ -238,6 +258,7 @@ def _letter_for(boxes: list[dict], row, ctx: ApplyContext, resume_pdf: Path) -> 
 
 
 WITH_RESUME = "Cover letter（和简历放在同一个上传框）"
+IN_RESUME = "Cover letter（和简历合成一个 PDF）"
 # National Laboratory of the Rockies asks on a later page; "No" stops the application there
 _SENT_BOTH = re.compile(r"(?i)^\W*(I have|have you) (uploaded|attached|included|submitted) (both )?(my |your |a )?(cover letter and (my |your |a )?(resume|cv)|(resume|cv)\S* and (my |your |a )?cover letter)")
 
@@ -272,6 +293,52 @@ def _letter_beside_resume(page: Page, adapter: Adapter, ctx: ApplyContext, qa: l
     ctx.letter_sent = True
     if not any(q["label"] == WITH_RESUME for q in qa):
         qa.append({"label": WITH_RESUME, "kind": "file", "value": "cover_letter", "basis": "求职信", "error": None, "nth": 0})
+
+
+def _box_for_both(page: Page, adapter: Adapter, snap: forms.Snapshot, todo: list[dict], row, ctx: ApplyContext, asked: bool, sent: bool = False) -> dict | None:
+    """The upload box that has to take the resume and the letter as one PDF: its own words say so, or the posting wants a letter from everybody
+    and the form has no other place for one (Artis on Breezy, Beyond Holding on BambooHR went out without it, December 2026).
+    For the posting's sake only where the form ends on this page. A later page may have a box for the letter, and a site that fills its next
+    pages from the resume would read the letter for more of it; there it goes on as before, and the last check decides."""
+    if not cover_letter.wanted(ctx.profile) or adapter.more_files(page) is not None:
+        return None
+    here = [f for f in snap.fields if adapter.relevant(f)]
+    resume = lambda f: f["kind"] == "file" and (it := answers._deterministic(f, ctx.profile, row)) is not None and it.value == "resume"  # noqa: E731
+    for f in todo:
+        if f["kind"] != "file":
+            continue
+        if getattr(ctx, "letter_inside", False) and (resume(f) or cover_letter.both_in_one(f)):
+            return f  # the page is gone through once more: never the resume alone in its place
+        if not forms.is_empty(f) and (sent or f.get("value") != ctx.resume_pdf.name):  # else kept from an earlier visit, with this letter or an older one or none
+            continue
+        others = [g for g in here if g["id"] != f["id"]]
+        if cover_letter.both_in_one(f) and (f.get("required") or not any(resume(g) for g in others)):
+            return f
+        if asked and resume(f) and adapter.submit_button(snap) and not adapter.next_button(snap) and not any(cover_letter.place(g) for g in others):
+            return f
+    return None
+
+
+def _both_in_one(box: dict, letter: Future, row, ctx: ApplyContext) -> bool:
+    """The PDF for that box is there. If it can't be made: a form that insists on it is left, for the reason; the posting's wish alone stops nothing."""
+    insists = cover_letter.both_in_one(box)
+    try:
+        path = letter.result() if insists else _wished_letter(letter)
+        if path is None:
+            return False
+        cover_letter.join(row["id"], resolve_file(ctx.profile, row, "resume", ""), path)
+        return True
+    except cover_letter.NoLetter as e:
+        if insists:
+            raise Skip(f"申请表必填 cover letter：要和简历放在一个文件里「{box['label'][:60]}」：{e}") from None
+        log.info("   求职信没能放进简历的 PDF：%s", e)
+        return False
+
+
+def _note_letter_inside(ctx: ApplyContext, qa: list) -> None:
+    """The last check has to see the letter too: the box shows the resume's name only."""
+    if getattr(ctx, "letter_inside", False) and not any(q["label"] == IN_RESUME for q in qa):
+        qa.append({"label": IN_RESUME, "kind": "file", "value": "cover_letter", "basis": "求职信", "error": None, "nth": 0})
 
 
 def _only_figure(label: str, said: str) -> str:
@@ -355,8 +422,11 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         boxes = [f for f in todo if cover_letter.box(f) or asked and cover_letter.box({**f, "required": True})] if cover_letter.wanted(ctx.profile) else []
         if boxes and letter is None:
             letter = _beside(lambda: _letter_for(boxes, row, ctx, resume_pdf))
+        one = None if boxes else _box_for_both(page, adapter, snap, todo, row, ctx, asked, any(q["kind"] == "file" and q["value"] == "resume" and not q["error"] for q in qa))
+        if one and letter is None:
+            letter = _beside(lambda: _letter_for([one], row, ctx, resume_pdf))
         both, says = {}, [f for f in todo if f["kind"] in forms.CHOICE_KINDS and _SENT_BOTH.search(f.get("label") or "")]
-        if says and boxes:  # the letter goes up in this round, the question comes in the next
+        if says and (boxes or one):  # the letter goes up in this round, the question comes in the next
             todo = [f for f in todo if f not in says]
         elif says and any(q["value"] == "cover_letter" and not q["error"] for q in qa):
             both = {f["id"]: o for f in says if (o := next((o for o in f.get("options") or [] if re.match(r"(?i)yes\b", str(o))), None))}
@@ -370,7 +440,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                                      lambda fs: _read_filled_dropdowns(page, fs, ctx), on_page)
         # a list that already shows a pick may have to be opened to answer it, which only this thread can
         picked = any(f["kind"] in forms.CHOICE_KINDS and not forms.is_empty(f) for f in todo)
-        if (box := None if pass_no or picked else _resume_box(page, todo, row, ctx)) is None:
+        if (box := None if pass_no or picked or one else _resume_box(page, todo, row, ctx)) is None:
             plan = think()
         else:
             ahead = _beside(think)
@@ -383,8 +453,8 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                 plan.items = [it for it in plan.items if it.field["id"] != box.field["id"]]
         timing.mark("填")
         plan.items += [answers.Item(f, both[f["id"]], "求职信和简历都传了") for f in todo if f["id"] in both]
-        if plan.cover_letter_required and (not boxes or (left := cover_letter.left_empty(todo, boxes))):
-            raise Skip("申请表必填 cover letter" + (f"：还有一个别的框要交「{left}」" if boxes else ""))
+        if plan.cover_letter_required and (not (boxes or one) or (left := cover_letter.left_empty(todo, boxes or [one]))):
+            raise Skip("申请表必填 cover letter" + (f"：还有一个别的框要交「{left}」" if boxes or one else ""))
         if plan.open_ended:
             raise Skip("需要开放式回答（题目要求不用 AI 写，需要你自己写）：" + "；".join(plan.open_ended[:3]))
         if plan.conflicts:
@@ -419,6 +489,11 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             elif _wished_letter(letter) is None:
                 boxes = []
             plan.items += [answers.Item(f, "cover_letter", "求职信") for f in boxes]
+            timing.mark("填")
+        if one:
+            timing.mark("大模型想答案")
+            if _both_in_one(one, letter, row, ctx):
+                plan.items = [it for it in plan.items if it.field["id"] != one["id"]] + [answers.Item(one, RESUME_AND_LETTER, "简历，后面接着求职信")]
             timing.mark("填")
         for it in plan.items:  # the pre-submit check found this field wrong earlier: enter its correction instead
             if (fix := audit.correction(ctx, it.field)) is not None:
@@ -463,10 +538,10 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                 # the choices go with their boxes: in another order, "No" was noted and "Yes" ticked
                 it.field = {**it.field, "id": g["id"], **{k: g[k] for k in ("part_ids", "option_ids", "value") if k in g}, "options": now or was}
             f = it.field
-            if f["kind"] == "file" and asks(f) not in refused and _uploaded(page, resolve_file(ctx.profile, row, str(it.value), f.get("accept", ""))):
-                if it.value and not any(q["kind"] == "file" and q["value"] == it.value and not q["error"] for q in qa):
-                    qa.append({"label": f["label"], "kind": "file", "value": it.value, "basis": it.basis, "error": None,
-                               "nth": f.get("nth", 0)})  # left by an earlier draft: the reviewer must see it was sent
+            if f["kind"] == "file" and asks(f) not in refused and _sent_now(page, ctx, row, str(it.value), resolve_file(ctx.profile, row, str(it.value), f.get("accept", "")), qa):
+                sent = "resume" if it.value == RESUME_AND_LETTER else it.value
+                if sent and not any(q["kind"] == "file" and q["value"] == sent and not q["error"] for q in qa):
+                    qa.append({"label": f["label"], "kind": "file", "value": sent, "basis": it.basis, "error": None, "nth": f.get("nth", 0)})  # left by an earlier draft: the reviewer must see it was sent
                 continue  # already uploaded; uploading again would attach a second copy
             if f["kind"] in ("date_parts", "text", "combobox") and forms.is_locked(page, f) and not forms.holds(page, f):
                 shut.append(it)  # else 8 to 20 s of trying, and "not filled" at the end; the others first
@@ -474,8 +549,11 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             adapter.clear_way(page, ctx)
             timing.mark("上传简历" if f["kind"] == "file" else "填")
             err = _put(page, f, it, ctx, row)
+            if it.value == RESUME_AND_LETTER:
+                f["picked"], ctx.letter_inside = "resume", not err  # to everybody else it is the resume, with a letter noted beside it
             qa.append({"label": f["label"], "kind": f["kind"], "value": f.pop("picked", None) or _show(it.value), "basis": it.basis, "error": err,
                        "nth": f.get("nth", 0)})
+            _note_letter_inside(ctx, qa)
             if f["kind"] == "combobox":
                 forms.close_list(page)  # never leave a dropdown open over the next fields
             if err and f.get("required"):
@@ -526,8 +604,11 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                         qa[qa_index].update(value=_show(it.value), basis=it.basis)
             err = _put(page, f, it, ctx, row)
             qa[qa_index]["error"] = err
+            if it.value == RESUME_AND_LETTER:
+                ctx.letter_inside = not err
             if f.get("picked"):
                 qa[qa_index]["value"] = f.pop("picked")
+            _note_letter_inside(ctx, qa)
             if err:
                 errors[asks(it.field)] = f"{f['label'][:60]}：{err}"
                 offered[asks(it.field)] = {"label": f["label"], "options": f.get("offered") or f.get("options")}
@@ -567,6 +648,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         forms.remove_workday_file(page, "_Cover_Letter.pdf")
         if beside:
             _letter_beside_resume(page, adapter, ctx, qa)
+    _note_letter_inside(ctx, qa)
     _refill_emptied(page, adapter, ctx, typed, qa, stood)
     _note_switched_off(page, typed, qa)
     _match_education_to_schools(page, adapter, row, ctx, qa)
@@ -832,6 +914,7 @@ def shown_file(value) -> str:
 
 def _sheet(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> dict:
     """The whole application as it stands right before Submit: every page's fields, the files, the page itself."""
+    _note_letter_inside(ctx, qa)
     snap = forms.snapshot(page, adapter.root)
     items, text = audit.readback(page, adapter, snap)
     now = [{"label": f.get("label") or "", "kind": f["kind"], "value": audit.shown(f), "required": bool(f.get("required")),
@@ -1663,6 +1746,8 @@ def _files_again(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> l
         had = [q["value"] for q in qa if q["kind"] == "file" and not q.get("error") and q["value"] in ("resume", "cover_letter")]
         about = [w for w, name in (("resume", r"resume|résumé|\bcv\b"), ("cover_letter", "cover letter")) if re.search(name, f["label"] or "", re.I)]
         what = about[0] if len(about) == 1 and about[0] in had else ""
+        if "resume" in about and "resume" in had and getattr(ctx, "letter_inside", False):
+            what = RESUME_AND_LETTER
         if what and (path := resolve_file(ctx.profile, ctx.row, what, f.get("accept", ""))) and path.is_file():
             with contextlib.suppress(PlaywrightError):
                 if not forms._upload(page, page.locator(f'[data-ja-id="{f["id"]}"]').first, path):
@@ -2122,7 +2207,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
     ctx.part_sent, ctx.sections, ctx.turned = False, set(), ""
     resume_pdf = ctx.resume_pdf = resolve_file(ctx.profile, row, "resume", "")
     ctx.dialog_upload, ctx.resume_step, ctx.posting, ctx.person_checks, ctx.started = False, False, "", 0, time.time()
-    ctx.letter_sent, ctx.letter, ctx.unlisted, ctx.insists = False, None, set(), set()
+    ctx.letter_sent, ctx.letter_inside, ctx.letter, ctx.unlisted, ctx.insists = False, False, None, set(), set()
     ctx.checked, ctx.visited, ctx.binds, ctx.printed = reuse.load(ctx), [], [], {}
 
     def shot(tag: str) -> None:

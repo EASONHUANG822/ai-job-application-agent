@@ -204,7 +204,7 @@ def test_without_the_setting_or_a_letter_the_job_is_skipped_as_before(page, ctx,
         fill(page, ctx, resume, [])
     ctx.profile = {**ctx.profile, "defaults": {**ctx.profile["defaults"], "cover_letter": "write_when_required"}}
     page.set_content('<form><label>Resume and Cover Letter (one file)*<input type=file required></label></form>')
-    with pytest.raises(Skip, match="^申请表必填 cover letter$"):  # the letter alone would leave the resume out
+    with pytest.raises(Skip, match="^申请表必填 cover letter：要和简历放在一个文件里.*要你自己写"):  # both go in as one PDF now, where a letter can be written
         fill(page, ctx, resume, [])
     page.set_content('<form><label>Cover Letter*<input type=file required accept=".doc,.docx"></label></form>')
     with pytest.raises(Skip, match="不收 PDF"):

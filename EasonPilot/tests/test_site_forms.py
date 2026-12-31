@@ -190,6 +190,26 @@ def test_a_file_the_site_kept_from_an_earlier_visit_is_there(site):
     assert [f["value"] for f in forms.snapshot(page, None).fields] == ["", "", ""]
 
 
+@pytest.mark.parametrize("said", ["Accepted types: .pdf, .doc, .docx", "Upload your resume in .doc or .pdf", "Resume PDF or .docx", "Attach file .pdf", "Consent Form.pdf", "Job Description.pdf", "Transcript.pdf",
+                                  "Resume/CV.pdf", "Please name it Rivera.pdf", "e.g. LastName_FirstName.pdf", "Applicant Privacy Notice.pdf"])
+@pytest.mark.parametrize("box", ["<label class=drop>{}<input type=file id=r required></label>", "<label for=r>{}</label><input type=file id=r required>"])
+def test_words_that_end_in_pdf_are_no_file(site, box, said):  # noqa: F811
+    """The label around the box was believed whatever it said, and the required upload was never made."""
+    page = site(f"<form>{box.format(said)}</form>")
+    assert fields(page)[0]["value"] == "" and forms.missing_required(forms.snapshot(page).fields)
+    page.locator("#r").set_input_files({"name": "cv.pdf", "mimeType": "application/pdf", "buffer": b"x"})
+    assert fields(page)[0]["value"] == "cv.pdf"
+
+
+@pytest.mark.parametrize("said, name", [("Upload Resume * Resume_Alex_Rivera_SDE.pdf", "Resume_Alex_Rivera_SDE.pdf"), ("Resume_Alex_Rivera_SDE.docx", "Resume_Alex_Rivera_SDE.docx"),
+                                        ("Attached: Alex_Rivera_Cover_Letter.pdf", "Alex_Rivera_Cover_Letter.pdf"), ("resume_alex_rivera_sde.pdf", "resume_alex_rivera_sde.pdf"),
+                                        ("LincolnU grades 2026.pdf", "LincolnU grades 2026.pdf"), ("Somebody Else CV.pdf", "Somebody Else CV.pdf"), (".pdf", ""), ("Resume_Alex_Rivera_SDE.pdf (max 5 MB)", "")])
+def test_a_file_that_is_there_is_known_by_its_name(monkeypatch, said, name):
+    p = {**config.profile(), "resumes": {"SDE": {"pdf": "materials/Resume_Alex_Rivera_SDE.pdf", "docx": "materials/Resume_Alex_Rivera_SDE.docx"}}}
+    monkeypatch.setattr(config, "profile", lambda: p)
+    assert forms.file_there(said) == name
+
+
 def test_one_full_name_over_two_boxes_is_two_questions(site):
     """Recruiterflow: only the words inside the boxes tell them apart, and each got the whole name."""
     page = site("<div><h3>Full Name *</h3><input placeholder='First name'><input placeholder='Last name'></div><div><h3>Full Name</h3><input placeholder='Jane Doe'></div>"

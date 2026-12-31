@@ -230,6 +230,9 @@ def test_a_required_letter_is_no_obstacle_once_the_program_writes_it(b, monkeypa
     profile = config.profile()
     monkeypatch.setattr(config, "profile", lambda: {**profile, "defaults": {**profile["defaults"], "cover_letter": "write_when_required"}})
     assert look(ids["old"]) == [] and look(ids["noai"]) == [a.LETTER]
+    box[0]["label"] = "Resume and cover letter as one PDF"  # 简历和求职信合成一个文件传
+    assert look(ids["old"]) == [] and look(ids["noai"]) == [a.LETTER]
+    box[0]["label"] = "Cover Letter"
     with a.closing(a.ReadOnly()) as ro:
         rows = a.retry(ro, a.scan(ro, PLAN, Fake(), 5), PLAN)
     assert {r["company"]: ok for r, ok, _ in rows} == {"old": True, "new": False, "noai": False}
