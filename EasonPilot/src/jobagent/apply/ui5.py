@@ -182,7 +182,7 @@ def pick(page: Page, f: dict, value: str, school: bool, choose=None) -> str | No
         inner.fill("", timeout=5000)
         inner.press("Tab", timeout=3000)
         page.wait_for_timeout(400)
-    choose = choose or (lambda texts: forms.best_option(value, texts, fuzzy=False) or forms.same_school(value, texts) if school else forms.best_option(value, texts))
+    choose = choose or (lambda texts: forms.listed_school(value, texts) or forms.same_school(value, texts) if school else forms.best_option(value, texts))
     try:
         first = texts = _open(page, box)
         opt = choose(texts)

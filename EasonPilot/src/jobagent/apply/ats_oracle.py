@@ -374,6 +374,7 @@ class Oracle(Adapter):
         self._mine: set[str] = set()      # fields of the address block, filled by _fill_address
         self._address_noted = False
         self._history: dict[str, int] = {}  # sections of past jobs / schools dealt with, and how many the resume has
+        self._took: dict[str, str] = {}  # of the entry being added: what the site's lists had in place of the resume's words
         self._us = False                  # the applicant's phone is a U.S. one: "+1" is already right
         self._refused: list[int] = []     # the server's own no to a code or an application
         self._quiet_since: float | None = None  # since when the page has said nothing but "already applied"
@@ -477,6 +478,7 @@ class Oracle(Adapter):
                 log.info("   清掉了上次留下的 %d 条%s，照简历重新填", old, called)
             changed, added = True, 0
             for entry, note in zip(entries, notes):
+                self._took = {}
                 why = self._add_one(page, box, entry, answer)
                 for _ in range(24):  # drawn a moment after the small form has closed
                     if why or tiles.count() > added:
@@ -484,8 +486,10 @@ class Oracle(Adapter):
                     page.wait_for_timeout(250)
                 else:
                     why = "添加以后页面上没有这一条"
-                log.info("   %s：%s%s", called, entry[name], f"没加上（{why}），留给简历" if why else "已加上")
+                took = "、".join(f"{k} = {v}" for k, v in self._took.items())  # what its lists had instead: the entry shows that, not the resume's words
+                log.info("   %s：%s%s", called, entry[name], f"没加上（{why}），留给简历" if why else "已加上" + (f"（页面上选的：{took}）" if took else ""))
                 if not why:
+                    note = {**note, "value": f"{note['value']} · 页面上选的：{took}"} if took else note
                     added += 1
                     ctx.qa.append(note)
             if added == len(entries) == tiles.count():
@@ -538,6 +542,9 @@ class Oracle(Adapter):
                             continue  # slower still: pressed once more, it would go out again
                         given[f["label"]] = value
                         said[f["label"]] = fill_field(page, f, value, lambda v: None)
+                        self._took.pop(f["label"], None)  # the second time round it may be the very school asked for
+                        if f.get("picked") and not said[f["label"]]:
+                            self._took[f["label"]] = str(f["picked"])
                         if f["kind"] == "buttons" and not said[f["label"]]:
                             _lit(page, f)
                 if why:

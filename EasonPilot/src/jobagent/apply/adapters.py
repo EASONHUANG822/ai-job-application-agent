@@ -201,6 +201,24 @@ _COVER_JS = """(id) => {
   const at = box.getBoundingClientRect(), names = (x) => `${x.tagName} ${x.id} ${typeof x.className === 'string' ? x.className : ''} ${x.getAttribute('aria-label') || ''} ${x.title || ''}`;
   let chat = /^\\W*(career coach|career assistant|virtual assistant|recruiting assistant|chat( with us)?|chatbot)\\W*(\\n|$)/i.test((box.innerText || '').trim());
   for (let x = under; x && !chat; x = x === box ? null : x.parentElement) chat = /(^|[\\s_-])(oda|chat|chatbot|livechat|webchat|career-coach)([\\s_-]|$)|chat-?(widget|window|bot)/i.test(names(x));
+  // one that is called an assistant's widget by its own classes, wherever it is fixed and whatever it could take ("ai-assistant-widget", a box to type in
+  // and a button for a file: Pike again, later that day): its outermost part, unless that holds a code, a password or a check for a person
+  let widget = null;
+  for (let x = under; x && x !== document.body; x = x.parentElement)
+    if (/(^|[\\s_-])(ai|virtual|digital|career)-assistant([\\s_-]|$)|assistant-(widget|window|bot)/i.test(names(x)) && !x.contains(e) && x.getBoundingClientRect().width < innerWidth * 0.6) widget = x;
+  // Its name alone doesn't make it one: it also has to speak like an assistant ("Before I can assist you"). Questions to choose from, an address to sign in
+  // with, more than one box to type in or one that is filled in, a consent: that is the application's own ("career-assistant-questions"). Turnstile draws its
+  // frame where querySelector can't see it, so its box counts too
+  const seen = (x) => x.getClientRects().length || (x.closest('label') || x).getClientRects().length, all = (what) => widget ? [...widget.querySelectorAll(what)] : [];
+  const typed = all('textarea, input:not([type]), input[type="text"], input[type="search"]').filter(seen);
+  const asks = all('select, input[type="radio"], [role="radio"], input[type="email"], input[type="tel"], input[type="date"], input[type="number"]').some(seen) || typed.length > 1 || typed.some((x) => x.value.trim() && !x.disabled && !x.readOnly)
+    || all('button, [role="button"], input[type="button"]').some((x) => seen(x) && /^\\W*(yes|no)\\b/i.test(x.innerText || x.value || ''));
+  if (widget && !asks && /\\b(help|assist(ance|ant)?|ask me|coach|chat(bot)?|messag(e|ing))\\b/i.test(widget.innerText || '') && !widget.querySelector('input[type="password"], input[autocomplete="one-time-code"], iframe[src*="captcha" i], iframe[title*="captcha" i], iframe[src*="challenge" i], iframe[title*="challenge" i], '
+        + 'iframe[src*="arkose" i], [class*="captcha" i], [id*="captcha" i], [class*="turnstile" i], [name^="cf-turnstile"]')
+      && !/\\b(submit|confirm|sign in|log ?in|password|(verification|security) code|the code|(finish|complete|review) your application|are you sure|applying for|not a robot|(are|a|re) human|i (agree|accept|acknowledge|certify|understand|do not)|consent(ing|s)?|arbitrat\\w*|waiv\\w*|signature|full name|opt[- ]?out|(create|set up) (an |your )?account|(correct|fix) the (following|errors?)|unsaved|(save|lose) your (changes|progress|application))\\b/i.test(widget.innerText || '')) {
+    widget.style.setProperty('display', 'none', 'important');
+    return 'chat';
+  }
   // whatever may be the application's own stays: a question, a code, a check for a person, "Are you sure?"
   const own = box.querySelector('input[type]:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="text"]):not([type="search"]):not([type="checkbox"]), select, [required], [aria-required="true"], [aria-modal="true"], '
       + 'input[autocomplete="one-time-code"], iframe[src*="captcha" i], iframe[title*="captcha" i], iframe[src*="challenge" i], iframe[title*="challenge" i]') || box.matches('[aria-modal="true"]')

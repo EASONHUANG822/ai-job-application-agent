@@ -407,6 +407,18 @@ def test_a_school_the_employers_lists_lack_is_not_added_twice(page, monkeypatch)
     assert len(history(page, monkeypatch, data=SCHOOLS, html=SCHOOL_FORM, before=again(page), fresh=True)[1]) == 2
 
 
+def test_the_record_of_a_school_says_what_the_list_had_instead(page, monkeypatch):
+    """The record said "Lincoln University", the entry on the page "George Lincoln University"."""
+    def fill(page_, f, value, given, real=ats_oracle.fill_field):
+        err = real(page_, f, value, given)
+        if value == "Nanjing University":
+            f["picked"] = "Other (Not Listed)"
+        return err
+    monkeypatch.setattr(ats_oracle, "fill_field", fill)
+    qa = history(page, monkeypatch, data=SCHOOLS, html=SCHOOL_FORM)[2]
+    assert "页面上选的" not in qa[0]["value"] and qa[1]["value"].endswith("页面上选的：School = Other (Not Listed)")
+
+
 def test_a_certificate_is_not_the_degree(page, monkeypatch):
     # the list an employer has: "Masters" also matched "Masters Certificate"
     names = ["", "Associates", "BA/BS", "Masters Certificate", "MBA", "MA/MS", "PhD"]

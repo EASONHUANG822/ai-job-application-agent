@@ -1193,7 +1193,7 @@ def _where_it_is(names: list[str]) -> set[str] | None:
     place = next((e.get("location") for e in (structured(None) or {}).get("education") or [] if norm(e.get("school") or "") in same), None) or ""
     state = _STATES.get(place.rpartition(",")[2].strip().upper(), "")
     words = {"st" if w == "saint" else w for w in norm(f"{place} {state}").split()}
-    land = set("usa us u s united states america".split()) if state else {"prc", "p", "r", "guangdong"} if "china" in words else _ANY_COUNTRY
+    land = set("usa us u s united states america".split()) if state else set("prc p r guangdong cn chn mainland people peoples s republic".split()) if "china" in words else _ANY_COUNTRY
     return words | land | {"main", "campus"} if words else None
 
 
@@ -1208,6 +1208,7 @@ def own_school(value: str, options: list[str]) -> str | None:
         if any(words(n) == words(value) for n in every):
             names += every
     here = _where_it_is(names)
+    also = sorted({" ".join(full(n)) for n in names} - {""}, key=len, reverse=True)  # "Lincoln University (LincolnU)", "... - Olin Business School"
 
     def is_it(option: str, own: list[str], places: set[str]) -> bool:
         said = full(re.sub(r"\(([A-Z]{2,6})\)", lambda m: m[0] if m[1] in _STATES else " ", option))  # "Nanjing University (SZU)"
@@ -1216,7 +1217,10 @@ def own_school(value: str, options: list[str]) -> str | None:
             while j < len(said) and k < len(own) and (said[j] == own[k] or k and said[j] in _SMALL):
                 j, k = j + 1, k + (said[j] == own[k])
             if k == len(own):
-                return said[j:j + 1] != ["of"] and all(w in places or w in _SMALL or w.isdigit() for w in said[:i] + said[j:])
+                rest = " ".join([*said[:i], "|", *said[j:]])
+                for n in also:
+                    rest = re.sub(rf"(?<!\S){re.escape(n)}(?!\S)", " ", rest)
+                return said[j:j + 1] != ["of"] and all(w in places or w in _SMALL or w.isdigit() or w == "|" for w in rest.split())
         return False
 
     for name in names:
@@ -1225,6 +1229,20 @@ def own_school(value: str, options: list[str]) -> str | None:
                     or (best_option(name, options, fuzzy=False) if len(own) > 2 else None)):
             return opt
     return None
+
+
+def listed_school(value: str, texts: list[str], term: str = "") -> str | None:
+    """The school in a list that is searched by typing (`term`: what was typed). The applicant's own goes by its own names only: searched for by
+    "Lincoln University", the list at Manhattan's District Attorney gave "George Lincoln University", and that was taken
+    because it holds those words. Nothing else on the way to Submit looks at a school in Oracle's small form again."""
+    said = norm(re.sub(r"(?i)^the\s+", "", value))
+    for e in config.profile().get("education") or []:
+        names = {norm(re.sub(r"(?i)^the\s+", "", str(n))) for n in (e.get("school"), *(e.get("aliases") or [])) if n} - {""}  # a Chinese name has no letters
+        # "Nanjing University of Technology" and "Nanjing University Affiliated High School" only begin like it
+        if said in names or own_school(e.get("school") or value, [value]) or \
+                any(said.startswith(n + " ") and not re.search(r"^of\b|\b(high|middle|secondary|preparatory|affiliated|attached)\b", said[len(n) + 1:]) for n in names):
+            return own_school(e.get("school") or value, texts)
+    return best_option(value, texts, fuzzy=False) or (best_option(term, texts, fuzzy=False) if term else None)
 
 
 def same_school(want: str, options: list[str]) -> str | None:
@@ -1446,7 +1464,7 @@ def _fill_combobox_once(page: Page, f: dict, value: str, school: bool, pick: Cal
                     nudged = True
                 continue
             opt = pick(texts) if pick else \
-                (best_option(value, texts, fuzzy=False) or best_option(term, texts, fuzzy=False)) if school else \
+                listed_school(value, texts, term) if school else \
                 (best_option(value, texts) or best_option(term, texts))
             if opt is None and pick is None and _HEARD_LABEL.search(f.get("label") or ""):
                 # "how did you hear" (unimportant, per the user): a neutral choice like Other, else the first option
