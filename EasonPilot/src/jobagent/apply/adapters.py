@@ -21,7 +21,7 @@ from .. import config, site_pace
 from ..rules import detect_ats, normalize_url
 from . import accounts, timing, ui5
 from .answers import posted_pay
-from .forms import CHOICE_KINDS, EDU_SECTION, WORK_SECTION, Snapshot, snapshot, work_section
+from .forms import CHOICE_KINDS, EDU_SECTION, WORK_SECTION, Snapshot, norm, snapshot, work_section
 from .mail import CODE_TIMEOUT
 
 log = logging.getLogger("jobagent")
@@ -48,6 +48,40 @@ REFUSED = re.compile(r"(?i)access (is temporarily restricted|(to this page )?(ha
 
 def refused(page: Page) -> bool:
     return bool(REFUSED.search(f"{page.title()} {page.locator('body').inner_text()[:1500]}"))
+
+
+# A site that is down for the moment says so on a page of its own: "Unexpected Downtime … 503 Service Unavailable". A number needs its own words beside it: "Suite 503" is an address.
+_DOWN = re.compile(r"(?i)\b50[234]\b\W{0,5}(service (is )?(temporarily )?unavailable|bad gateway|gateway time-?out)|"
+                   r"(service (is )?(temporarily )?unavailable|bad gateway|gateway time-?out)\W{0,5}\(?(http |error |code )*50[234]\b|\bhttp error 50[234]\b|"
+                   r"\b50[234] backend fetch failed\b|\b(experiencing|undergoing|during|due to) (\w+ ){0,3}(downtime|outage)\b|"
+                   # now, not "will be down for maintenance on Sunday" on a page that says something else; and no "service technician performing maintenance"
+                   r"\b(site|website|page|portal|system|service|server|application|we)( is|'s| are|'re| has been)?( (currently|temporarily|presently|now))* "
+                   r"(down|offline|unavailable|undergoing|under|performing) (for |due to )?(\w+ ){0,3}maintenance\b|"
+                   r"\b(is|are)( (currently|temporarily|presently|now))* (down|offline|unavailable) (for|due to|because of|while|as) (\w+ ){0,5}maintenance\b")
+# turned away, or asked to slow down, or a check for a person: some sites answer that with a 503 as well. Those are never tried again by themselves
+_NOT_JUST_DOWN = re.compile(r"(?i)\b429\b|too many requests|rate.?limit|slow down|robot|\bbots?\b|captcha|automated|unusual (traffic|activity)|"
+                            r"security check|verify (that )?you|verifying|checking your browser|human(?! resources?)|javascript and cookies|blocked|"
+                            r"too many (connections|attempts|visits)|exceed|throttl|quota|suspicious|incapsula|imperva|datadome|\bdenied\b|\b401\b|not (allowed|authori[sz]ed|permitted)|unauthori[sz]ed|\bbanned\b")
+# such a check may say nothing at all on the page around it
+_CHECK_THERE = ", ".join(f'{tag}[{at}*="{word}" i]' for tag, at in (("iframe", "src"), ("iframe", "title"), ("div", "class"), ("div", "id")) for word in ("captcha", "challenge", "turnstile"))
+_A_POSTING = re.compile(r"(?i)^\s*(apply|start (my |your )?application)\b")
+
+
+def site_down(page: Page) -> str:
+    """What the page says when the whole of it is a notice that the site is out of order ("503 Service Unavailable"), else ''."""
+    try:
+        text = " ".join(page.locator("body").inner_text().split()).replace("\u2019", "'")
+        if len(text) > 900:  # a posting for a maintenance intern
+            return ""
+        # the number first, where there is one
+        said = sorted((m[0] for m in _DOWN.finditer(text)), key=lambda x: not re.search(r"\b50[234]\b", x))
+        if not said or _NOT_JUST_DOWN.search(text) or REFUSED.search(text):
+            return ""
+        if page.locator(_CHECK_THERE).count() or page.locator("button:visible, a:visible, [role=button]:visible").filter(has_text=_A_POSTING).count():
+            return ""
+        return "" if page.locator("input:visible, textarea:visible, select:visible").count() else said[0][:80]
+    except PlaywrightError:
+        return ""
 
 
 def page_lines(page: Page) -> list[str]:
@@ -78,7 +112,9 @@ _APPLIED = re.compile(r"(?i)(?<!if )(?<!when )(?<!once )you applied for this (?:
 _CLOSED = re.compile(
     r"(?i)no longer (accepting applications|available|open|active)|position (has been )?(filled|closed)|"
     r"job (posting )?(is )?(no longer|not) (available|found|active)|this (job|position|posting) (has )?(expired|closed)|"
-    r"the page you (are looking for|requested) (doesn.t|does not|could not)|job not found"
+    r"the page you (are looking for|requested) (doesn.t|does not|could not)|job not found|"
+    # SuccessFactors on the employer's own address: several employers
+    r"this job is currently unposted|you can.t view this job because it.s not available"
 )
 # the address says it, whatever the page does: Paylocity sends a job that was taken down to /Recruiting/Jobs/JobNotFound
 _CLOSED_AT = re.compile(r"(?i)/(job|posting|position|requisition|vacancy)s?[-_]?(not[-_]?found|no[-_]?longer[-_]?available|unavailable|closed|expired)(\.\w{2,5})?/?$")
@@ -1040,7 +1076,22 @@ class Greenhouse(Adapter):
         if not snap.captcha and not looks_like_application(snap.fields):  # a newsletter box is not to be filled either
             if refused(page):  # An employer: its own site says "403 Forbidden"; not opened some other way
                 raise Blocked("网站拒绝访问（不会尝试绕过），请手动投")
+            if self._taken_down(row, snap):
+                raise Skip("岗位已关闭或不再接受申请")
             raise Failed("公司网站上没找到 Greenhouse 申请表：没有内嵌的表，点申请按钮也没打开")
+
+    @staticmethod
+    def _taken_down(row, snap: Snapshot) -> bool:
+        """The employer's page has no form and doesn't name the job either ("Whoops. Error loading this job posting", Jump Trading; "Looks like
+        you got lost", an employer), and the employer's list on Greenhouse hasn't got it any more. Without that list's word it isn't called closed."""
+        from .. import jd
+        if norm(row["title"]) in norm(snap.text):
+            return False
+        try:
+            return jd.greenhouse_gone(row["url"], row["company"])
+        except Exception as e:  # no answer
+            log.info("   没查到这个岗位还在不在 Greenhouse 的名单上（%s）", type(e).__name__)
+            return False
 
     def prepare(self, page: Page, ctx) -> bool:
         """Education / employment blocks: "Add another" until every school and job on the resume has one."""
@@ -1344,6 +1395,27 @@ def name_unlisted_school(page: Page, snap: Snapshot, ctx) -> bool:
         left = [s for s in left if s != name]
         done = True
     return done
+
+
+def entry_dates_off(snap: Snapshot, ctx) -> list[str]:
+    """Jobs whose start or end on the page is another month than the resume gives for the company shown in that row."""
+    from ..resume import structured
+    from .forms import _another_date
+    name = lambda v: re.sub(r"\W+", " ", re.split(r"\s+[—-]\s+", str(v or ""))[0]).strip().casefold()  # noqa: E731
+    rows, jobs = {}, {}
+    for f in snap.fields:
+        if m := re.match(r"(?i)^work experience (\d+) — (company|start date|end date)\W*$", f.get("label") or ""):
+            rows.setdefault(m[1], {})[m[2].lower()] = f.get("value")
+    for job in (structured(ctx.row["resume"]) or {}).get("experience") or []:
+        jobs.setdefault(name(job.get("company")), []).append(job)
+    off = []
+    for n, row in rows.items():
+        if len(mine := jobs.get(name(row.get("company")), [])) != 1:  # twice at one company: which of the two isn't known here
+            continue
+        for what, key, said in (("start date", "start", "开始"), ("end date", "end", "结束")):
+            if _another_date(str(row.get(what) or ""), str(mine[0].get(key) or "")):
+                off.append(f"第 {n} 段工作（{row['company']}）的{said}日期是 {row[what]}，简历上是 {mine[0][key]}")
+    return off
 
 
 def entry_problems(snap: Snapshot, ctx) -> list[str]:

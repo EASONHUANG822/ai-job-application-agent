@@ -20,7 +20,7 @@ from calendar import monthrange
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -34,8 +34,8 @@ from openai import RateLimitError
 from ..resume import default_kind
 from ..rules import blocked_company, csv_category, too_old
 from . import accounts, answers, audit, cover_letter, forms, pause, person, reuse, timing
-from .adapters import (EDU_SCHOOL, OTHER_SCHOOL, Adapter, Blocked, Failed, Skip, Stalled, Unconfirmed, Walled, adapter_for, already_applied_reason, click_button,
-                       close_cookie_window, home_page, looks_like_application, name_unlisted_school, page_lines, press_through, settle)
+from .adapters import (EDU_SCHOOL, OTHER_SCHOOL, Adapter, Blocked, Failed, Skip, Stalled, Unconfirmed, Walled, adapter_for, already_applied_reason, caption, click_button,
+                       close_cookie_window, home_page, looks_like_application, name_unlisted_school, page_lines, press_through, settle, site_down)
 from .adapters import refused as _refused
 from .browser import BrowserSession, bring_forward
 from .mail import Mailbox
@@ -320,6 +320,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
     refused = set()  # uploads the site didn't take: its "resume.pdf could not be processed" shows the file's name as well
     locked: dict[str, answers.Item] = {}  # boxes another answer switched off: asked again if they are ever open
     errors: dict[tuple, str] = {}  # question → what went wrong; answered right in a later pass, it is no error any more
+    offered: dict[tuple, dict] = {}  # question that went wrong → what its list has
     asks = lambda f: (f["kind"], f["label"], f.get("nth", 0))  # noqa: E731
 
     def right_after_all(f: dict) -> None:
@@ -405,7 +406,8 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
             snap = forms.snapshot(page, adapter.root)
             continue
         if plan.unknown:
-            note_choices(plan.unknown, todo)
+            above = _source_above(plan.unknown, on_page, ctx)
+            note_choices(plan.unknown + [f["label"] for f in above], todo + above)
             raise Blocked("有必填题答不了：" + "；".join(plan.unknown[:12]) + "（可在 config/answers.yaml 补充答案后重新排队）")
         if boxes:  # asked for last: a form that stops at another question says so
             timing.mark("大模型想答案")
@@ -528,6 +530,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                 qa[qa_index]["value"] = f.pop("picked")
             if err:
                 errors[asks(it.field)] = f"{f['label'][:60]}：{err}"
+                offered[asks(it.field)] = {"label": f["label"], "options": f.get("offered") or f.get("options")}
             else:
                 right_after_all(it.field)
         done |= {f["id"] for f in todo} - locked.keys()
@@ -556,6 +559,8 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         ctx.seen.append({**gone, "required": False, "note": "", "options": []})  # the last check is told as well
         return True
     if errors:
+        sources = [offered[key] for key in errors if forms._HEARD_LABEL.search(key[1])]
+        note_choices([f["label"] for f in sources], sources)
         raise Failed("必填项填写失败：" + "；".join([*errors.values()][:4]))
     if not getattr(ctx, "letter_sent", False) and adapter.more_files(page) is not None:
         # a letter in the draft has the same name for every job, and may be the one the last check refused: never sent unseen
@@ -595,6 +600,20 @@ def _other_text(f: dict, shown) -> bool:
     return bool(meant) and meant not in now and now not in meant
 
 
+def _other_date(f: dict, shown) -> bool:
+    """A job or a school shows another month than was entered there. Manhattan Construction's first job began when the third did: the box
+    had been filled right, and written over after that. Only in such rows: elsewhere a site may well move a date itself."""
+    if not re.match(r"(?i)(work experience|education) \d+ — ", f.get("label") or "") or not all(isinstance(v, str) for v in (f.get("value"), shown)) \
+            or not forms._another_date(now := f["value"].strip(), shown.strip()):
+        return False
+    meant = forms.iso_date(shown.strip(), "month")
+    if meant and (m := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", now)) and f"{m[3]}-{int(m[2]):02d}" == meant:
+        return False  # the day first, as in Europe: 01/05/2026 is the first of May
+    # the first of May kept as midnight and shown in another time zone: April 30
+    day = forms.iso_date(now, "date") if re.search(r"\d\D\d{1,2}\D\d", now) else None
+    return not (day and meant and f"{date.fromisoformat(day) + timedelta(days=1)}" == f"{meant}-01")
+
+
 def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict, qa: list, stood: dict | None = None) -> None:
     """What was entered is still on the page, and no other choice stands in its place. A suggested address picked in line 1 resets the boxes filled before it, some
     of them a moment later. What stays empty is recorded so.
@@ -614,7 +633,7 @@ def _refill_emptied(page: Page, adapter: Adapter, ctx: ApplyContext, typed: dict
             shown = qa[n].get("value", it.value)
             if it is (stood or {}).get(f["id"], (None,))[0] and not forms.is_empty(f):
                 continue
-            if forms.is_empty(f) or _other_choice(f, it, shown) or f["id"] not in typed and _other_text(f, shown):
+            if forms.is_empty(f) or _other_choice(f, it, shown) or _other_date(f, shown) or f["id"] not in typed and _other_text(f, shown):
                 if _also_the_major(f, shown, ctx.profile):
                     qa[n]["value"] = it.value = f["value"]  # what the application says
                     continue
@@ -671,7 +690,8 @@ CHOICES = config.DATA_DIR / "unknown_choices.json"
 def note_choices(unknown: list[str], fields: list[dict]) -> None:
     """Keep what the lists of unanswered questions offered: the applicant is asked later, away from the page, and can't choose
     without seeing them."""
-    unknown = [q.split("（选项：")[0] for q in unknown]  # answers.plan adds short lists to the question itself
+    # answers.plan adds short lists to the question itself, and to a question about the source why none will do
+    unknown = [re.split("（(?:选项：|没有你指定的来源)", q)[0] for q in unknown]
     found = {" ".join(q.split()).casefold(): f["options"][:40] for q in unknown for f in fields
              if f.get("options") and " ".join((f.get("label") or "").split())[:80] == " ".join(q.split())[:80]}
     if found:
@@ -680,6 +700,13 @@ def note_choices(unknown: list[str], fields: list[dict]) -> None:
             new = CHOICES.with_suffix(f".{os.getpid()}-{threading.get_ident()}.new")
             new.write_text(json.dumps({**old, **found}, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(new, CHOICES)
+
+
+def _source_above(unknown: list[str], fields: list[dict], ctx: ApplyContext) -> list[dict]:
+    """The question about the source, answered already, whose follow-up can't be: under Qorvo's "Social Media" the "Details" are Facebook, Twitter and a
+    recruiter's InMail. Which other source leads to an allowed one is seen only in the list above."""
+    return [{"label": f["label"], "options": ctx.field_options.get((f["label"], f.get("nth", 0))) or f.get("options")} for f, after in zip(fields, fields[1:])
+            if forms._HEARD_LABEL.search(f.get("label") or "") and after.get("label") and any(re.split("（", q)[0] == after["label"] for q in unknown)]
 
 
 def _only_extra_entries(labels: list[str], ctx: ApplyContext) -> bool:
@@ -1470,6 +1497,14 @@ def _check_is_up(snap: forms.Snapshot, his: bool = False) -> bool:
     return snap.captcha and not (snap.captcha_box in (("done", "open") if his else ("done",)) and not _pictures(snap))
 
 
+def _moves(page: Page) -> int:
+    """How often he has clicked or typed on this page."""
+    try:
+        return page.evaluate("() => (window.__jaPress || {any: 0}).any")
+    except (PlaywrightError, AttributeError):
+        return 0
+
+
 def _went_out(sent: list[str]) -> list[str]:
     """What the page has sent, the checks themselves and those who count visitors left out."""
     return [s for s in sent if not _CHECKERS.search(urlsplit(s.split(" ", 1)[1]).netloc)]
@@ -1478,6 +1513,7 @@ def _went_out(sent: list[str]) -> list[str]:
 SEEN = 3000  # ms
 GIVEN_BACK = 4  # times he gets the same form again
 BACK_AFTER = 4  # seconds a page may take to show that it is sending
+STILL_AT_IT = 60  # seconds the window stays after the last thing he did on the page behind his press
 
 
 def _is_back(adapter: Adapter, snap: forms.Snapshot, net, pressed: int, before: forms.Snapshot, no: str = "") -> bool:
@@ -1485,7 +1521,8 @@ def _is_back(adapter: Adapter, snap: forms.Snapshot, net, pressed: int, before: 
     An empty form with an empty box after something was sent may be one that went in: sites clear it for the next applicant. `no`: the site's own
     words that it did not take it, where the adapter knows them."""
     return not _pictures(snap) and adapter.submit_button(snap) is not None and net.quiet(1500) and (
-        snap.captcha_box == "open" and _kept(before, snap) or bool(no) or any(e not in before.errors for e in snap.errors) or not _went_out(net.sent[pressed:]))
+        snap.captcha_box == "open" and _kept(before, snap) or bool(no) or any(e not in before.errors for e in snap.errors) or not _went_out(net.sent[pressed:])
+        or adapter.kept_back(snap, net.sent[pressed:]))  # SuccessFactors only asked its server about the privacy statement, and shows it: his to read
 
 
 def _unanswered(net, began: float) -> bool:
@@ -1509,19 +1546,25 @@ def _his_to_send(adapter: Adapter, ctx: ApplyContext) -> bool:
 
 # Counts his presses on the form's button (by its words: a page drawn anew has another one) and any click or key at all
 _WATCH = """(words) => {
-  const said = (e) => (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  // SuccessFactors' newer form leaves the cursor on a "Skip to main content" that is only there while it has it: at the first press the page
+  // moves up, and the press goes beside the button
+  if (document.activeElement && document.activeElement.localName === 'a') document.activeElement.blur();
+  const shade = (e) => [...(e.shadowRoot ? e.shadowRoot.children : [])].filter((x) => x.localName !== 'style').map((x) => x.innerText).join(' ');
+  const said = (e) => (e.innerText || e.value || e.getAttribute('aria-label') || shade(e) || '').replace(/\\s+/g, ' ').trim().toLowerCase();
   if (window.__jaPress) return;
   const seen = window.__jaPress = {sent: 0, any: 0};
-  const isButton = (e) => e.matches && e.matches('button, [role="button"], input[type="submit"], input[type="button"], a, kb-button');
+  // SuccessFactors' newer form: <ui5-button-xweb-…>, whose words stand on it and not on the button inside; extract.js takes every <…-button> for one
+  const isButton = (e) => e.matches && (e.matches('button, [role="button"], input[type="submit"], input[type="button"], a, [ui5-button]') || /-button$/.test(e.localName));
   document.addEventListener('click', (e) => {
     if (!e.isTrusted) return;
     seen.any++;
     if (e.composedPath().some((x) => isButton(x) && said(x) === words.toLowerCase())) seen.sent++;
   }, true);
   document.addEventListener('keydown', (e) => { if (e.isTrusted) seen.any++; }, true);
-  document.addEventListener('submit', (e) => { if (seen.any) seen.sent++; }, true);
+  // "Save" sends the form's box contents too: the button says which of the two it was. Without one (Enter, the page's own script) it counts
+  document.addEventListener('submit', (e) => { if (seen.any && !(e.submitter && said(e.submitter) && said(e.submitter) !== words.toLowerCase())) seen.sent++; }, true);
 }"""
-_COUNT_ANEW = "() => { if (window.__jaPress) window.__jaPress.sent = window.__jaPress.any = 0; }"
+_COUNT_ANEW = "() => { const p = window.__jaPress, had = p ? p.any : 0; if (p) p.sent = p.any = 0; return had; }"  # says what it had counted
 
 
 def _shut(page: Page) -> None:
@@ -1535,13 +1578,13 @@ def _shut(page: Page) -> None:
 _BY_ITSELF = "() => !!document.querySelector('[name=\"cf-turnstile-response\"]')"
 
 
-def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net, what: str, sent: int, arrived, maybe: bool = False, again: bool = False) -> list[dict]:
+def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net, what: str, sent: int, arrived, maybe: bool = False, again: bool = False, busy: bool = False) -> list[dict]:
     """The window comes forward and stays. Returns once he has pressed Submit, or another page has come: the boxes as they stood just before.
     He may tick the box first, solve pictures, correct a line: nothing on the page is touched meanwhile, and the time runs from the last thing
     he did. `sent`: what the page had sent when his turn began. `maybe`: an earlier press of his may have sent the application. `again`: he has
-    pressed it before and the form is still there. Only a window in which he did nothing at all means that he isn't there: Cicero's
+    pressed it before and the form is still there; `busy`: he did something in it just before this. Only a window in which he did nothing at all means that he isn't there: Cicero's
     he had pressed, the site didn't take it, and the three windows behind it were put back unseen."""
-    touched, box, lost, polled, did = False, "", 0, sent, 0
+    touched, box, lost, polled, did = busy, "", 0, sent, 0
     here = by_itself = longer = False  # `here`: he did something; `touched`: something was done, by whomever, that may have sent it
 
     def nothing_left(why: str) -> Exception:
@@ -1690,6 +1733,8 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
 
     def arrived(snap: forms.Snapshot) -> bool:
         return adapter.is_success(snap) and not (said_before and adapter.submit_button(snap) is not None)
+    # "Apply" at SuccessFactors, "Next" or "Save" at some Avature employers: he is told which one it is
+    it = "提交" if re.match(r"(?i)submit\b", name := caption({"text": "", **sub})) or not name else f"「{name}」（就是提交）"
     try:
         if his:
             first = "先点“我是真人”，再" if before.captcha_box == "open" else ""
@@ -1697,7 +1742,7 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
                 no_known = no_first = adapter.given_back(page, before)
             with contextlib.suppress(PlaywrightError):
                 adapter.before_his_turn(page)
-            stood = _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 已填好：请你{first}自己点提交（等 {PERSON_WAIT // 60} 分钟）。窗口等看到结果才收起来", sent, arrived)
+            stood = _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 已填好：请你{first}自己点{it}（等 {PERSON_WAIT // 60} 分钟）。窗口等看到结果才收起来", sent, arrived)
         else:
             press_through(page, sub)
     except PlaywrightError:  # it may have gone through all the same
@@ -1711,7 +1756,7 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
     mailed = False  # the link the site emailed has been opened
     calls, asked_at = 0, sent  # how often the person was called, and how much the page had sent by then
     stopped = False  # he said "stop" while a check stood there
-    pressed_at = time.time()
+    pressed_at, moves = time.time(), _moves(page) if his else 0
     while time.time() < deadline:
         try:
             page.wait_for_timeout(2000)
@@ -1739,6 +1784,10 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
             shot("submitted")  # the proof; after an emailed code too, once the page no longer asks for or shows one
             ctx.code_active = coded
             return Outcome("submitted", "提交成功（看到确认页面）", qa, shots, before.url if ctx.code_active else page.url)
+        if his:  # a window of the site's own ("Are you sure?"), a line to correct: it doesn't go while he is at it. A new page counts from 0
+            if (now := _moves(page)) > moves:
+                deadline = max(deadline, time.time() + STILL_AT_IT)
+            moves = now
         so_far, no = len(net.sent), ""
         if his and _unanswered(net, began):
             if time.time() - pressed_at < 120:
@@ -1750,10 +1799,14 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
         if his and time.time() - pressed_at > BACK_AFTER and not needs_code and _is_back(adapter, snap, net, pressed, before, no) and not _still_sending(page):
             fresh = page.evaluate("() => !window.__jaPress")  # the site has drawn the form anew: its red words are about this press
             page.evaluate(_WATCH, words)
-            page.evaluate(_COUNT_ANEW)  # what he presses from here on counts, also while the files go in
+            # what he presses from here on counts, also while the files go in. A click made since the last look ("Accept" in the site's own window)
+            # may have sent it: without this the count forgot it, and the job went back on the list
+            busy = page.evaluate(_COUNT_ANEW) > moves
             no = "" if no == no_first else no
             red = bool(no) and (fresh or no != no_known) or any(e not in (before.errors if fresh else known) for e in snap.errors)
-            maybe = maybe or not red and bool(_went_out(net.sent[pressed:so_far]))  # it went somewhere, and nobody says why the form is still here
+            # it went somewhere, and nobody says why the form is still here
+            maybe = maybe or not red and bool(_went_out(net.sent[pressed:so_far])) and not adapter.kept_back(snap, net.sent[pressed:so_far]) \
+                or busy and bool(_went_out(net.sent[so_far:]))
             shot("after-submit")
             if not _kept(before, snap):  # loaded anew: an empty form is not his to send
                 if maybe:
@@ -1782,9 +1835,11 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
             if seen is None or seen["sent"]:  # he has pressed it already, while the files went in
                 pressed_at, deadline, waited_for_human = time.time(), time.time() + 30, False
                 continue
-            stood = _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 的表还在，不确定交上没有：网页上要是写着已经收到，别再点，直接关掉窗口；没写就再点一次提交" if maybe else
-                        f"{ctx.row['company']} 的表还在，没交上" + (f"（{(no or snap.errors[0])[:60]}）" if no or snap.errors else "") + ("：网站不收简历文件，已经改成贴文字" if pasted else "：看一眼红字") + "，再点一次提交", so_far, arrived, maybe, again=True)
-            pressed_at, deadline, waited_for_human = time.time(), time.time() + 30, False
+            see = "网站不收简历文件，已经改成贴文字" if pasted else "看一眼红字" if red or snap.errors else "“我是真人”没勾上或者过期了，先点它" if snap.captcha_box == "open" else \
+                "网页弹了小窗（声明、“确定吗”）就在小窗里点；没有小窗"
+            stood = _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 的表还在，不确定交上没有：网页上要是写着已经收到，别再点，直接关掉窗口；没写就再点一次{it}" if maybe else
+                        f"{ctx.row['company']} 的表还在，没交上" + (f"（{(no or snap.errors[0])[:60]}）" if no or snap.errors else "") + f"：{see}，再点一次{it}", so_far, arrived, maybe, again=True, busy=busy)
+            pressed_at, deadline, waited_for_human, moves = time.time(), time.time() + 30, False, _moves(page)
             timing.mark("等确认页")
             continue
         if snap.captcha and (not ctx.headed or _check_is_up(snap, his)):
@@ -1926,7 +1981,9 @@ def _person_ticks_box(page: Page, adapter: Adapter, ctx: ApplyContext, shot) -> 
         shot("captcha")
         raise Blocked(NEEDS_CLICK)
     with person.turn(page, ctx):
-        _call_person(page, f"{ctx.row['company']} 已填好，请在浏览器窗口里点“我是真人”（等 {PERSON_WAIT // 60} 分钟）。只点它，提交由程序来")
+        # Avature has the box on the page with the new password, long before the end: the window goes, and comes back for Submit
+        then = "只点它：后面几页程序接着填，填完再叫你来点提交" if _his_to_send(adapter, ctx) else "只点它，提交由程序来"
+        _call_person(page, f"{ctx.row['company']} 已填好，请在浏览器窗口里点“我是真人”（等 {PERSON_WAIT // 60} 分钟）。{then}")
         end = time.time() + PERSON_WAIT
         while time.time() < end:
             page.wait_for_timeout(400)
@@ -2022,6 +2079,20 @@ def _until_form(page: Page, adapter: Adapter, most: int) -> None:
             last, since = n, time.monotonic()
         elif n and time.monotonic() - since >= still:
             return
+
+
+def _site_was_down(page: Page, adapter: Adapter, ctx, e: Exception) -> Exception:
+    """Whatever it looked like ("no form here"): the page it ended on is the site's own notice that it is out of order, so the job is put back
+    and tried again some hours later (找岗位/manager.after_maintenance knows it by the first words). Never once Submit was pressed; after
+    "Next" nobody knows what the site took, because on some that button sends the application."""
+    if ctx.submit_clicked or ctx.part_sent or ctx.code_active or isinstance(e, (Walled, Unconfirmed)) or str(e).startswith("网站在维护") or not (said := site_down(page)):
+        return e
+    # "already applied" stays so, whatever else the page says; "closed" was read off a "503" page only where the number stands there
+    if isinstance(e, Skip) and not (str(e).startswith("岗位已关闭") and re.search(r"\b50[234]\b", said)):
+        return e
+    if ctx.turned and not adapter.next_never_sends:
+        return Unconfirmed(f"点了“下一页”，网站就打不开了（{said}）。有的网站这一下就是提交，请查邮箱确认")
+    return Failed(f"网站在维护或者临时宕机（{said}），没有提交，过几个小时程序自己再试")
 
 
 def _place(row, ctx) -> str:
@@ -2280,6 +2351,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                 raise
     except (Skip, Blocked, Failed, Unconfirmed) as e:
         shot("end")
+        e = _site_was_down(page, adapter, ctx, e)
         if (dump := os.environ.get("JOBAGENT_DEBUG_DIR")) and not ctx.code_active:  # the page we got stuck on, on this computer only
             with contextlib.suppress(PlaywrightError, OSError):
                 Path(dump, f"{row['id']}-end.html").write_text(accounts.page_source(page, ctx.credentials, accounts.backup_password()), encoding="utf-8")
@@ -2296,6 +2368,8 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
         if ctx.submit_clicked:  # not "failed": the application may be in, so it must not be applied to again
             return Outcome("unconfirmed", AFTER_CLICK.format(error=msg), qa, shots, page.url)
         why, crashed = timing.given_up(), "crash" in str(e).lower()
+        if not why and not crashed and (down := _site_was_down(page, adapter, ctx, e)) is not e:  # waited for a button on the site's "503" page
+            return Outcome("unconfirmed" if isinstance(down, Unconfirmed) else "failed", str(down), qa, shots, page.url)
         if ctx.turned and (why or crashed or "has been closed" in str(e)) and not adapter.next_never_sends:
             # some sites have "Next" on the button that sends it. The page froze after that press and nobody saw what
             # came: filled once more, in this very run or later, it could be a second application
@@ -2548,7 +2622,7 @@ class AlreadyRunning(RuntimeError):
 
 # Trial runs and submissions don't wait for each other: each has its own lock files (one per program that may run at the
 # same time) and browser folders.
-LANES = {"submit": (("apply.lock", *(f"apply-{n}.lock" for n in range(2, 11))), "browser-profile"), "trial": (("apply-trial.lock",), "browser-profile-trial")}
+LANES = {"submit": (("apply.lock", *(f"apply-{n}.lock" for n in range(2, 13))), "browser-profile"), "trial": (("apply-trial.lock",), "browser-profile-trial")}
 
 
 def lane_of(mode: str) -> str:
@@ -2557,8 +2631,8 @@ def lane_of(mode: str) -> str:
 
 @contextmanager
 def _apply_lock(lane: str = "submit"):
-    """Four submitting programs at a time, six more while the person is there to click, and one trial run. What they work on is
-    kept apart by claim()."""
+    """Four submitting programs at a time, six more while the person is there to click, two started by name with nobody at the window, and one
+    trial run. What they work on is kept apart by claim()."""
     for name in LANES[lane][0]:
         f = (config.DATA_DIR / name).open("w")
         try:

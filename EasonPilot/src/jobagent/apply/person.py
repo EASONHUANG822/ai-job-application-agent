@@ -5,8 +5,9 @@ person is done first; then one window at a time comes forward, and once the clic
 from __future__ import annotations
 
 import os
+import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from .. import config, shared
 from . import timing
@@ -57,18 +58,49 @@ def came() -> None:
     _file("person.here").touch()
 
 
+ALIVE = 5  # seconds since a waiting window's last sign: longer, and its program has ended
+
+
+@contextmanager
+def _in_line():
+    """Who has waited longest comes forward next. Taken by whoever looked first, Narrative Strategies' window stood ready for over five
+    minutes while eight that were filled after it came and went. Gives a function: is it this one's turn?"""
+    line = _file("person.line")
+    line.mkdir(exist_ok=True)
+    mine = line / f"{time.time_ns():020d}-{os.getpid()}-{threading.get_ident()}"
+
+    def first() -> bool:
+        mine.touch()
+        for other in sorted(line.iterdir()):
+            if other.name >= mine.name:
+                break
+            with suppress(OSError):  # it is gone just now
+                quiet = time.time() - other.stat().st_mtime
+                if quiet < ALIVE:
+                    return False
+                if quiet > 3600:
+                    other.unlink()
+        return True
+    try:
+        yield first
+    finally:
+        with suppress(OSError):
+            mine.unlink()
+
+
 def take(page, ctx) -> None:
     """Wait for this window's turn to come forward. Nothing to wait for when nobody watches, or when the turn is ours already."""
     from .adapters import Blocked
     if not getattr(ctx, "headed", False) or getattr(ctx, "person_turn", None):
         return
     timing.mark("等本人点")
-    while True:
-        if was_away(ctx):
-            raise Blocked(AWAY)
-        if (held := shared.hold("person")) is not None:
-            break
-        page.wait_for_timeout(250)
+    with _in_line() as first:
+        while True:
+            if was_away(ctx):
+                raise Blocked(AWAY)
+            if first() and (held := shared.hold("person")) is not None:
+                break
+            page.wait_for_timeout(250)
     if was_away(ctx):
         held.release()
         raise Blocked(AWAY)

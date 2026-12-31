@@ -162,6 +162,18 @@ def test_what_the_page_held_is_put_back_when_it_goes(site):  # noqa: F811
     assert page.eval_on_selector("#s", "e => e.value") == "Michigan" and page.input_value("#c") == "Ann Arbor, MI" and not any(q["error"] for q in qa)
 
 
+def test_a_date_written_over_is_put_right(site):  # noqa: F811
+    """The first job's start date had turned into the third one's when the page was looked at again."""
+    page = site("<form><label>Work Experience 1 — Start Date<input id=a value='06/2023'></label></form>")
+    f, qa = fields(page)[0], [{"label": "Work Experience 1 — Start Date", "error": None}]
+    runner._refill_emptied(page, Adapter(), job(), {f["id"]: (SimpleNamespace(field=f, value="04/2026"), 0)}, qa)
+    assert page.input_value("#a") == "04/2026" and not qa[0]["error"]
+    page = site("<form><label>Work Experience 1 — Start Date<input id=a value='06/2023' oninput=\"this.value='06/2023'\"></label></form>")
+    f = fields(page)[0]
+    with pytest.raises(Failed, match="改了两次没改过来"):
+        runner._refill_emptied(page, Adapter(), job(), {f["id"]: (SimpleNamespace(field=f, value="04/2026"), 0)}, qa)
+
+
 def test_a_declined_answer_takes_the_lists_own_words(site):  # noqa: F811
     page = site("<form><label for=v>Veteran Status</label><button type=button id=v aria-haspopup=listbox onclick=\"l.hidden=false\">--</button></form>"
                 "<div role=listbox id=l hidden>" + "".join(f"<div role=option onclick=\"v.textContent='{t}';l.hidden=true\">{t}</div>" for t in

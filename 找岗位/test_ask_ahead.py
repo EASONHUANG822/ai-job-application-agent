@@ -113,6 +113,15 @@ def test_limit_leaves_the_rest_undecided(b):  # noqa: F811
     assert not a.retry(b, store, PLAN)[0][1]
 
 
+def test_a_question_about_the_source_keeps_this_firms_own_list(monkeypatch):
+    """来源题家家问法一样、选项不一样：记下来的是最后停下的那家的，不能拿它来判断另一家。"""
+    monkeypatch.setattr(manager, "choices", lambda q: ["LinkedIn"] if q in ("How did you hear?", "Shift?") else [])
+    said = "12-30 10:00 试填没完成：有必填题答不了：How did you hear?（没有你指定的来源，列表只有：Select One、Agency (BPTN)、Current Employee）；Shift?（可在 config/answers.yaml 补充答案后重新排队）"
+    assert [(f["label"], f["options"]) for f in a.remembered({"trial": said})] == [("How did you hear?", ["Select One", "Agency (BPTN)", "Current Employee"]), ("Shift?", ["LinkedIn"])]
+    said = "12-30 10:00 试填没完成：有必填题答不了：How did you hear?（可在 config/answers.yaml 补充答案后重新排队）"
+    assert [f["options"] for f in a.remembered({"trial": said})] == [["LinkedIn"]]
+
+
 def test_no_suggestion_without_a_source_for_personal_facts():
     g = {"keys": ["k"], "ask": "?", "suggest": "Yes", "basis": "", "already": 0, "match": "(", "one_company": False}
     q = {"label": "Will you need visa sponsorship (H-1B)?", "why": a.NO_ANSWER}

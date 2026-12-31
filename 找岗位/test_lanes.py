@@ -350,7 +350,8 @@ def test_a_site_that_refuses_the_program_is_left_alone_for_a_while(b, monkeypatc
     b.conn.execute("UPDATE jobs SET url = 'https://rpm.fa.us2.oraclecloud.com/hcmUI/1' WHERE id = ?", (jid,))
     monkeypatch.setattr(apply_jobs.site_pace, "rest", lambda url, why, *a: rests.append(url))
     monkeypatch.setattr(apply_jobs.site_pace, "rest_after_check", lambda url, why: rests.append(url))
-    out = runner.Outcome("blocked", "网站拒绝了这次操作（403），没有绕过，请手动投")
+    from jobagent.apply import ats_oracle
+    out = runner.Outcome("blocked", ats_oracle._REFUSED.format(status=403))
     monkeypatch.setattr(runner, "run_apply", lambda db, mode, ids=None, **kw: [(db.get(i), out) for i in ids])
     with closing(apply_jobs.DB(apply_jobs.config.DB_PATH)) as adb:
         apply_jobs.apply_one(b, adb, b.get(jid), "trial")

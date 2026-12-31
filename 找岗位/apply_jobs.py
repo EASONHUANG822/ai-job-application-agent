@@ -33,7 +33,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "EasonPilot" / "src"))
-from jobagent import config, pipeline, report, resume_match, shared, site_pace  # noqa: E402
+from jobagent import config, history, pipeline, report, resume_match, shared, site_pace  # noqa: E402
 from jobagent.apply import answers, runner  # noqa: E402
 from jobagent.apply import timing  # noqa: E402
 from jobagent.db import DB  # noqa: E402
@@ -53,7 +53,8 @@ RESULT = {"submitted": board.DONE, "unconfirmed": board.UNSURE, runner.SUBMITTIN
 
 
 # 锁的名字，几把就是能同时跑几个。Workday 单独一路，它慢，不占别的网站那三路
-PLACES = {"投递": ("投递", "投递-2", "投递-3"), "Workday": ("投递-4",), "本人点": tuple(f"投递-{n}" for n in range(5, 11)), "试填": ("试填",)}  # 本人在时弹的窗口另有六路，不占自动投的：六份同时在后台填，填好的一个一个弹
+PLACES = {"投递": ("投递", "投递-2", "投递-3"), "Workday": ("投递-4",), "本人点": tuple(f"投递-{n}" for n in range(5, 11)), "没人看": ("投递-11", "投递-12"), "试填": ("试填",)}  # 本人在时弹的窗口另有六路，不占自动投的：六份同时在后台填，填好的一个一个弹
+# “没人看”是点名、用普通 Chrome 投的（--chrome --id，多半是 Workday）。以前和“本人点”挤在一起，占掉两路，他坐在电脑前就要多等
 
 
 def newest_code() -> float:
@@ -120,11 +121,16 @@ def room(name: str) -> bool:
 BRAKED = 3  # 因为刹车停下时的退出码
 FULL = 4  # 位置满了、没有开始时的退出码。以前和别的出错一样是 1，together.py 分不出来，当成“这个系统在休息”，把它剩下的全跳过了
 HELD_BACK = "否决过没有打开"  # 核对否决过的，在总入口拦下；不算“没填完”
-SITE_DOWN = "网站在维护"  # ats_oracle 写的；manager.after_maintenance 过几个小时放回去
+SITE_DOWN = "网站在维护"  # ats_oracle、runner._site_was_down 写的；manager.after_maintenance 过几个小时放回去
 UNFINISHED = 6  # 连着这么多份都没填完，就停
 ONLY_PERSON = re.compile("人机验证|本人|我是真人|手动投|激活|网站拒绝|在线测评|"  # 停下的原因里有这些的，改程序也没用
                          # 没有推荐人，必须填的投不了，不再问；声明里顺带一句“reference requests”的不算
                          r"要一位推荐人|(?i:\b(list|provide|give|enter)\b[^.;：；]{0,40}\breferences\b|\breference #\d)")
+# 总核对说岗位条件不符（要公民、常住本地、驾照）的：表填到底了，不是程序的毛病，不算“连着没填完”。总核对一句一条，用“；”隔开，
+# 每一条都是条件不符才算：夹着一条填错的，照旧算。“硬性条件不符合：”是 final_check.check_page 自己写的，别的是大模型写的话，有填错的意思就不算
+_VERDICT = re.compile(r"(?:没填完，没有提交：)?(?:总核对 agent 发现问题，没有提交：)+")
+_UNFIT = re.compile(r"硬性|(要求|条件|资格)不符|时间(明显)?不符|(明显|明确)?不(符合|满足)[^，。；]{0,20}(要求|条件|资格)|(明显|明确|，)不(符合|满足)(?=[。（；]|$)")
+_MISFILLED = re.compile(r"既定规则|填成|填的是|选成|选了|应(填|改|选|为|补)|需补|缺|漏|未(上传|勾选|包含|填)|没有(上传|勾选|填)|矛盾|留空|空白|与事实|与实际|答非所问")
 NO_CREDIT = re.compile(r"API 限流|hit your \S+ limit|Claude 现在用不了")
 NET_DOWN = re.compile(r"ERR_(NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|NETWORK_CHANGED|CERT_AUTHORITY_INVALID)")
 OFFLINE = "家里的网断了一会儿"  # 不是岗位的毛病：原样放回去。断了七分钟，五个岗位被记成“没填完”“需手动投”
@@ -177,6 +183,15 @@ def unfinished(out) -> bool:
     return out.status in ("blocked", "failed") and not ONLY_PERSON.search(out.reason) and not re.search("提交后|点了提交|已经提交", out.reason)
 
 
+def not_for_him(reason: str) -> bool:
+    """停下只因为岗位的硬性条件他不满足。"""
+    reason = " ".join((reason or "").split())
+    if not (m := _VERDICT.match(reason)):
+        return False
+    said = [x for x in re.split(r"(?<=[。）])；|；(?=硬性条件不符合：)", reason[m.end():]) if x.strip()]
+    return bool(said) and all(x.startswith("硬性条件不符合：") or bool(_UNFIT.search(x)) and not _MISFILLED.search(x) for x in said)
+
+
 def write_back(b: board.Board, jid: str, status: str, reason: str) -> None:
     b.move(jid, RESULT[status], WHO, reason, only_from=(board.APPLYING, board.QUEUED))
 
@@ -227,24 +242,39 @@ def wait_for(adb: DB, r) -> str:
     return resume_hold(adb, r["id"]) or runner.left_alone(adb.get(r["id"]) or r)
 
 
+FOR_HIM, HIS = "本人在，开窗口投", timedelta(minutes=2)  # together.py 放进待投时写的；窗口那一路两三秒就来领，过了两分钟还没领，多半是它断了
+
+
+def one_at_a_time(r) -> shared.Held | None:
+    """同一家公司同时只投一份：名字不同、招聘页相同的也算同一家（manager.employer）。runner.claim 只认一模一样的公司名，几家公司 Electronics
+    会一起填，后交的那份“以前投过我们公司没有”就答错了。另一份在填：返回 None，先领别家的；程序断了，锁自己会放开。"""
+    import manager
+    return shared.hold(*sorted(f"employer-{key}" for key in manager.employer(r) if key))
+
+
 def next_job(b: board.Board, adb: DB, only: str | None, held: set[str], limit: int | None = None, systems: tuple = ()):
     """领下一个能投的，返回（岗位, 占住的公司和网站）。等简历核对的留在 待投，写上原因，不占用这次机会。
-    这家公司正在试填或投别的岗位、或这个招聘系统要隔一会儿的，先投别家；只剩这样的就返回（None, True）：等一会儿再来。
+    这家公司正在试填或投别的岗位（换了名字的也算）、或这个招聘系统要隔一会儿的，先投别家；只剩这样的就返回（None, True）：等一会儿再来。
     limit：每日上限，另一个投递手上正在投的也算。systems：只领这些招聘系统的，空的 = 都领。"""
     later = False
     for r in b.rows(board.QUEUED):
         if r["id"] in held or (only and r["id"] != only) or (systems and r["ats"] not in systems):
             continue
+        if not only and r["reason"] == FOR_HIM and r["status_at"] >= f"{datetime.now() - HIS:%Y-%m-%dT%H:%M:%S}":
+            continue  # 正要给本人弹窗口的，自动投别抢：没有窗口，弹了真人检查只能白填一遍，还会让这个系统歇几个小时
         if why := wait_for(adb, r):
             held.add(r["id"])
             b.conn.execute("UPDATE jobs SET reason = ? WHERE id = ? AND status = ?", (why, r["id"], board.QUEUED))
             print(f"先不投 {r['company']} — {r['title']}：{why}")
+        elif (firm := one_at_a_time(r)) is None:
+            later = True
         elif (mine := runner.claim(adb.get(r["id"]) or r)) is None:
+            firm.release()
             later = True
         elif job := b.claim(r["id"], limit):
-            return job, mine
+            return job, shared.Both(firm, mine)
         else:
-            mine.release()  # 刚被另一个投递领走，或者加上它手上的已经到上限
+            firm.release(), mine.release()  # 刚被另一个投递领走，或者加上它手上的已经到上限
             later = True
     return None, later
 
@@ -271,6 +301,15 @@ def sent_twin(b: board.Board, jid: str) -> dict | None:
     return manager.sent_twin(b, jid)
 
 
+def tell_history(b: board.Board, adb: DB, jid: str) -> None:
+    """“以前投过我们公司没有”：除了 EasonPilot 自己的记录，总表里这一家投过的也算。两个名字（总表的、EasonPilot 的）都记上，总核对用的也是这一份。"""
+    import manager
+    job, row = b.get(jid), adb.get(jid)
+    there = manager.sent_there(b, job)
+    for name in {job["company"], row["company"] if row else job["company"]}:
+        answers.also_sent[history.company_key(name)] = there
+
+
 def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, mine=None, chrome: tuple = ()) -> str:
     """投一个，返回结果说明。真的提交时 job 已经领走（投递中），mine 是领的时候占住的公司和网站。
     chrome：这些招聘系统用普通 Chrome 窗口投，没人看着，弹了人机验证就跳过。"""
@@ -290,6 +329,7 @@ def apply_one(b: board.Board, adb: DB, job, mode: str, headed: bool = False, min
         if mode == "submit" and (why := resume_hold(adb, job["id"])):  # 刚加进 EasonPilot 的，现在才知道配哪份简历
             b.move(job["id"], board.QUEUED, WHO, why, only_from=(board.APPLYING,))
             return why
+        tell_history(b, adb, job["id"])
         opened = True
         results = runner.run_apply(adb, mode, ids=[job["id"]], target=1, workers=1, headless=False if headed or job["ats"] in chrome else None, allow_accounts=accounts_ok(),
                                    reviewer=final_check.reviewer(dict(b.get(job["id"])), notes), attended=headed, held={job["id"]: mine} if mine else None,
@@ -369,6 +409,7 @@ def rehearse(ids: list[str], workers: int | None = None, accounts: bool = False)
             except (Exception, SystemExit) as e:  # 一个读不到，不影响别的
                 save_trial(b, jid, runner.Outcome("failed", f"程序出错：{e}"))
                 continue
+            tell_history(b, adb, jid)
             notes[jid] = []
             checks[jid] = final_check.reviewer(dict(b.get(jid)), notes[jid])
             ready.append(jid)
@@ -417,7 +458,8 @@ def brake(b: board.Board, start: int, unsure: set[str]) -> str:
         return "大模型现在用不了（余额或用量用完）"
     if (n := manager.bad_streak(b)) >= manager.BRAKE:
         return f"最近连续 {n} 份没投成或没确认，先查原因"
-    last = b.conn.execute("SELECT new FROM log WHERE who = ? AND old = ? AND instr(reason, ?) = 0 AND instr(reason, ?) = 0 AND at >= ? ORDER BY n DESC LIMIT ?", (WHO, board.APPLYING, SITE_DOWN, HELD_BACK, f"{datetime.now() - timedelta(minutes=manager.REST):%Y-%m-%dT%H:%M:%S}", UNFINISHED)).fetchall()
+    rows = b.conn.execute("SELECT new, reason FROM log WHERE who = ? AND old = ? AND instr(reason, ?) = 0 AND instr(reason, ?) = 0 AND at >= ? ORDER BY n DESC", (WHO, board.APPLYING, SITE_DOWN, HELD_BACK, f"{datetime.now() - timedelta(minutes=manager.REST):%Y-%m-%dT%H:%M:%S}")).fetchall()
+    last = [r for r in rows if not not_for_him(r["reason"])][:UNFINISHED]
     if len(last) == UNFINISHED and all(r["new"] == board.NEW for r in last):
         return f"连续 {UNFINISHED} 份都没填完，多半是程序出了问题，先查原因"
     return ""
@@ -501,7 +543,7 @@ def main() -> None:
         ap.error("--watch 要和 --submit 一起用")
     import manager  # 它要用到这个文件，所以用的时候才读
     limit = manager.only_today(a.max or config.settings()["daily"]["max_submissions"])
-    with alone("试填" if a.trial else "Workday" if a.only_ats == ("workday",) else "本人点" if (a.headed or a.chrome) and a.id else "投递", "投递已经开满了" if a.submit else "已经有一批在试填了"):
+    with alone("试填" if a.trial else "Workday" if a.only_ats == ("workday",) else "本人点" if a.headed and a.id else "没人看" if a.chrome and a.id else "投递", "投递已经开满了" if a.submit else "已经有一批在试填了"):
         while True:
             stopped: list[str] = []
             try:

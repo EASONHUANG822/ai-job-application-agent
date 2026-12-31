@@ -217,6 +217,20 @@ with apply_jobs.alone('试填', 'x'), apply_jobs.alone('试填', '位置满了')
     assert p.returncode == apply_jobs.FULL == together.FULL and "位置满了" in p.stderr and together.BRAKED == apply_jobs.BRAKED and together.OFFLINE == apply_jobs.OFFLINE
 
 
+def test_windows_nobody_watches_have_places_of_their_own(b, tmp_path, monkeypatch):  # noqa: F811
+    """两条 Workday 线（--chrome --id）占着，他的六个位置还是六个。"""
+    took = []
+    monkeypatch.setattr(apply_jobs, "run", lambda *a, **k: took.append([p for name in ("本人点", "没人看") for p in apply_jobs.PLACES[name] if not one_free(p)]) or 1)
+
+    def one_free(place):
+        monkeypatch.setitem(apply_jobs.PLACES, "看一眼", (place,))
+        return apply_jobs.room("看一眼")
+    for how in (["--headed"], ["--chrome", "workday"]):
+        monkeypatch.setattr(sys, "argv", ["apply_jobs.py", "--submit", "--max", "9", *how, "--id", "x"])
+        apply_jobs.main()
+    assert took == [["投递-5"], ["投递-11"]]
+
+
 def test_a_resume_not_checked_yet_leaves_the_others_of_that_system(b):  # noqa: F811
     jobs, ran = [dict(b.get(put(b, f"co{n}", ats="bamboohr"))) for n in range(2)], []
 
@@ -287,3 +301,39 @@ def test_the_programs_know_when_the_calling_began(b, monkeypatch):  # noqa: F811
     monkeypatch.setattr(together.subprocess, "run", lambda cmd, env=None: seen.append(env) or settle(cmd[-1], board.DONE))
     together.go([r])
     assert began <= float(seen[0][person.SESSION]) <= time.time()
+
+
+def test_a_site_that_takes_one_at_a_time_never_holds_more_than_one_lane(b):  # noqa: F811
+    """Dayforce（总管计划.yaml：同时 1 份）：四路都去排它，三路干等，他面前就没有窗口。"""
+    jobs = [dict(b.get(put(b, f"job{n}", company=f"Co{n}", ats="dayforce" if n < 4 else "bamboohr", url=f"https://jobs.dayforcehcm.com/{n}" if n < 4 else f"https://co{n}.bamboohr.com/{n}"))) for n in range(8)]
+    lock, busy, most = threading.Lock(), [], []
+
+    def run(cmd):
+        ats = next(j for j in jobs if j["id"] == cmd[-1])["ats"]
+        with lock:
+            busy.append(ats), most.append(busy.count("dayforce"))
+        time.sleep(0.1)
+        with lock:
+            busy.remove(ats)
+        settle(cmd[-1], board.DONE)
+    together.go(jobs, run, lanes=4)
+    assert len(most) == 8 and max(most) == 1
+
+
+@pytest.mark.parametrize("lanes, first", [(6, 2), (3, 0)])
+def test_two_lanes_fill_the_slow_ones_while_he_clicks_the_others(b, lanes, first):  # noqa: F811
+    """没试填过的 SuccessFactors 一份要填几分钟：都留到最后，前面点完了他就要干等。路少的时候先顾他面前的。"""
+    ids = [put(b, f"job{n}", company=f"Co{n}", ats="bamboohr" if n < 8 else "successfactors", trial="12-30 08:00 试填完成，没有提交" if n < 8 else "",
+               url=f"https://careers.co{n}.com/{n}") for n in range(14)]
+    jobs, lock, busy, seen = [dict(b.get(i)) for i in ids], threading.Lock(), [], []
+
+    def run(cmd):
+        ats = next(j for j in jobs if j["id"] == cmd[-1])["ats"]
+        with lock:
+            busy.append(ats), seen.append((busy.count("successfactors"), "bamboohr" in busy))
+        time.sleep(0.15 if ats == "bamboohr" else 0.4)
+        with lock:
+            busy.remove(ats)
+        settle(cmd[-1], board.DONE)
+    together.go(jobs, run, lanes=lanes)
+    assert len(seen) == 14 and max(n for n, _ in seen[:lanes]) == first and all(n <= together.SLOW for n, other in seen[:8])

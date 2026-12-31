@@ -1,5 +1,5 @@
 """等本人点“我是真人”的岗位：六份同时在后台填，填好、核对过、就差他点一下的，窗口一个一个弹到最前面；他点完那个收起来，下一个马上来
-（谁先弹由 EasonPilot 的 person.py 排）。本人说“弹”才运行；一个窗口 5 分钟没人动就停。
+（谁先弹由 EasonPilot 的 person.py 排：填好、核对过的才来排，没填好的不占位）。本人说“弹”才运行；一个窗口 5 分钟没人动就停。
 
     EasonPilot/.venv/bin/python 找岗位/together.py           # 只列出来，不打开任何网站
     EasonPilot/.venv/bin/python 找岗位/together.py go        # 开始，最多 20 家
@@ -26,13 +26,15 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "EasonPilot" / "src"))
 import board  # noqa: E402
 import manager  # noqa: E402
+from jobagent import site_pace  # noqa: E402
 from jobagent.apply import person  # noqa: E402
 
 NEEDS_HIM = re.compile(r"真人|人机验证|安全检查|Verify you are human")
 HOPELESS = {"jobvite", "lever", "oracle", "smartrecruiters", "icims", "workable"}  # workable：本人点了也过不去，一份没成过
 CLICK = {"bamboohr", "jazzhr"}  # 表里有“我不是机器人”的框，要本人点；Dayforce 没有，自动投，弹了验证的才留给本人
 ONE = {"workday", "oracle"}  # 自己定了一家一家来的，几路同时排它只会空等
-LANES = 6  # apply_jobs.PLACES["本人点"] 有几路
+LANES = 6  # apply_jobs.PLACES["本人点"] 有几路。填一份一分多钟，他点一份二十来秒：六份一起填，才接得上他一个接一个地点
+SLOW = 2  # 六路里留两路先填没试填过的（SuccessFactors 一份要几分钟）：试填过的二十来秒就填好，四路够他点；都排在最后，他就要干等
 SAME = 4  # 同一个招聘系统同时最多几份：总管计划.yaml 的“网站限速”就是 4，多派的只会占着岗位干等，不如去投别的系统
 ORDER = ("bamboohr", "jazzhr", "successfactors", "dayforce", "greenhouse", "ashby", "other", "workday")  # 填得快的在前；Workday 一打开就要点，还要一家一家隔开
 AWAY = re.compile(r"\d+ 分钟内没有(完成|过真人|点|做完|输入)")
@@ -77,9 +79,9 @@ def waiting(b: board.Board, plan: dict, only: str = "") -> list[dict]:
 def go(jobs: list[dict], run=None, here: bool = True, lanes: int = 1) -> list[str]:
     """lanes 份同时投，返回每家的结果。一个窗口从头到尾没人动，或者他说了停（stop），就放回去并停下；他动过、只是没交成的（网站不收），接着弹下一个。
     here=False：本人不在，弹了验证就跳过、不响铃、不跳窗口。
-    同一家公司，同一时间只有一份在投；同一个招聘系统最多 SAME 份。"""
+    同一家公司，同一时间只有一份在投；同一个招聘系统最多几份，看总管计划.yaml 的“网站限速”，多派的只会占着位置干等。"""
     import apply_jobs  # 它要用到 manager，用的时候才读
-    began = time.time()
+    began, limits = time.time(), manager.load_plan().get("网站限速") or {}
     run = run or (lambda cmd: subprocess.run(cmd, env={**os.environ, person.SESSION: str(began)} if here else None))
     said, resting, asked = [], set(), set()  # asked：这一轮里已经停在“要他答的题”上的公司，别的岗位多半也是那几道题
     todo, busy, gone, mine, told = list(jobs), [], threading.Event(), threading.Lock(), threading.Event()
@@ -96,6 +98,9 @@ def go(jobs: list[dict], run=None, here: bool = True, lanes: int = 1) -> list[st
             gone.set()
             print(f"{why}，先停下。回来了再说“弹”。", flush=True)
 
+    def most(r: dict) -> int:
+        return 1 if r["ats"] in ONE else min(SAME, (limits.get(site_pace.system(r["url"])) or {}).get("同时开几个") or SAME)
+
     def take() -> dict | None:
         """下一个能投的，没有就是 None。剩下的都在等别的几路，或者位置都被占着：过一会儿再看。"""
         while not stop():
@@ -105,16 +110,17 @@ def go(jobs: list[dict], run=None, here: bool = True, lanes: int = 1) -> list[st
             if time.time() < rest["end"]:
                 time.sleep(min(1, AGAIN))
                 continue
-            if not apply_jobs.room("本人点"):
+            if not apply_jobs.room("本人点" if here else "没人看"):
                 full()
                 time.sleep(AGAIN)
                 continue
             with mine:
                 todo[:] = [r for r in todo if r["ats"] not in resting and manager.name_key(r["company"]) not in asked]
-                here_now = {manager.name_key(r["company"]) for r in busy}
+                here_now = set().union(*(manager.employer(r) for r in busy))  # 名字不同、招聘页相同的，投递时也是一份投完才领下一份（one_at_a_time）：不占着这一路干等
                 systems = Counter(r["ats"] for r in busy)
-                for r in todo:
-                    if manager.name_key(r["company"]) not in here_now and systems[r["ats"]] < (1 if r["ats"] in ONE else SAME):
+                slow_first = lanes >= SLOW + 3 and sum(not manager.rehearsed(r) for r in busy) < SLOW
+                for r in sorted(todo, key=manager.rehearsed) if slow_first else todo:
+                    if not manager.employer(r) & here_now and systems[r["ats"]] < most(r):
                         todo.remove(r), busy.append(r)
                         return r
                 if not todo and not busy:

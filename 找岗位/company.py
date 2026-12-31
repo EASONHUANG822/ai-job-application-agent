@@ -468,6 +468,9 @@ def plain_reason(reason: str) -> str:
     """投递 agent 写的原因 → 老板看得懂的一句。"""
     if "人机验证" in reason:
         return "网站要人机验证，程序不能过。先放着，不用你现在管"
+    if "网站拒绝" in reason:  # Oracle 的 403：和“等你点一下”的不是一回事，点了也进不去
+        code = m[0] if (m := re.search(r"（(401|403|429)", reason)) else ""
+        return f"网站拒绝程序访问{code + '）' if code else ''}，点一下也没用，程序不绕过。想投的话用你自己平时的浏览器"
     if "总核对" in reason:
         return "交之前核对出错，没有提交：" + reason.split("没有提交：", 1)[-1][:120]
     return reason[:120] or "没写原因"

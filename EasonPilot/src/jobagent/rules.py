@@ -98,7 +98,9 @@ _ATS = [
     # digits>/, sometimes a brand before it (/RWE/job/…). Every one of the 97 hosts with it was SuccessFactors
     # or not known yet. TalentBrew has more parts (/job/city/title/27595/100620927632), Phenom the number first.
     ("successfactors", r"^https?://[^/?#]+(/[a-z][\w-]*)?/job/[^/?#]+/\d{8,11}/?([?#]|$)|/talentcommunity/apply/\d+|\.jobs2web\.com/|\.jobs\.hr\.cloud\.sap/|"
-                       r"^https?://jobs\.loves\.com/[^?#]*/job/\d+"),
+                       r"^https?://jobs\.loves\.com/[^?#]*/job/\d+|"
+                       # its newer sites: an invitation, /job-invite/623/, that leads on to /job/<title>/623-en_US/
+                       r"^https?://[^/?#]+(/[a-z][\w-]*)?/(job-invite/\d+|job/[^/?#]+/\d{1,11}-(?-i:[a-z]{2}_[A-Z]{2}))/?([?#]|$)"),
     ("icims", r"[?&]icims=1\b|\.jibeapply\.com/"),  # Jibe: iCIMS's career pages on the employer's domain
     ("avature", r"/(?-i:JobDetail|FolderDetail)(/|\?jobId=)"),  # An employer, EA, IBM; Taleo writes jobdetail.ftl
     ("eightfold", r"[?&]ats=eightfold\b"),

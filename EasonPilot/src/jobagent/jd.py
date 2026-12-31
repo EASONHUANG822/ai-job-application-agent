@@ -97,6 +97,27 @@ def _greenhouse(url: str, company: str) -> JobDetail | None:
     return None
 
 
+def greenhouse_gone(url: str, company: str) -> bool:
+    """A posting known by its employer's own page ("…?gh_jid=7982648") that the employer's Greenhouse list doesn't have any more. It has to be the
+    list behind this very site: others on it stand at the same address. False also when no such list is found."""
+    p = urlsplit(url)
+    host = (p.hostname or "").removeprefix("www.")
+    jid, sure = dict(parse_qsl(p.query)).get("gh_jid"), False
+    if not jid or host.endswith("greenhouse.io"):
+        return False
+    for board in _gh_board_guesses(p.netloc, company):
+        try:
+            jobs = http.get_json(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs")["jobs"]
+        except requests.HTTPError as e:
+            if _is_404(e):
+                continue
+            raise
+        if any(str(j["id"]) == jid for j in jobs):
+            return False
+        sure = sure or any((urlsplit(j.get("absolute_url") or "").hostname or "").removeprefix("www.") == host for j in jobs)
+    return sure
+
+
 # ------------------------------------------------------------------ Lever / Ashby
 
 def _slug_name(slug: str) -> str:

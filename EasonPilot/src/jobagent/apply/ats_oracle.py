@@ -44,7 +44,9 @@ QUIET = 5  # seconds the page has to go on saying only "You already applied for 
 _MUST_TICK = "e => e.required || e.getAttribute('aria-required') === 'true' || !!(e.closest('label') && e.closest('label').querySelector('[class*=required]'))"
 _CONSENT = "#consent_prompt_submit:visible"   # Tealium's cookie banner: "Agree and Proceed"
 _BY_EMAIL = re.compile(r"do you want to communicate by e-?mail instead", re.I)  # Greenwood Village South asks for a phone number first
-_REFUSED = "网站拒绝了这次操作（{status}），没有绕过，请手动投"
+# Says that the site turned the program away: "refused this operation ... apply by hand" read like the jobs that only wait for his click, though no
+# click helps here, and the supervisor counted them as faults of ours. "网站拒绝" is what 找岗位/apply_jobs.py and manager.doors go by
+_REFUSED = "网站拒绝程序访问（{status}），没有绕过，只能自己投"
 
 
 _ADDRESS = {"country": "Country", "addressLine1": "Address Line 1", "addressLine2": "Address Line 2", "postalCode": "ZIP Code",

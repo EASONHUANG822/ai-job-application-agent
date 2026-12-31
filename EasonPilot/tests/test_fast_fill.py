@@ -312,6 +312,61 @@ def test_the_choices_of_an_unanswered_question_are_kept(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("*.new"))
     runner.note_choices(["Night?（选项：Yes / No / Maybe）"], [{"label": "Night?", "options": ["Yes", "No", "Maybe"]}])
     assert json.loads((tmp_path / "c.json").read_text())["night?"] == ["Yes", "No", "Maybe"]
+    # a question about the source brings its list along in the text: it was never matched to its box, so nothing was kept (BMO, GE Vernova)
+    runner.note_choices(["How Did You Hear About Us?（没有你指定的来源，列表只有：Select One、Agency、Current Employee）"],
+                        [{"label": "How Did You Hear About Us?", "options": ["Select One", "Agency", "Current Employee"]}])
+    assert json.loads((tmp_path / "c.json").read_text())["how did you hear about us?"] == ["Select One", "Agency", "Current Employee"]
+
+
+NESTED = ("const lists = {'Career Fair': null, 'Job Board': ['Monster', 'Craigslist'], 'Former Associate': null};"
+          "const first = () => { show(Object.keys(lists)); for (const d of pop.children) { const l = lists[d.innerText]; if (l) d.onclick = (e) => { e.stopPropagation(); show(l); }; } };"
+          "q.onclick = first;")
+
+
+def test_the_real_sources_are_kept_when_none_may_be_picked(page, monkeypatch):
+    """700 letters of the names we look for stood in the reason, and its real sources behind them."""
+    monkeypatch.setattr(config, "heard_options", lambda company="": ["Social Media", "Other", "Company Website"])
+    page.set_content(PROMPT % ("How Did You Hear About Us?", NESTED))
+    f = next(f for f in forms.snapshot(page).fields if f["kind"] == "combobox")
+    err = forms._fill_prompt(page, f, "Social Media")
+    assert f["offered"] == ["Career Fair", "Job Board：Monster", "Job Board：Craigslist", "Former Associate"] and pills(page) == []
+    assert err == "列表里没有你指定的选项（看到的选项：Career Fair、Former Associate、Monster、Craigslist）"
+
+
+def test_a_source_that_stops_the_job_leaves_its_list_behind(page, tmp_path, monkeypatch):
+    """The step itself: the box is tried twice, then the job stops, and what the page offers is on file under the question."""
+    monkeypatch.setattr(runner, "CHOICES", tmp_path / "c.json")
+    f = {"id": "h", "kind": "combobox", "label": "How Did You Hear About Us?", "required": True, "options": [], "value": ""}
+    other = {"id": "s", "kind": "combobox", "label": "Shift", "required": True, "options": ["Day"], "value": ""}
+    snap = SimpleNamespace(fields=[f, other], errors=[], uploads=[], has_captcha=False)
+    monkeypatch.setattr(forms, "snapshot", lambda *a, **k: snap)
+    for name in ("load_dropdown_options", "close_list"):
+        monkeypatch.setattr(forms, name, lambda *a, **k: None)
+    for name, says in (("page_signature", "x"), ("all_there", True), ("is_locked", False)):
+        monkeypatch.setattr(forms, name, lambda *a, says=says: says)
+    monkeypatch.setattr(runner, "_called_empty", lambda s: [])
+    monkeypatch.setattr(answers, "plan", lambda fields, *a, **k: answers.Plan(items=[answers.Item(x, "Night", "fact") for x in fields]))
+
+    def put(page, box, it, ctx, row):
+        box["offered"] = ["Career Fair", "Former Associate"] if box is f else None
+        return "列表里没有你指定的选项（看到的选项：…）"
+    monkeypatch.setattr(runner, "_put", put)
+    ctx = runner.ApplyContext.__new__(runner.ApplyContext)
+    ctx.__dict__.update(profile={}, llm=None, answer_cache={}, field_options={}, posting="", letter_sent=None, letter=None, seen=[], corrections={})
+    adapter = SimpleNamespace(root="body", prepare=lambda *a: False, relevant=lambda f: True, filled=lambda f: False, clear_way=lambda *a: None,
+                              leave_out_school=lambda *a: 0, more_files=lambda p: None, resume_read=lambda *a: None)
+    with pytest.raises(runner.Failed, match="How Did You Hear"):
+        runner._fill_step(page, adapter, snap, {"company": "Elm", "title": "T"}, ctx, tmp_path / "r.pdf", [])
+    assert json.loads((tmp_path / "c.json").read_text()) == {"how did you hear about us?": ["Career Fair", "Former Associate"]}
+
+
+def test_the_source_above_an_unanswerable_follow_up_is_kept_too():
+    """"Details" under "Social Media" are Facebook, Twitter and a recruiter's InMail."""
+    fields = [{"label": "Name"}, {"label": "How did you hear about this position?", "options": []}, {"label": "Details", "options": ["Facebook", "Twitter"]}, {"label": "Gender"}]
+    ctx = SimpleNamespace(field_options={("How did you hear about this position?", 0): ["Career Fair", "Job Board", "Social Media"]})
+    asked = ["Details（选项：Direct - LinkedIn Inmail / Facebook / Twitter）"]
+    assert runner._source_above(asked, fields, ctx) == [{"label": "How did you hear about this position?", "options": ["Career Fair", "Job Board", "Social Media"]}]
+    assert runner._source_above(["Gender"], fields, ctx) == [] == runner._source_above(["Name"], fields, ctx)
 
 
 def test_a_pick_that_is_there_already_is_left_alone(monkeypatch):

@@ -76,9 +76,17 @@ _PROFILE_FILES_JS = """async (url) => { const r = await fetch(url, {credentials:
   const near = [...doc.querySelectorAll('a[href], button')].filter((e) => /resume|\\bcv\\b|document|attach|file\\b/i.test(e.textContent + e.getAttribute('href')))
     .map((e) => `${tidy(e.textContent).slice(0, 40)}→${(e.getAttribute('href') || '').split('?')[0].split('/').pop().slice(0, 40)}`);
   return {files: out.map(tidy), near: [...new Set(near)].slice(0, 6)}; }"""
-_BEFORE_NAME = re.compile(r"(?i)^(your |my |current |attached |uploaded )*(resume|cv|curriculum vitae|file|document|attachment|download|view|remove|delete)s?( ?/ ?(resume|cv))?( file)?( name)?(\s*[:*]\s*|\s+)(?=\S)")
+_BEFORE_NAME = re.compile(r"(?i)^(your |my |current |attached |uploaded )*(resume|cv|curriculum vitae|file|document|attachment|download|view|open|preview|remove|delete)s?( ?/ ?(resume|cv))?( file)?( name)?(\s*[:*]\s*|\s+)(?=\S)")
 _FILE_NAME = re.compile(r"(?i)(.{0,150}?[\w)\]]\.(?:pdf|docx?|rtf|txt|odt))(?![\w.])")
 _OTHER_PAPER = re.compile(r"(?i)cover[\W_]*letter|transcript|portfolio|certificat|reference")
+
+
+def _stored_as(name: str, own: str) -> bool:
+    """The name under which the site itself keeps the file `own`: a folder of two letters, the name in small letters, sixteen random signs
+. A capital among them shows that they aren't part of the file's own name."""
+    stem, _, kind = own.lower().rpartition(".")
+    m = re.fullmatch(r"[a-z0-9_-]{2}/" + re.escape(stem) + r"-([\w-]{16})\." + re.escape(kind), name, re.ASCII)
+    return bool(m and re.search(r"[A-Z]", m[1]))
 
 
 def own_skills(data: dict | None) -> list[str]:
@@ -185,11 +193,14 @@ class AvatureForm(Adapter):
             return
         own = ctx.resume_pdf.name
         names = {m[1].strip() for t in (said or {}).get("files") or [] if (m := _FILE_NAME.match(t))}  # not "We accept .pdf and .docx"
-        resumes = {n if n == own else _BEFORE_NAME.sub("", n).strip() for n in names if not _OTHER_PAPER.search(n)}
+        stored = {n for n in names if _stored_as(n, own)}
+        resumes = {n if n == own else own if n in stored else _BEFORE_NAME.sub("", n).strip() for n in names if not _OTHER_PAPER.search(n)}
         if not resumes:
             log.info("   这家没让重新传简历，账号的个人资料页上%s", f"没写存的是哪个文件。页上和文件有关的：{'；'.join(said['near']) or '没有'}" if said is not None else "要重新登录才看得到")
         elif resumes == {own} and not self._went_up_here(page, ctx):
             log.info("   账号里存的也叫 %s，但没有这一版（%s 改过）在这个网站传上去的记录，可能是旧版，不算", own, f"{datetime.fromtimestamp(ctx.resume_pdf.stat().st_mtime):%m-%d %H:%M}")
+        elif resumes == {own} and len(stored) > 1 and not self._account_is_newer(ctx):
+            log.info("   账号里有 %s 份都叫 %s，证明不了每一份都是现在这一版，不算", len(stored), own)
         elif resumes == {own}:
             log.info("   这家没让重新传简历，用的是账号里存的 %s，正是这次该用的", own)
             ctx.qa.append({"label": "CV / Resume（账号个人资料里存的文件）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
@@ -205,6 +216,13 @@ class AvatureForm(Adapter):
             rows = conn.execute("SELECT final_url, answers FROM attempts WHERE status IN ('submitted', 'unconfirmed') AND at >= ?", (since,)).fetchall()
         return any(urlsplit(url or "").hostname == host and any(q.get("kind") == "file" and q.get("value") == "resume" and q.get("basis") != "kept" and not q.get("error") for q in json.loads(said or "[]"))
                    for url, said in rows)
+
+    def _account_is_newer(self, ctx) -> bool:
+        """The program made this account after the resume got its present version: so whatever file of that name is in it is this version. An account
+        that was there before, or was made by somebody else, may hold an older one, and nothing on the page tells them apart."""
+        account = accounts.accounts().get(self.site(ctx).key) or {}
+        return account.get("how") == "程序注册" and ctx.resume_pdf.is_file() and \
+            str(account.get("since") or "") > datetime.fromtimestamp(ctx.resume_pdf.stat().st_mtime).isoformat()
 
     def _yearly_pay(self, page: Page, snap: Snapshot, ctx) -> None:
         """An employer asks for the "Annual Gross Salary Expectation" in a box that keeps only the digits: "$38 per hour" became 38 a year."""

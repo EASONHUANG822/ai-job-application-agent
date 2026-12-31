@@ -130,18 +130,81 @@ _WHOLE_FIRM = re.compile(r"有约束力的条款|条款里写着|“我是真人
 _A_QUESTION = re.compile(r"有必填题答不了|等本人答|列表里没有你指定的选项")
 
 
+# 碰巧的（弹了验证、断网、他不在电脑前），只关这一个岗位的（关了、条件不符），和他自己点一下、做一下就行的（真人勾选框、在线测评）：别的岗位照投
+_BY_CHANCE = re.compile(r"岗位已关闭|不再接受|多半已经关|网站在维护|网断了|限流|额度|hit your|人机验证|真人|在线测评|分钟内没有|先不弹|否决过没有打开|条件不符|硬性|休息到|等本人答|程序出错")
+_AGAIN_AFTER = 3  # 天。程序修好了没人来放，过这么久自己再拿一份去试
+
+
+def _tried_at(trial: str) -> str:
+    """“试填没完成：…”是哪一年哪一刻；没写时间的是空的。"""
+    if not re.match(r"\d\d-\d\d \d\d:\d\d", trial or ""):
+        return ""
+    day = f"{date.today().year}-{trial[:11].replace(' ', 'T')}"
+    return day if day[:10] <= date.today().isoformat() else f"{date.today().year - 1}{day[4:]}"
+
+
+_ITS_OWN_WORDS = re.compile(r"硬性条件不符合：.*?（页面原句：“(.+?)”）")  # final_check.py 写的
+
+
+def says_no(b: board.Board) -> dict[str, dict]:
+    """整家都不收他的：两份都被总核对以“硬性条件不符合”拦下，引的是同一句公司原话，而这句在存的正文里没有，只印在官网页面上（MITRE 一晚上连着
+    三份、Vertiv 八份，都是“不收持 F-1、OPT、CPT 的”）。别的岗位的正文里也看不出来，只能整家先不投。正文里就有的那句是那个岗位自己的条件，不算：
+    汉高两份引的是同一句“2027 或 2028 年毕业的本科生”，它别的岗位投成了五份。后来又投成过一份的也不算。
+    返回：哪一家（employer 的记号）→ 原话 quote、被它拦下的 jobs（编号）、公司名 company。"""
+    plain = lambda s: " ".join(re.findall(r"[a-z0-9]+", (s or "").lower()))  # noqa: E731  一句话两次抄下来，标点和空格会不一样
+    heard, sent, out = {}, {}, {}
+    for r in map(dict, b.rows(board.NEW, board.MANUAL, board.DROPPED, board.DONE)):  # 改成“不投”的也算：那两份就是这样定的
+        if r["status"] == board.DONE:
+            for key in employer(r):
+                sent[key] = max(sent.get(key, ""), r.get("status_at") or "")
+            continue
+        why, at = (r["reason"], r.get("status_at") or "") if r["status"] == board.MANUAL else (r["trial"], _tried_at(r["trial"]))
+        for quote in _ITS_OWN_WORDS.findall(why or ""):
+            if (words := plain(quote)) and words not in plain(r["jd"]):
+                for key in employer(r):
+                    heard.setdefault(key, []).append((words, quote, at, r))
+    for key, said in heard.items():
+        for words, quote, _, r in said:
+            # 前面多半句“Due to the nature of our work, …”的也是同一句
+            same = [x for x in said if x[0] == words or min(len(x[0]), len(words)) >= 40 and (x[0] in words or words in x[0])]
+            if len({x[3]["id"] for x in same}) > 1 and sent.get(key, "") <= max(x[2] for x in same):
+                out[key] = {"quote": quote, "company": r["company"], "jobs": sorted({x[3]["id"] for x in same})}
+                break
+    return out
+
+
+def _stops(b: board.Board) -> dict[str, list[tuple[str, str]]]:
+    """每家最近停在哪里：（时间，报错），先后排好。报错去掉各个岗位不一样的地方（数字、岗位名）；投成了的、试填到底的，报错是空的。"""
+    out: dict[str, list[tuple[str, str]]] = {}
+    for r in map(dict, b.rows(board.NEW, board.MANUAL, board.DONE)):
+        at, why = r.get("status_at") or "", ""
+        if r["status"] != board.DONE and not (why := (r["trial"] if r["status"] == board.NEW else r["reason"]) or ""):
+            continue
+        if r["status"] == board.NEW:
+            at, why = _tried_at(why), why.partition("试填没完成：")[2]
+        if not _BY_CHANCE.search(why):
+            why = re.sub(r"\d+", "#", " ".join(why.replace(r.get("title") or "\n", "").split()))[:120]
+            for key in employer(r):
+                out.setdefault(key, []).append((at, why))
+    return {key: sorted(x) for key, x in out.items()}
+
+
 def stuck(b: board.Board) -> set[str]:
     """这家公司的申请表有个坎要等本人：同一家别的岗位先不去撞，免得白花几分钟和额度。
-    条款、真人勾选框、社保号撞一次就算；答不了的题要两个岗位都停在题上才算。答案补上、trial 清掉以后自动放开。"""
+    条款、真人勾选框、社保号撞一次就算；答不了的题要两个岗位都停在题上才算。答案补上、trial 清掉以后自动放开。
+    别的报错：最近两份停在同一页、报错一模一样，也算；中间投成过一份就不算，过了 _AGAIN_AFTER 天自己再试。
+    公司自己写明不收他这种身份的（says_no）：也算，清掉那几份的 trial 才放开。"""
     n = Counter()
     for r in map(dict, b.rows(board.NEW, board.MANUAL)):
         why = (r["trial"] if r["status"] == board.NEW else r["reason"]) or ""  # trial 清掉了就是答案补好了，等着重投
         n.update(dict.fromkeys(employer(r), 2 if _WHOLE_FIRM.search(why) else int(bool(_A_QUESTION.search(why)))))
-    return {key for key, times in n.items() if times > 1}
+    since = f"{date.today() - timedelta(days=_AGAIN_AFTER)}"
+    twice = {key for key, x in _stops(b).items() if len(x) > 1 and x[-1][1] and x[-1][1] == x[-2][1] and x[-2][0] >= since}
+    return {key for key, times in n.items() if times > 1} | twice | set(says_no(b))
 
 
 def after_maintenance(b: board.Board, now: datetime | None = None, hours: int = 6) -> int:
-    """网站当时在维护、没填成的：过几个小时放回去再投。"""
+    """网站当时在维护、没填成的：过几个小时放回去再投。临时宕机的也一样，3 小时后就再试。同一个岗位一天最多放回两次，和断网的一样。"""
     now, n = now or datetime.now(), 0
     for r in b.rows(board.NEW):
         if "试填没完成：网站在维护" not in (r["trial"] or ""):
@@ -149,7 +212,8 @@ def after_maintenance(b: board.Board, now: datetime | None = None, hours: int = 
         at = datetime.strptime(f"{now.year}-{r['trial'][:11]}", "%Y-%m-%d %H:%M")
         if at > now:  # 去年 12 月的
             at = at.replace(year=now.year - 1)
-        if now - at >= timedelta(hours=3 if r["ats"] == "workday" else hours):  # Workday 是 1 点到 4 点，这段时间它自己先停着（adapters.workday_down）
+        downs = b.conn.execute("SELECT COUNT(*) FROM log WHERE job_id = ? AND instr(reason, ?) > 0 AND at >= ?", (r["id"], "网站在维护", f"{now - timedelta(days=1):%Y-%m-%dT%H:%M:%S}")).fetchone()[0]
+        if downs <= 2 and now - at >= timedelta(hours=3 if r["ats"] == "workday" or "临时宕机" in r["trial"] else hours):  # Workday 是 1 点到 4 点，这段时间它自己先停着（adapters.workday_down）
             b.conn.execute("UPDATE jobs SET trial = '' WHERE id = ?", (r["id"],))
             b.conn.commit()
             n += 1
@@ -259,6 +323,22 @@ def employer(r: dict) -> set[str]:
 
 def already(sent: Sent, r: dict) -> int:
     return max(sent.of(r), int(bool(r["applied_before"])))  # applied_before：本人名单里投过的公司，总表里不一定有那个岗位
+
+
+def sent_there(b: board.Board, r: dict) -> list[tuple[datetime | None, str]]:
+    """这一家（employer：名字不同、招聘页相同的也算）以前投过什么，给填表程序答“以前投过我们公司没有”用：（哪天，岗位名）。
+    只答已经发生的事：正在填的那份不算；同一家同时只领一份（apply_jobs.next_job），所以不会有两份一起填、后交的那份答错。
+    岗位名空着的 = 只能说投过，不往表上写细节：没确认的、本人自己投的又没写哪天的。哪天也不知道的写 None。"""
+    out, here = [], employer(r)
+    for x in b.rows(board.DONE, board.UNSURE, board.BY_HAND):
+        if x["id"] == r["id"] or not here & employer(x):
+            continue
+        at = x["status_at"] or ""
+        if x["status"] == board.DONE:  # 点提交的那次，不是后来改状态的时间
+            at = b.conn.execute("SELECT MIN(at) FROM log WHERE job_id = ? AND new IN (?, ?)", (x["id"], board.DONE, board.UNSURE)).fetchone()[0] or at
+        told = x["status"] == board.DONE or x["status"] == board.BY_HAND and len(at) == 10  # 他投递表里写的那天（sheet.py）
+        out.append((datetime.fromisoformat(at) if at else None, x["title"] if told else ""))
+    return out or ([(None, "")] if r["applied_before"] else [])
 
 
 def worth(r: dict, plan: dict) -> bool:
@@ -478,6 +558,16 @@ def brief(b: board.Board, plan: dict) -> str:
     if near := sorted((r for r in new if r["advice"] == "建议投" and today <= (r["deadline"] or "") <= week), key=lambda r: r["deadline"]):
         out += [f"\n一周内截止、还没投的 {len(near)} 个："] + [f"- {r['deadline']} {r['company']} — {r['title']}（{r['id']}）"
                 + ("，只能自己投 " + r["url"] if board.how_to_apply(r["ats"], r["url"]) == "manual" else "") for r in near]
+    closed = []  # 一家有几个记号（公司名、招聘页），各自抄下来的原话可能长短不一：被拦的是同几份的，只列一次
+    for key, x in sorted(says_no(b).items(), key=lambda kx: -len(kx[1]["jobs"])):
+        if one := next((c for c in closed if set(x["jobs"]) <= set(c[0]["jobs"])), None):
+            one[1].add(key)
+        else:
+            closed.append((x, {key}))
+    if closed:
+        out += [f"\n公司自己写明不收、整家先不投的 {len(closed)} 家："] + [
+            f"- {x['company']}：“{x['quote'][:200]}”（{len(x['jobs'])} 份被这句拦下，还有 {sum(bool(keys & set(employer(dict(r)))) and r['id'] not in x['jobs'] for r in new)} 个没投的跟着停）"
+            for x, keys in closed]
     if mail := sorted((HERE / "邮件汇报").glob("????-??-??.md")):  # mail_report.py 每天写的
         text = mail[-1].read_text(encoding="utf-8")
         out += [f"\n每日汇报（{mail[-1].stem}）：{text.splitlines()[2]}"]

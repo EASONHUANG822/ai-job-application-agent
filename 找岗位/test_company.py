@@ -215,6 +215,23 @@ def test_page_takes_words_only_from_itself(co, web):
     assert json.loads(web("/room/data")[1])["chat"][0]["text"] == "你好"
 
 
+def test_a_site_that_refuses_the_program_is_no_click_of_his():
+    """Oracle 回 403 的，和“等你点一下”的分开写：点了也进不去，督办不算成要改的，导师也不用看。原来那几处照旧认得它。"""
+    import apply_jobs
+    import flow
+    from jobagent.apply import ats_oracle, runner
+    said = ats_oracle._REFUSED.format(status=403)
+    assert said == "网站拒绝程序访问（403），没有绕过，只能自己投"
+    assert not flow.HUMAN.search(said) and flow.HUMAN.search(runner.NEEDS_PERSON)
+    assert flow.NOT_OURS.search(said) and apply_jobs.REFUSED.search(said) and apply_jobs.ONLY_PERSON.search(said)
+    assert mentor.problems(said, "https://x.fa.us2.oraclecloud.com/hcmUI/1") == [("限制：拒绝程序访问", "网站拒绝程序访问")]
+    assert mentor.problems("遇到人机验证，请手动投", "") == [("限制：人机验证", "人机验证或要登录的网站")]
+    assert company.plain_reason(said).startswith("网站拒绝程序访问（403），点一下也没用")
+    assert company.plain_reason("网站拒绝了这次操作（403），没有绕过，请手动投") == company.plain_reason(said)   # 以前记下的五十几个
+    assert company.plain_reason("网站拒绝访问（不会尝试绕过），请手动投").startswith("网站拒绝程序访问，点一下也没用")
+    assert "人机验证" in company.plain_reason("遇到人机验证或网站拒绝自动访问（不会尝试绕过），请手动投")
+
+
 def test_answering_the_mentor_hands_it_back_to_claude(co, web, cases):  # noqa: F811
     n = waiting(cases)
     assert [x["text"] for x in company.page_data()["need"]] == ["同意录音吗？"]

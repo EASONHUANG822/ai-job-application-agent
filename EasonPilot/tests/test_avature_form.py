@@ -1,4 +1,6 @@
 """Avature's application pages (ats_avature_form.py), as small local pages with a made-up applicant. No network."""
+import os
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -859,6 +861,47 @@ def test_the_resume_the_account_holds_is_noted_only_by_its_name(site, tmp_path, 
 @pytest.mark.parametrize("profile", ["<p>Resume_Alex_AIE.pdf</p>", "<p>Old_Resume_Alex_SDE.pdf</p>", HELD + "<p>Resume_Alex_AIE.docx</p>"])
 def test_another_resume_in_the_account_stops(site, tmp_path, profile):
     page, a, ctx = site(SECOND, {"ApplicationAdditionalQuestions": wizard(NAME, after="Success"), "Profile": profile}, resume_pdf=tmp_path / "Resume_Alex_SDE.pdf")
+    with pytest.raises(Failed, match="该用 Resume_Alex_SDE.pdf"):
+        a.check(page, forms.snapshot(page, None), ctx)
+    assert not ctx.qa
+
+
+TWICE = ("<button title='Open Resume_Alex_SDE.pdf'>Open Resume_Alex_SDE.pdf</button><button>Preview Resume_Alex_SDE.pdf</button><span>Resume_Alex_SDE.pdf</span>"
+         "<input type=hidden value='aq/resume_alex_sde-wdhDKSf8Oxa8lDjh.pdf'><input type=hidden value='dz/resume_alex_sde-8A-LCRQQ6INJBMNg.pdf'>")
+ONCE = TWICE.replace("dz/resume_alex_sde-8A-LCRQQ6INJBMNg.pdf", "")
+
+
+@pytest.mark.parametrize("profile, how, made, noted", [
+    (ONCE, "", 0, 1),                      # one file: which version it is, _went_up_here says
+    (TWICE, "程序注册", 1, 1),              # the account is younger than this version of the resume, and so is everything in it
+    (TWICE, "程序注册", -1, 0),             # one of the two may be the old version
+    (TWICE, "网站说已经注册过", 1, 0), (TWICE, "登录成功", 1, 0), (TWICE, "", 0, 0)])  # somebody else may have uploaded there earlier
+def test_the_sites_own_names_for_the_file_are_that_file(site, tmp_path, profile, how, made, noted):
+    """"Open …" and "Preview …" are the words on its buttons, aq/… and dz/… the names it keeps the file under, one for each of the two
+    boxes the first application uploaded it to."""
+    pdf = tmp_path / "Resume_Alex_SDE.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    page, a, ctx = site(SECOND, {"ApplicationAdditionalQuestions": wizard(NAME, after="Success"), "Profile": profile}, resume_pdf=pdf)
+    if how:
+        accounts.remember(a.site(ctx), ADDRESS, how)
+        at = datetime.fromisoformat(accounts.accounts()[a.site(ctx).key]["since"]).timestamp() - made * 3600
+        os.utime(pdf, (at, at))
+    a.check(page, forms.snapshot(page, None), ctx)
+    assert [(q["kind"], q["value"], q["basis"]) for q in ctx.qa] == [("file", "resume", "kept")] * noted
+
+
+@pytest.mark.parametrize("name, same", [
+    ("aq/resume_alex_sde-wdhDKSf8Oxa8lDjh.pdf", True), ("dz/resume_alex_sde-8A-LCRQQ6INJBMNg.pdf", True),
+    ("aq/resume_alex_sde_data_science-wdhDKSf8Oxa8lDjh.pdf", False), ("aq/resume_alex-wdhDKSf8Oxa8lDjh.pdf", False), ("aq/resume_alex_sde-wdhDKSf8Oxa8lDjh.docx", False),
+    ("aq/resume_alex_sde-data_engineering.pdf", False), ("aq/resume_alex_sde-data-engineerin2.pdf", False),  # words, not random signs
+    ("resume_alex_sde-wdhDKSf8Oxa8lDjh.pdf", False), ("Resume_Alex_SDE.pdf", False), ("aq/resume_alex_sde-v2.pdf", False)])
+def test_which_stored_names_are_this_resume(name, same):
+    assert ats_avature_form._stored_as(name, "Resume_Alex_SDE.pdf") is same
+
+
+@pytest.mark.parametrize("other", ["<p>Open Resume_Alex_AIE.pdf</p>", "<input type=hidden value='dz/resume_alex_aie-8A-LCRQQ6INJBMNg.pdf'>", "<p>Old Resume_Alex_SDE.pdf</p>"])
+def test_the_name_of_another_resume_among_them_stops(site, tmp_path, other):
+    page, a, ctx = site(SECOND, {"ApplicationAdditionalQuestions": wizard(NAME, after="Success"), "Profile": TWICE + other}, resume_pdf=tmp_path / "Resume_Alex_SDE.pdf")
     with pytest.raises(Failed, match="该用 Resume_Alex_SDE.pdf"):
         a.check(page, forms.snapshot(page, None), ctx)
     assert not ctx.qa

@@ -8,7 +8,7 @@ import time
 
 from playwright.sync_api import Page
 
-from .adapters import Failed, Stalled, entry_problems, resume_targets, settle
+from .adapters import Failed, Stalled, entry_dates_off, entry_problems, resume_targets, settle
 from .ats_tidy import TidyAdapter
 from .forms import Snapshot
 
@@ -58,7 +58,10 @@ _REBUILD_JS = "async (want) => { " + _PARTS_JS + r"""
   return '';
 }"""
 _DATES_JS = r"""() => [...document.querySelectorAll('.p-input-wrapper')].filter((w) => w.querySelector('.p-calendar')).map((w) => w.querySelector('input'))
-  .filter((e) => e && e.getClientRects().length && !e.disabled && !e.readOnly && !e.dataset.jaDate).map((e, i) => {
+  .filter((e) => e && e.getClientRects().length && !e.disabled && !e.readOnly && !e.dataset.jaDate).map((e) => {
+    // a number no box had before: rows added later were counted from 0 again, and the first job's box, which had that number still, got the
+    // third one's date (Manhattan Construction starts with two empty rows, 2026-12-31)
+    const i = window.jaWhen = (window.jaWhen || 0) + 1;
     e.setAttribute('data-ja-when', i);
     return [i, e.value, (e.id.match(/^\$resume-field_(\d+)_\d+_(\d+)/) || []).slice(1).join(' ') || `own ${i}`]; })"""
 _HOW = re.compile(r"(?i)\b((?:mm|dd|yyyy)(?:/(?:mm|dd|yyyy)){1,2})\b")
@@ -193,4 +196,4 @@ class Cornerstone(TidyAdapter):
         want, names = resume_targets(ctx), {"work": "工作经历", "edu": "教育经历"}
         problems = [f"{names[k]}有 {n} 段（简历上有 {want[k]} 段）" for k, n, _ in page.evaluate(_COUNT_JS) if want.get(k) and n != want[k]]
         undated = [f["label"] for f in snap.fields if re.match(r"Work Experience \d+ — Start Date$", f.get("label") or "") and not f.get("value")]
-        return problems + entry_problems(snap, ctx) + ([f"这些经历字段是空的：{'；'.join(undated)}"] if undated else []) + super().check(page, snap, ctx)
+        return problems + entry_problems(snap, ctx) + entry_dates_off(snap, ctx) + ([f"这些经历字段是空的：{'；'.join(undated)}"] if undated else []) + super().check(page, snap, ctx)

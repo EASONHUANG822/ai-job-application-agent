@@ -1388,10 +1388,57 @@ def _without_offer_items(text: str, beside: str = "") -> str:
     return text if left != text and _SIGNED_ALREADY.search(_SIGNS_SOMETHING_ELSE.sub(" ", f"{left}\n{beside}")) else left
 
 
+# Sargent & Lundy: "I hereby authorize, without reservation, any … school or university (public or private), … employer … to furnish any and all
+# background information … requested by the Company. I release all such persons and/or entities of any and all claims relating to and liability arising
+# from the provision of this information." The release he said yes to (`release_for_background_checks`), but who "such persons" are and what "this
+# information" is stands in the sentence before it. So both are read, each as a whole and in these words only: a doctor among the givers, a drug test,
+# an injury, a credit report or "any claims of any kind" is a word that isn't here, and stops as before
+_WHO_GIVES = (r"(?:any|all|each|every|and|or|of|the|my|other|such|local|state|federal|county|city|government(?:al)?|public|private|law|enforcement|agency|agencies|administrators?|"
+              r"institutions?|schools?|colleges?|university|universities|information|service|bureaus?|employers?|insurance|company|companies|persons?|individuals?|entity|entities|"
+              r"organi[sz]ations?|corporations?|firms?|references?|former|previous|past|prior|present|current|educational|academic)")
+_WHAT_THEY_GIVE = r"(?:background|employment|educational|education|academic|work|school)"
+_GIVEN_AS = r"(?:information|records?|history|transcripts?)"
+_LETS_THEM_TELL = re.compile(
+    rf"(?i)\W*(?:(?:to this end|accordingly|therefore|in this connection),? )?i (?:(?:hereby|also|further|voluntarily|expressly),? )*authori[sz]e,? (?:without reservation,? )?"
+    rf"(?:{_WHO_GIVES}\b[\s,/()-]+)+to (?:(?:furnish|provide|release|disclose|give|supply|and|or) )+(?:the company (?:with )?)?(?:(?:any|all|and|or|my|the|of) )*"
+    rf"{_WHAT_THEY_GIVE}\b(?:[\s,/]+(?:and|or|{_WHAT_THEY_GIVE})\b)* {_GIVEN_AS}\b(?:[\s,/]+(?:and|or|{_GIVEN_AS})\b)*"
+    rf"(?: \((?:including|such as),?(?: but not limited to,?)?(?:[\s,/]+(?:and|or|driving|motor vehicle|{_WHAT_THEY_GIVE}|{_GIVEN_AS})\b)+\))?"
+    r"(?: (?:about|concerning|regarding) me)?(?: (?:requested by|to) the company)?\W*")
+_RELEASES_THEM = re.compile(
+    r"(?i)(?<=[.\s])(?P<all>i\s+(?:(?:hereby|also|further),?\s+)*release\s+(?:the\s+company\s+and\s+)?(?:(?:any|all|of|and)\s+)*(?:such|these|those|said)\s+"
+    r"(?:persons?|people|individuals?|entity|entities|organi[sz]ations?|institutions?|agency|agencies|employers?|schools?|parties|sources)\b"
+    r"(?:[\s,/]+(?:and|or|persons?|people|individuals?|entity|entities|organi[sz]ations?|institutions?|agency|agencies|employers?|schools?|parties|sources|the\s+company)\b)*\s+(?:of|from)\s+"
+    r"(?:(?:any|all|and|or)\s+)*(?:claims?|liabilit(?:y|ies)|damages)\b(?:[\s,/]+(?:and|or|any|all|claims?|liabilit(?:y|ies)|damages|relating\s+to|related\s+to|arising\s+(?:from|out\s+of)|resulting\s+from|for)\b)*\s+"
+    r"(?:the\s+)?(?:provision|providing|furnishing|supplying|disclosure|release)\s+(?:of\s+)?(?:this|such|said)\s+(?:background\s+)?information(?:\s+to\s+the\s+company)?\.)(?=\s|$)")
+# ... and nothing behind it takes it further: "This release also covers …", "It includes medical records"
+_TAKES_IT_FURTHER = re.compile(r"(?i)\s*\W*(?:this|that|these|those|such|said|it|they|the (?:foregoing|above|same)|including|and|or|in addition|also|further(?:more)?)\b")
+_THAT_RELEASE = re.compile(r"(?i)\b(?:this|that|such|said|the|my|foregoing|above|aforementioned) (?:\w+ )?(?:releases?|waivers?|discharge)\b")
+# ... nor does the paragraph speak of anything else such people could tell, or say anywhere what "information" is meant to include: "Information includes
+# the results of any drug test." may stand before the two sentences, or behind them
+_NOT_ONLY_RECORDS = re.compile(r"(?i)\b(?:medical|medicine|health (?:records?|information|history|conditions?)|physicals?|examinations?|drugs?|alcohol|laborator\w+|tests?|tested|testing|credit|"
+                               r"consumer reports?|injur\w+|accidents?|workers\W{0,2}s? compensation|genetic|biometric|disabilit\w+|released|waived|discharged|give up|gives up)\b")
+_SAYS_WHAT_INFORMATION_IS = re.compile(r"(?i)\binformation\b[\"”'’)]*\s+(?:(?:shall|will|may|also|here|as used \w+)\s+)*(?:means?|includes?|refers?|covers?|extends?)\b")
+
+
+def _without_info_release(text: str) -> str:
+    """The text with such a release blanked out; everything else stays where it was."""
+    if not (config.profile().get("agreements") or {}).get("release_for_background_checks"):
+        return text
+    for m in _RELEASES_THEM.finditer(text):
+        # the sentence before it, from the full stop or the blank line in front. A colon or a new line is no end: what stands there may belong to it
+        before = " ".join(re.split(r"(?<=[.!?])\s+|\n[^\S\n]*\n", text[:m.start()].strip())[-1].split())
+        rest, near = text[:m.start()] + " " + text[m.end():], text[max(0, m.start() - 1500):m.start()] + " " + text[m.end():m.end() + 600]
+        if _LETS_THEM_TELL.fullmatch(before) and not _TAKES_IT_FURTHER.match(text, m.end()) and not _THAT_RELEASE.search(rest) \
+                and not _SAYS_WHAT_INFORMATION_IS.search(rest) and not _NOT_ONLY_RECORDS.search(near):
+            text = text[:m.start("all")] + " " * len(m["all"]) + text[m.end("all"):]
+    return text
+
+
 def _open_part(text: str, beside: str = "") -> re.Match | None:
     """The first binding part of a text that the applicant's general yes doesn't cover."""
     text = _without_offer_items(_US_OFFICE.sub("US   ", text), beside)
-    return next((m for m in _BINDS.finditer(text) if not settled(_sentence_at(text, m))), None) or _worse_beside(text)
+    left = _without_info_release(text)  # not for what stands beside an arbitration agreement: that is read whole
+    return next((m for m in _BINDS.finditer(left) if not settled(_sentence_at(left, m))), None) or _worse_beside(text)
 
 
 def binding_part(f: dict) -> str:
@@ -1453,7 +1500,7 @@ def binding_sentences(text: str) -> list[str]:
     Whole, however long: cut at 300 characters, one that goes on to arbitration after them read like the one agreed to."""
     out, asked = [], False
     text = re.sub(r"(?<![.!?;\n])[ \t]*\n+(?=[a-z])", " ", _without_offer_items(_US_OFFICE.sub("US   ", text or "")))  # a sentence broken over two lines, or a list after "I agree:"
-    for s in re.split(r"(?<=[.!?;:])\s+(?![a-z(\"“])|(?<=[a-z]\.)(?=[A-Z])|\n+", text):
+    for s in re.split(r"(?<=[.!?;:])\s+(?![a-z(\"“])|(?<=[a-z]\.)(?=[A-Z])|\n+", _without_info_release(text)):
         s = " ".join(s.split())
         asks = re.search(r"\?\W*(\(?required\)?)?\W*$", s) or re.match(r"(?i)\W*(are|do|does|did|have|has|is|will|would|if yes)\b", s)
         if asked and _SAYS_WHAT_IT_IS.match(s):
@@ -2216,18 +2263,30 @@ _WINDOW = re.compile(r"(?:past|last) (\d+|one|two|three|six|twelve) (day|month|y
 _NUMBER = {"one": 1, "two": 2, "three": 3, "six": 6, "twelve": 12}
 
 
+# What the caller knows besides applications.csv, by history.company_key: when (None: no day on record) and for which job ("": not to be told, e.g.
+# sent, but never confirmed). 找岗位/apply_jobs.py puts its board here before each job. applications.csv has only what was confirmed, by the name it was
+# sent under: "Acme Electronics" had none after "Acme", nor had an employer the applicant wrote to himself
+also_sent: dict[str, list[tuple[datetime | None, str]]] = {}
+
+
+def _known_elsewhere(company: str) -> list[tuple[datetime | None, str]]:
+    from .. import history
+    return also_sent.get(history.company_key(company), [])
+
+
 def applied_before(company: str, label: str, profile: dict | None = None) -> bool:
-    """Has an application to this company gone out (applications.csv, or hold_companies: applied outside the agent),
+    """Has an application to this company gone out (applications.csv, `also_sent`, or hold_companies: applied outside the agent),
     within the window the question names ("within the past 6 months")?"""
     from datetime import datetime, timedelta
     from .. import history
     if history.company_key(company) in [history.company_key(c) for c in (config.settings().get("applying") or {}).get("hold_companies") or []]:
         return True
-    sent = history.submitted_to(config.APPLICATIONS_CSV, company)
+    sent = history.submitted_to(config.APPLICATIONS_CSV, company) + [t for t, _ in _known_elsewhere(company)]
     if (m := _WINDOW.search(norm(label))):
         n = int(_NUMBER.get(m.group(1), m.group(1)))
-        cutoff = datetime.now() - timedelta(days=n * {"day": 1, "month": 31, "year": 366}[m.group(2)])
-        sent = [t for t in sent if t >= cutoff]
+        window = timedelta(days=n * {"day": 1, "month": 31, "year": 366}[m.group(2)])
+        # without a day it is one of this season's: true of half a year, nobody knows for 30 days
+        sent = [t for t in sent if (window.days > 180 if t is None else t >= datetime.now() - window)]
     return bool(sent)
 
 
@@ -2536,7 +2595,10 @@ def applied_note(company: str, room: int = 0) -> str:
     """What has gone out to this company before, for the last check and for "If yes, please explain": "December 26, 2026: Data Intern".
     With `room`, only the latest that fit into so many letters."""
     from .. import history
-    said = [f"{t:%B} {t.day}, {t.year}: {title}" for t, title in history.sent_to(config.APPLICATIONS_CSV, company)[-5:]]
+    both = history.sent_to(config.APPLICATIONS_CSV, company) + [(t, title) for t, title in _known_elsewhere(company) if t and title]
+    # the same one stands in both, "Intern - Summer 2027" here and "Intern (Summer 2027)" there
+    once = {(f"{t:%B} {t.day}, {t.year}", " ".join(re.findall(r"\w+", title.lower()))): (t, title) for t, title in sorted(both)}
+    said = [f"{day}: {title}" for (day, _), (_, title) in list(once.items())[-5:]]
     while room and len("; ".join(said)) > room:
         said.pop(0)
     return "; ".join(said)

@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS talk (n INTEGER PRIMARY KEY AUTOINCREMENT, case_n INT
 # 不用讨论的：不绕过人机验证，也不自动注册 Workday 以外的账号
 # 要他动手的事，不是一句话能答的，督办用来查。
 HANDS_ON = re.compile(r"人机验证|真人|机器人|CAPTCHA|窗口|手动|登录|注册|点击|点一下|打开.{0,20}页面", re.I)
-_LIMIT = re.compile(r"人机验证|拒绝自动访问|需要登录/注册账号|已有验证码框")
+_LIMIT = re.compile(r"人机验证|拒绝自动访问|拒绝程序访问|需要登录/注册账号|已有验证码框")
 # 按招聘系统归类：同一个系统的页面长得一样，修好一个就都好了
 VENDORS = {"ultipro": "UKG", "ukg.net": "UKG", "adp.com": "ADP", "dayforcehcm": "Dayforce", "paylocity": "Paylocity", "jobvite": "Jobvite", "avature": "Avature",
            "taleo": "Taleo", "successfactors": "SuccessFactors", "applytojob": "JazzHR", "bamboohr": "BambooHR", "breezy": "Breezy", "rippling": "Rippling",
@@ -176,7 +176,8 @@ def problems(reason: str, url: str) -> list[tuple[str, str]]:
     reason = re.sub(r"（[^（）]*(answers\.yaml|可能需要先登录)[^（）]*）", "", reason or "").strip()
     head, _, rest = reason.partition("：")
     if _LIMIT.search(reason):
-        return [("限制：" + _LIMIT.search(reason).group(0), "人机验证或要登录的网站")]
+        why = _LIMIT.search(reason).group(0)
+        return [("限制：" + why, "网站拒绝程序访问" if why == "拒绝程序访问" else "人机验证或要登录的网站")]
     if head in ("有必填题答不了", "这些必填项没填上", "必填项填写失败", "需要开放式回答（题目要求不用 AI 写，需要你自己写）"):
         out = []
         for q in rest.split("；"):

@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright
 
 from jobagent import config, rules
 from jobagent.apply import answers, ats_applicantpro, ats_clearcompany, forms, runner
-from jobagent.apply.adapters import Blocked, Failed, Stalled, adapter_for
+from jobagent.apply.adapters import Blocked, Failed, Skip, Stalled, adapter_for
 from jobagent.apply.ats_applicantpro import ApplicantPro
 from jobagent.apply.ats_clearcompany import ClearCompany, sign_in_link
 from jobagent.apply.ats_paycor import Paycor
@@ -299,6 +299,38 @@ def test_pinpoint_names(page):
     snap = at(page, Pinpoint(), "https://acme.pinpointhq.com/x", PINPOINT.format(phone=""))
     assert named(snap, "at least 18")["options"] == ["Yes", "No"] and named(snap, "at least 18")["required"]
     assert named(snap, "State")["required"]
+
+
+@pytest.mark.parametrize("words, closed", [
+    ("Financial Rotational Intern - Summer 2027\nDate: Dec 16, 2026\nThank you for your interest. This job is currently unposted.", True),  # An employer
+    ("Search by location\nYou can\u2019t view this job because it\u2019s not available at this time.", True),  # An employer
+    ("Data Intern\nApply now\nThis job is currently posted in two places. Remote work is not available at this time.", False),
+    ("Data Intern\nApply now\nIf you can't view this job description, call us. Housing is not available.", False)])
+def test_successfactors_on_an_employers_own_address_says_the_job_is_gone(page, words, closed):
+    a = adapter_for("successfactors")
+    page.set_content("".join(f"<p>{w}</p>" for w in words.split("\n")))
+    assert a.is_closed(forms.snapshot(page, None)) is closed
+
+
+GONE = "0b1c7a52-1111-4222-8333-944455556666"
+
+
+@pytest.mark.parametrize("there, listed, closed", [
+    ("https://acme.pinpointhq.com/", [], True), ("https://acme.pinpointhq.com/en", [{"path": "/en/postings/other"}], True),  # Frazil, Portnox
+    ("https://acme.pinpointhq.com/", [{"path": f"/en/postings/{GONE}"}], False),  # still open: something else is wrong
+    ("https://acme.pinpointhq.com/", [{"url": f"https://acme.pinpointhq.com/en/postings/{GONE}"}], False),
+    ("https://acme.pinpointhq.com/", None, False), ("https://acme.pinpointhq.com/", "error", False),  # nobody knows
+    ("https://careers.acme.com/", [], False), ("https://acme.pinpointhq.com/users/sign_in", [], False)])
+def test_pinpoint_posting_that_was_taken_down(monkeypatch, there, listed, closed):
+    def get_json(url, **kw):
+        assert url == "https://acme.pinpointhq.com/postings.json"
+        if listed == "error":
+            raise TimeoutError
+        return {"data": listed}
+    monkeypatch.setattr("jobagent.http.get_json", get_json)
+    row = {"url": f"https://acme.pinpointhq.com/en/postings/{GONE}?ats=pinpointhq"}
+    with pytest.raises(Skip if closed else Blocked, match="已关闭" if closed else "请手动看一下"):
+        Pinpoint().form_url(SimpleNamespace(url=there), row)
 
 
 def test_pinpoint_phone_typed_twice_is_put_right(page):

@@ -199,6 +199,41 @@ def test_a_form_that_needs_references_goes_to_the_applicant():
     assert not left("Please provide your start date; I authorize you to call my references") and not left("What is your preferred reference number?")
 
 
+SAID = "没填完，没有提交：总核对 agent 发现问题，没有提交："
+CITIZEN = "硬性条件不符合：该职位因安全许可要求必须是美国公民，而申请人是中国籍F-1学生，不满足。（页面原句：“This position requires U.S. citizenship.”）"
+MIAMI = "职位硬性要求不符：招聘信息写明候选人必须常住迈阿密且不接受搬迁，而申请人现居圣路易斯。"
+
+
+@pytest.mark.parametrize("why, unfit", [
+    (SAID + CITIZEN, True), (SAID + MIAMI, True), (SAID + CITIZEN + "；" + CITIZEN, True), (SAID + "总核对 agent 发现问题，没有提交：" + MIAMI, True),
+    (SAID + "职位要求写明必须持有有效驾照（Valid driver's license required），而申请人没有驾照，不符合这项硬性要求。", True),
+    (SAID + "页面职位标题写明这是 2027 年 1 月至 6 月的全职实习，而申请人只能在 5 月中旬至 8 月下旬工作，时间明显不符。", True),
+    # 填错了的、夹着一条填错的，照旧算
+    (SAID + MIAMI + "；推荐人一栏填的是申请人本人的姓名，应清空。", False),
+    (SAID + "硕士的 Field of Study 选成了“Business and Social Skills”，与实际专业 Business Analytics 不符。", False),
+    (SAID + "“What is your preferred schedule?”漏勾 Part-Time，而该职位是每周 20 小时的兼职，与岗位要求不符。", False),
+    (SAID + "成绩单问题答了“Yes”，但上传文件只有简历，与事实不符，而且职位要求申请时必须上传成绩单。", False),
+    (SAID + "没有看到上传了简历", False), ("没填完，没有提交：有必填题答不了：是否满足硬性要求", False), ("", False)])
+def test_what_the_last_check_says_about_the_job_not_the_form(why, unfit):
+    assert apply_jobs.not_for_him(why) is unfit
+
+
+def test_jobs_he_does_not_qualify_for_dont_stop_the_batch(b, monkeypatch):  # noqa: F811
+    """总核对说要公民、要常住本地的：程序没坏，不算进“连着 6 份没填完”；但也不能替真的没填完的断开连续。"""
+    from jobagent.apply.runner import Outcome
+    whys = {f"co{k}": "总核对 agent 发现问题，没有提交：" + (CITIZEN if k % 2 else MIAMI) for k in range(8)}
+    for n in whys:
+        job(b, n)
+    monkeypatch.setattr(apply_jobs.runner, "run_apply", lambda db, mode, ids=None, **kw: [(r := db.get(ids[0]), Outcome("blocked", whys[r["company"]], [], [], "u"))])
+    assert apply_jobs.run("submit", 99) == 8 and b.counts()[board.NEW] == 8
+    whys |= {f"bad{k}": "网页一直在重画这一页，没有填完" if k % 2 == 0 else "总核对 agent 发现问题，没有提交：" + CITIZEN for k in range(14)}
+    for n in list(whys)[8:]:
+        job(b, n)
+    stopped = []
+    apply_jobs.run("submit", 99, stopped=stopped)
+    assert "连续 6 份" in stopped[0] and b.counts()[board.QUEUED] >= 1
+
+
 def test_six_unfinished_in_a_row_stop_the_batch(b, monkeypatch):  # noqa: F811
     """连着 6 份都没填完，多半是程序坏了：停下，免得把剩下的好岗位都记成没填完。"""
     names, calls = [f"co{k}" for k in range(8)], []
@@ -458,6 +493,82 @@ def test_a_firm_that_stopped_us_is_not_tried_again_with_its_other_jobs():
     assert {manager.name_key(x) for x in ("INITECH", "Compass", "Hawaii")} <= got and not {manager.name_key(x) for x in ("Once", "Ferrara", "Done")} & got
 
 
+@pytest.mark.parametrize("stops, held", [
+    (["页面上没有找到申请表", "页面上没有找到申请表"], True), (["提交前总核对没通过：Start Year 2026", "提交前总核对没通过：Start Year 2022"], True),  # 只差数字
+    (["页面上没有找到申请表"], False), (["页面上没有找到申请表", "点了下一步但一直停在同一页"], False),
+    (["页面上没有找到申请表", None, "页面上没有找到申请表"], False), (["页面上没有找到申请表", "页面上没有找到申请表", None], False),  # None：投成了
+    (["页面上没有找到申请表", "提交时出现人机验证", "页面上没有找到申请表"], True),  # 碰巧的不算，也不断开
+    (["岗位已关闭或不再接受申请"] * 2, False), (["网站在维护，过几个小时程序自己再试"] * 2, False), (["总核对 agent 发现问题，没有提交：职位硬性要求不符"] * 2, False)])
+def test_two_in_a_row_at_the_same_place_hold_the_rest_of_the_firm(b, stops, held):  # noqa: F811
+    """同一家连着两份停在同一页、同一个报错：别的岗位先不投。清掉 trial 就放开。"""
+    from datetime import datetime, timedelta
+    for k, why in enumerate(stops):
+        at = datetime.now() - timedelta(hours=9 - k)
+        jid = put(b, f"x{k}", company="Acme", title=f"Risk Intern {'abc'[k]}", status=board.NEW if why else board.DONE, trial=f"{at:%m-%d %H:%M} 试填没完成：{why}" if why else "")
+        b.conn.execute("UPDATE jobs SET status_at = ? WHERE id = ?", (f"{at:%Y-%m-%dT%H:%M:%S}", jid))
+    more, free = put(b, "x9", company="Acme"), put(b, "free")
+    plan = {**PLAN, "同一家公司一共最多": 5}
+    assert {r["id"] for r in manager.pick(b, plan, 9)} == ({free} if held else {more, free})
+    b.conn.execute("UPDATE jobs SET trial = '' WHERE id != ?", (more,))
+    assert not manager.stuck(b)
+
+
+NOBODY = "Elm Labs does not sponsor or hire candidates who require sponsorship in any form, including those that have OPT or CPT status."
+STOPPED = "{} 试填没完成：总核对 agent 发现问题，没有提交：硬性条件不符合：公司不收持 CPT 的人。（页面原句：“{}”）"
+
+
+@pytest.mark.parametrize("first, second, jd, held", [
+    (NOBODY, NOBODY.replace("OPT or", "OPT  or"), "", True), (NOBODY, "Due to the nature of our work, " + NOBODY, "", True),
+    (NOBODY, "Must be a U.S. citizen.", "", False),                                   # 引的话不一样：各管各的
+    ("Must be a U.S. citizen.", "Must be a U.S. citizen. Must live in Ohio.", "", False),   # 短的一句包在另一句里，不算同一句
+    (NOBODY, NOBODY, f"About us. {NOBODY} Apply now.", False)])                       # 正文里就有：那两个岗位自己的条件，别的岗位照它自己的正文判
+def test_a_firm_that_says_it_takes_nobody_like_him_is_left_alone(b, monkeypatch, first, second, jd, held):  # noqa: F811
+    """MITRE：三份连着被同一句公司原话拦下，那句只印在官网上，存的正文里没有。其余的先不投，汇报里写出来；改成“不投”的那两份也算数。"""
+    monkeypatch.setattr("panel.running", lambda: [])
+    a = put(b, "a", company="Elm Labs", trial=STOPPED.format("12-29 03:54", first), jd=jd)
+    c = put(b, "c", company="Elm Labs", trial=STOPPED.format("12-30 23:28", second), jd=jd, status=board.DROPPED)
+    more, free = put(b, "more", company="Elm Labs", jd="Work with data."), put(b, "free")
+    plan = {**PLAN, "同一家公司一共最多": 5}
+    assert {r["id"] for r in manager.pick(b, plan, 9)} == ({free} if held else {more, free})
+    told = manager.brief(b, PLAN)
+    assert ("整家先不投的 1 家" in told and "2 份被这句拦下，还有 1 个没投的跟着停" in told and "Elm Labs does not sponsor" in told) if held else "整家先不投" not in told
+    if held:
+        assert {x["jobs"] == sorted([a, c]) for x in manager.says_no(b).values()} == {True}
+        b.conn.execute("UPDATE jobs SET status = ?, status_at = '2099-01-01T00:00:00' WHERE id = ?", (board.DONE, free))
+        assert manager.says_no(b)   # 别家投成的不算
+        b.conn.execute("UPDATE jobs SET company = 'Elm Labs' WHERE id = ?", (free,))
+        assert not manager.says_no(b)   # 这家后来投成过：不是谁都不收
+        b.conn.execute("UPDATE jobs SET status = ? WHERE id = ?", (board.NEW, free))
+        b.conn.execute("UPDATE jobs SET trial = '' WHERE id = ?", (a,))
+        assert not manager.stuck(b)   # 清掉一份的 trial 就放开
+
+
+def test_a_firm_with_two_names_is_told_once(b, monkeypatch):  # noqa: F811
+    """MITRE 列了两行：一行按公司名认，一行按招聘页认，抄下来的原话一长一短。"""
+    monkeypatch.setattr("panel.running", lambda: [])
+    page = "https://elm.wd5.myworkdayjobs.com/Careers/job/"
+    for jid, name, quote in (("a", "Elm", NOBODY), ("c", "Elm Labs", "Due to the nature of our work, " + NOBODY), ("d", "Elm Labs", NOBODY)):
+        put(b, jid, company=name, url=page + jid, trial=STOPPED.format("12-30 23:28", quote))
+    put(b, "more", company="Elm Labs", url=page + "more")
+    assert len(manager.says_no(b)) == 2 and len({x["quote"] for x in manager.says_no(b).values()}) == 2
+    told = manager.brief(b, PLAN)
+    assert "整家先不投的 1 家" in told and "3 份被这句拦下，还有 1 个没投的跟着停" in told
+
+
+def test_one_job_with_two_reasons_is_one_stop(b):  # noqa: F811
+    put(b, "a", company="Elm Labs", trial=STOPPED.format("12-29 03:54", NOBODY) + "；" + STOPPED.format("", NOBODY))
+    assert not manager.says_no(b)
+
+
+def test_after_some_days_one_is_tried_again(b):  # noqa: F811
+    from datetime import datetime, timedelta
+    for k in range(2):
+        put(b, f"x{k}", company="Acme", trial=f"{datetime.now() - timedelta(days=5 - k):%m-%d %H:%M} 试填没完成：页面上没有找到申请表")
+    assert not manager.stuck(b)
+    b.conn.execute("UPDATE jobs SET trial = ? WHERE company = 'Acme'", (f"{datetime.now() - timedelta(days=2):%m-%d %H:%M} 试填没完成：页面上没有找到申请表",))
+    assert manager.stuck(b)
+
+
 def test_a_site_under_maintenance_is_tried_again_some_hours_later(b):  # noqa: F811
     from datetime import datetime
     shut, stuck = put(b, "shut", trial="12-25 21:27 试填没完成：网站在维护，过几个小时程序自己再试"), put(b, "stuck", trial="12-25 21:27 试填没完成：有必填题答不了")
@@ -466,6 +577,21 @@ def test_a_site_under_maintenance_is_tried_again_some_hours_later(b):  # noqa: F
     assert b.get(shut)["trial"] == "" and b.get(stuck)["trial"]
     b.conn.execute("UPDATE jobs SET trial = '12-31 22:00 试填没完成：网站在维护' WHERE id = ?", (shut,))
     assert manager.after_maintenance(b, datetime(2027, 1, 1, 5, 0)) == 1
+
+
+def test_a_site_that_broke_down_is_tried_again_after_three_hours_and_twice_a_day_at_most(b, monkeypatch):  # noqa: F811
+    """以前记成“没有找到申请表”，再也不投。"""
+    from datetime import datetime, timedelta
+    now, why = datetime.now(), "网站在维护或者临时宕机（503 Service Unavailable），没有提交，过几个小时程序自己再试"
+    jid = job(b, "acme")
+    monkeypatch.setattr(apply_jobs.runner, "run_apply", lambda db, mode, ids=None, **kw: [(db.get(ids[0]), apply_jobs.runner.Outcome("failed", why, [], [], "u"))])
+    for again in (1, 1, 0):  # 投了三次，前两次之后放回去
+        b.move(jid, board.QUEUED, "t")
+        apply_jobs.run("submit", 99)
+        assert b.get(jid)["status"] == board.NEW and "试填没完成：网站在维护" in b.get(jid)["trial"]
+        assert manager.after_maintenance(b, now + timedelta(hours=2)) == 0
+        assert manager.after_maintenance(b, now + timedelta(hours=4)) == again and (b.get(jid)["trial"] == "") is bool(again)
+    assert manager.after_maintenance(b, now + timedelta(hours=26)) == 1  # 第二天再试
 
 
 def test_sites_under_maintenance_dont_stop_the_line(b, monkeypatch):  # noqa: F811

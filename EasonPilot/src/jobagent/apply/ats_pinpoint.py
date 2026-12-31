@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import logging
 import re
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Page
 
-from .adapters import Blocked
+from .. import http
+from .adapters import Blocked, Skip
 from .ats_tidy import TidyAdapter
 from .forms import Snapshot
 
@@ -79,8 +81,24 @@ class Pinpoint(TidyAdapter):
         m = POSTING.match(row["url"])
         return m.group(1) if m else row["url"]
 
+    @staticmethod
+    def _taken_down(there: str, row) -> bool:
+        """A posting that was taken down leads to the employer's first page. Called closed only when their public
+        list of postings doesn't have it either."""
+        asked, at = urlsplit(row["url"]), urlsplit(there)
+        if asked.hostname != at.hostname or not re.fullmatch(r"(/[a-z]{2}(-[a-z]{2})?)?/?", at.path) or not (m := re.search(r"/postings/([0-9a-f-]{36})", asked.path)):
+            return False
+        try:
+            listed = http.get_json(f"https://{at.hostname}/postings.json")["data"]
+            return isinstance(listed, list) and not any(m[1] in f"{j.get('path')} {j.get('url')}" for j in listed)
+        except Exception as e:  # no answer: nobody knows
+            log.info("   没读到这家 Pinpoint 的岗位名单（%s）", type(e).__name__)
+            return False
+
     def form_url(self, page: Page, row) -> str:
         m = POSTING.match(page.url)
         if not m:
+            if self._taken_down(page.url, row):
+                raise Skip("岗位已关闭或不再接受申请")
             raise Blocked("Pinpoint 的岗位页没有打开（被转到了别的页面），请手动看一下")
         return m.group(1) + "/applications/new"

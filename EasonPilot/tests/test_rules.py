@@ -61,6 +61,19 @@ def test_detect_ats_on_the_employers_own_domain():
         assert detect_ats(url) == ats, url
 
 
+def test_a_successfactors_invitation_is_recognised():
+    """PPL's posting came from a list as /job-invite/623/, stood as "other" and had to be put right by hand. That address leads on to the
+    second one."""
+    for url in ("https://careers.acme.example/job-invite/623/?locale=en%5fUS", "https://careers.acme.example/job-invite/623", "https://jobs.acme.example/north/job-invite/1204/",
+                "https://careers.acme.example/job/Summer-2027-%28Hybrid%29-Analytics-Intern-%28623%29/623-en_US/", "https://careers.acme.example/job/Analyst/40211-en_GB"):
+        assert detect_ats(url) == "successfactors", url
+    for url in ("https://careers.acme.example/job-invite/", "https://careers.acme.example/job-invite/summer-interns", "https://careers.acme.example/job-invites/623",
+                "https://careers.acme.example/blog/2026/job-invite/623", "https://careers.acme.example/apply?next=/job-invite/623/", "https://careers.acme.example/job/analyst/623-en-us",
+                "https://careers.acme.example/job/analyst/623-hr_it", "https://careers.acme.example/en_US/job/623"):
+        assert detect_ats(url) == "other", url
+    assert detect_ats("https://acme.icims.com/job-invite/623/") == "icims"   # a system named by its own address goes first
+
+
 def test_detect_ats_leaves_other_makers_alone():
     for url in ("https://www.capitalonecareers.com/job/mclean/data-science-internship-summer-2027/31238/98043168880",  # TalentBrew
                 "https://careers.zimmerbiomet.com/us/en/job/12688", "https://careers.qualcomm.com/careers/job/446720737089",

@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from jobagent import resume
-from jobagent.apply import answers, ats_cornerstone, forms, resume_fill, runner
+from jobagent.apply import adapters, answers, ats_cornerstone, forms, resume_fill, runner
 from jobagent.apply.adapters import Failed, Stalled, adapter_for
 from jobagent.apply.ats_cornerstone import Cornerstone
 
@@ -57,9 +57,9 @@ def show(monkeypatch):
     with sync_playwright() as p:
         b = p.chromium.launch()
 
-        def go(how="mm/dd/yyyy", rows=READ, words="Tell us about yourself. " * 30):
+        def go(how="mm/dd/yyyy", rows=READ, words="Tell us about yourself. " * 30, html=""):
             page = b.new_page()
-            page.set_content(PAGE % (words, how, rows))
+            page.set_content(html or PAGE % (words, how, rows))
             return page, Cornerstone()
         yield go
         b.close()
@@ -436,3 +436,82 @@ def test_a_refused_file_is_never_taken_for_uploaded(show, tmp_path, site, said):
     assert forms.fill_field(page, f, "resume", lambda kind: path) == said
     if said:  # a required box is tried once more
         assert forms.fill_field(page, f, "resume", lambda kind: path) == said and forms.SENT_AS == {}
+
+
+# Manhattan Construction: the form starts with two empty jobs and one empty school that can't be deleted, and a row added later leaves the
+# others as they are, while PAGE above draws everything anew
+STAYS = """<h1>Internship</h1><p>%s</p><h2>Upload Resume</h2><div id=file></div><div class=p-viewSL-applicationrenderersection id=all></div>
+<button type=button data-tag=btnNext aria-label="Go to next step">Next</button><script>
+const PARTS = [{title: 'Professional Experience', stay: 2, n: 0, cols: ['Employer*', ['Start Date*', 'End Date'], 'Position*']},
+  {title: 'Education', stay: 1, n: 0, cols: ['Name of School (High School, College, Other)*', ['Date Completed']]}];
+const lab = (id, n) => `<div class=p-textbox><label for="${id}">${n.replace('*', '')}${n.endsWith('*') ? '<span>*</span>' : ''}</label>`;
+PARTS.forEach((p, a) => { const s = document.createElement('div');
+  s.innerHTML = `<h2>${p.title}</h2><div class=rows></div><a href="javascript:void(0)" role=button onclick="setTimeout(() => more(${a}), 30)">Add ${p.title}</a>`;
+  all.append(s); p.el = s.querySelector('.rows'); for (let i = 0; i < p.stay; i++) more(a); });
+function more(a, vals = []) { const p = PARTS[a], b = p.n++, d = document.createElement('div'); d.className = 'row';
+  d.innerHTML = p.cols.map((c, i) => { const id = `$resume-field_${a}_${b}_${i}`;
+    return Array.isArray(c) ? c.map((n, k) => lab(id + '_' + (k + 1), n) + `<div class=p-input-wrapper><input class=p-input id="${id}_${k + 1}" data-day value="${(vals[i] || [])[k] || ''}"><span class=p-calendar></span><div role=alert></div></div></div>`).join('-')
+      : lab(id, c) + `<input id="${id}" value="${vals[i] || ''}"></div>`; }).join('')
+    + (b >= p.stay ? `<a href="javascript:void(0)" role=button onclick="setTimeout(() => { this.closest('.row').remove(); PARTS[${a}].n--; }, 30)">Delete ${p.title}</a>` : '');
+  p.el.append(d); }
+function upload() { file.innerHTML = '<button type=button title="Delete File" aria-label="Delete File Resume.pdf">x</button>';
+  more(0, ['Robot project', ['01/2020', '02/2020'], 'x']); more(1, ['Coursework', ['01/2020']]); }
+document.addEventListener('change', (e) => { const t = e.target; if (!t.matches('[data-day]')) return;
+  const ok = !t.value || /^\\d\\d\\/\\d{4}$/.test(t.value);
+  t.parentElement.querySelector('[role=alert]').textContent = ok ? '' : 'Please enter a valid date in the format of mm/yyyy.'; if (!ok) t.value = ''; });
+</script>""" % ("Tell us about yourself. " * 30)
+
+
+def _fill(page, a):
+    fields = forms.snapshot(page, a.root).fields
+    byrule = resume_fill.resolve(fields, DATA)
+    for f in fields:
+        value = byrule.get(f["id"]) or {"Education 1 — Date Completed": "12/2027", "Education 2 — Date Completed": "06/2026"}.get(f["label"])
+        if value and not f["value"]:
+            assert forms.fill_field(page, f, value, None) is None, f["label"]
+
+
+def test_every_date_stays_in_its_own_row(show):
+    page, a = show(html=STAYS)
+    a.prepare(page, CTX)
+    _fill(page, a)  # before the resume is up: whatever is filled in now is in the rows that stay
+    page.evaluate("upload()")
+    page.wait_for_timeout(100)
+    for _ in range(3):  # the third job and the second school come now, beside the boxes that were numbered already
+        a.prepare(page, CTX)
+        _fill(page, a)
+        f = read(page, a)
+        assert [[f[f"Work Experience {n} — {what} Date"]["value"] for what in ("Start", "End")] for n in (1, 2, 3)] == [
+            ["05/2026", "08/2026"], ["06/2025", "08/2025"], ["09/2024", "05/2025"]]
+        assert [f[f"Education {n} — Date Completed"]["value"] for n in (1, 2)] == ["12/2027", "06/2026"]
+    assert not [x for x in a.check(page, forms.snapshot(page, a.root), CTX) if "日期" in x]
+
+
+@pytest.mark.parametrize("box, wrong, said", [("0_0_1_1", "09/2024", ["第 1 段工作（Acme Cloud）的开始日期是 09/2024，简历上是 2026-05"]),
+                                              ("0_1_1_2", "05/2026", ["第 2 段工作（Globex）的结束日期是 05/2026，简历上是 2025-08"]),
+                                              ("0_1_1_2", "", []), ("0_1_1_2", "2025", [])])
+def test_a_date_that_isn_t_the_resumes_is_said_before_next(show, box, wrong, said):
+    page, a = show(html=STAYS)
+    page.evaluate("upload()")
+    a.prepare(page, CTX)
+    _fill(page, a)
+    page.evaluate("([id, v]) => { document.getElementById('$resume-field_' + id).value = v; }", [box, wrong])
+    assert [x for x in a.check(page, forms.snapshot(page, a.root), CTX) if "日期是" in x] == said
+
+
+def test_the_row_is_known_by_its_company_and_two_jobs_at_one_are_left_alone(monkeypatch):
+    row = lambda n, who, start: [{"label": f"Work Experience {n} — {k}", "value": v} for k, v in (("Company", who), ("Start Date", start))]  # noqa: E731
+    off = lambda *rows: adapters.entry_dates_off(SimpleNamespace(fields=sum(rows, [])), CTX)  # noqa: E731
+    monkeypatch.setattr(resume, "structured", lambda kind: DATA)
+    assert off(row(1, "Globex — Remote", "06/2025"), row(2, "ACME Cloud", "05/2026"), row(3, "Somebody Else", "01/2001")) == []  # the site sorted them anew
+    assert len(off(row(1, "Globex", "05/2026"))) == 1
+    monkeypatch.setattr(resume, "structured", lambda kind: {"experience": [JOBS[0], {**JOBS[1], "company": "Acme Cloud"}]})
+    assert off(row(1, "Acme Cloud", "09/2024")) == []
+
+
+@pytest.mark.parametrize("label, now, meant, other", [("Work Experience 1 — Start Date", "06/2023", "2026-04", True), ("Work Experience 1 — Start Date", "4/1/2026", "2026-04", False),
+                                                      ("Education 1 — Date Completed", "06/2026", "12/2027", True), ("Work Experience 1 — End Date", "Present", "2026-04", False),
+                                                      ("Education 2 — End Year", "2025", "2026", True), ("Education 2 — End Year", "2026", "2026-06", False),
+                                                      ("Work Experience 1 — Current position", True, True, False), ("When can you start?", "06/2023", "2026-04", False)])
+def test_another_month_in_a_row_counts_as_written_over(label, now, meant, other):
+    assert runner._other_date({"label": label, "value": now}, meant) is other

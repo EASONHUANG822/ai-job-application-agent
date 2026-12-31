@@ -248,16 +248,18 @@ _EMPTY_BOX = re.compile(r"([^；：]+)：填了但网页上还是空的")
 
 
 def remembered(r, reason: str = "") -> list[dict]:
-    """试填停下的那几道题，做成和申请表里一样的格子。选项是填表程序那时记的（manager.choices），没记就是空的。"""
-    text, labels = reason or r["trial"], []
+    """试填停下的那几道题，做成和申请表里一样的格子。选项是填表程序那时记的（manager.choices），没记就是空的。
+    来源题几百家公司问法一样、选项不一样，记的是最后停下的那家的：这个岗位自己写着列表的，用它自己的。"""
+    text, labels, own = reason or r["trial"], [], {}
     if m := _STOPPED.search(text):
+        own = {q.split("（没有你指定的来源")[0].strip(): listed[1].split("、") for q in m[1].split("；") if (listed := re.search(r"（没有你指定的来源，列表只有：(.+)）", q))}
         labels = [re.sub(r"（(选项：|没有你指定的来源|选项里没有|选项全是|不是 Yes / No|最低薪酬).*$", "", q).strip() for q in m[1].split("；")]
     elif m := _CONFLICT.search(text):
         labels = [q.rsplit(" → ", 1)[0].strip() for q in m[1].split("；")]
     boxes = [m[1].strip() for m in _EMPTY_BOX.finditer(text.split("必填项填写失败：", 1)[-1])] if "填了但网页上还是空的" in text else []
     out = []
     for n, label in enumerate([*(x for x in labels if x), *boxes]):
-        options = manager.choices(label)
+        options = own.get(label) or manager.choices(label)
         out.append({"id": f"q{n}", "kind": "combobox" if options else "number" if label in boxes else "text", "label": label, "required": True, "value": "",
                     "options": options, "note": "The box takes numbers only" if label in boxes else "", "nth": 0})
     if re.search(r"必填 cover letter", text):

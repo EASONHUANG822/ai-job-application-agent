@@ -2,13 +2,15 @@
 from types import SimpleNamespace
 
 import pytest
+import requests
 from playwright.sync_api import sync_playwright
 
+from jobagent import http
 from jobagent.apply import adapters, forms
-from jobagent.apply.adapters import Blocked, Failed, Greenhouse
+from jobagent.apply.adapters import Blocked, Failed, Greenhouse, Skip
 
 HOME, EMBED = "https://acme.example/jobs/listing?gh_jid=42", "https://job-boards.greenhouse.io/embed/job_app?for=acmeinc&token=42"
-ROW = {"url": HOME, "company": "Acme", "screen_json": None}
+ROW = {"url": HOME, "company": "Acme", "title": "Intern", "screen_json": None}
 APPLY, NEXT = "<h1>Intern</h1><a href='/apply/42'>Apply now</a>", "https://acme.example/apply/42"
 LETTER = "<footer><form><label for=n>Work email</label><input id=n type=email><button type=button onclick='window.sent=1'>Continue</button></form></footer>"
 FORM = "<form id=application-form><label for=f>First Name</label><input id=f><label for=e>Email</label><input id=e><label for=r>Resume</label><input id=r type=file></form>"
@@ -119,3 +121,38 @@ def test_usercentrics_window_is_denied_inside_its_shadow_root(browser):
     assert page.evaluate("window.hit") == "Deny"
     adapters.deny_usercentrics(page)
     page.close()
+
+
+def _lists(monkeypatch, **boards):
+    """Greenhouse's public lists: board → {posting number: address}; any other board is unknown to it. A string: that status instead."""
+    def get_json(url, **kw):
+        found = boards.get(url.split("/boards/")[1].split("/")[0], "404")
+        if isinstance(found, str):
+            raise requests.HTTPError(response=SimpleNamespace(status_code=int(found)))
+        return {"jobs": [{"id": n, "absolute_url": at} for n, at in found.items()]}
+    monkeypatch.setattr(http, "get_json", get_json)
+
+
+LOST, OTHER = "<h1>Whoops. Error loading this job posting.</h1>" + LETTER, "https://www.acme.example/jobs/listing?gh_jid=7"
+
+
+def test_a_posting_that_left_the_employers_list_is_closed(visit, monkeypatch):
+    """Called a missing form, and kept as one the program couldn't fill."""
+    page, go = visit
+    _lists(monkeypatch, acme={7: OTHER})
+    with pytest.raises(Skip, match="已关闭"):
+        go({HOME: LOST})
+
+
+@pytest.mark.parametrize("page_shows, boards", [
+    (LOST, {"acme": {7: OTHER, 42: HOME}}),  # still on the list: the page has a trouble of its own
+    ("<h1>Intern</h1><p>Read this first.</p>" + LETTER, {"acme": {7: OTHER}}),  # the page still tells about the job
+    (LOST, {}),  # no list found
+    (LOST, {"acme": {}}), (LOST, {"acme": {7: "https://careers.acme-other.example/7"}}),  # maybe somebody else's list
+    (LOST, {"acme": "500"}),
+])
+def test_it_is_not_called_closed_without_that_proof(visit, monkeypatch, page_shows, boards):
+    page, go = visit
+    _lists(monkeypatch, **boards)
+    with pytest.raises(Failed, match="没找到 Greenhouse 申请表"):
+        go({HOME: page_shows})

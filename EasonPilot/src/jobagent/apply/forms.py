@@ -1707,7 +1707,11 @@ def _fill_from_lists(page: Page, f: dict, picks: list[tuple[str, Callable]]) -> 
             _clear_pills(page, f)
     seen = list(dict.fromkeys(t for options in inside.values() for t in options)) or top
     log.info("   「%s」第一层：%s；点进去看到：%s", (f.get("label") or "")[:40], "、".join(top[:60]), {k: v[:30] for k, v in inside.items()})
-    return f"列表里没有你指定的选项：{'、'.join(v for v, _ in picks)}（看到的选项：{'、'.join(seen) or '无'}）", seen
+    # What the page offers, for the applicant to choose from later (runner.note_choices). The names looked for stood in front of it, some 700
+    # letters of them, and Elevance's three real sources were cut off behind them
+    f["offered"] = [f"{t}：{o}" if o else t for t in top for o in inside.get(t) or [""]]
+    log.info("   「%s」找过：%s", (f.get("label") or "")[:40], "、".join(v for v, _ in picks))
+    return f"列表里没有你指定的选项（看到的选项：{'、'.join(dict.fromkeys([*(t for t in top if not inside.get(t)), *seen])) or '无'}）", seen
 
 
 def _remove_pills_not_matching(page: Page, f: dict, wanted: list[str]) -> None:
