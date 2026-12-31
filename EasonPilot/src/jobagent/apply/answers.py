@@ -1311,9 +1311,42 @@ def _sentence_at(text: str, m: re.Match) -> str:
 _US_OFFICE = re.compile(r"\bU\.S\. (?=(?:Department|Equal Employment|National Labor|Citizenship and|District Court|Supreme Court)\b)")
 
 
-def _open_part(text: str) -> re.Match | None:
+# Vertex: "I understand that any offer of employment is contingent upon: My ability to submit proof of …. My agreement with, and signature
+# on, Vertex Pharmaceutical's Non-Disclosure, Non-Competition and Inventions Agreement, as applicable. A signed offer letter." A condition of the offer,
+# signed once there is one; read alone, the line in the list has lost the "offer of employment" it hangs on. Only under
+# that heading, with nothing promised in between, and only a line that names the agreement and ends there
+_OFFER_LIST = re.compile(r"(?i)\boffer of employment (?:is|will be|shall be) (?:contingent|conditional|conditioned) (?:up)?on:\s+"
+                         r"(?:(?!\b(?:agree\w*|waiv\w*|releas\w*|accept\w*|consent\w*|covenant\w*|arbitrat\w*|promis\w*|hereby|undersigned|(?:i|you) (?:will|shall|must|may|can|have|understand|authori[sz]e|acknowledge|certify|confirm))\b)[^:;?!]){0,300}?"
+                         r"(?<=[\s:])(?P<item>My agreement with,? and signature on,? (?:(?:the )?(?:(?!non|this|any|attached|following|above|below|class|action|waiver|arbitrat|jury|repay|training|release)[\w&]+ ){0,2}"
+                         r"(?!class|action|waiver|arbitrat|jury|repay|training|release)[\w&]+(?:[’']s|s[’']) )?"
+                         r"(?:(?:non-?\s?(?:disclos|compet|soli)\w*|confidentiality|inventions?|and|or|agreement)[,\s]+){1,14}agreement(?:, as applicable)?\.)(?=\s|$)")
+
+
+# ... unless the text says anywhere that it is signed or in force now ("my signature below is my signature on that agreement", "deemed executed when
+# you submit", "whether or not I am hired"), or lists a burden he never agreed to beside it. Then the line stays and he is asked
+_SIGNED_ALREADY = re.compile(
+    r"(?i)\bsign(?:s|ed|ing)?\b(?! (?:in|out|up|off)\b)|\bsignatures?\b[^.\n]{0,80}\b(?:on|of|to|for|is|are|as|constitut\w*|serves?|binds?)\b|\b(?:constitut\w*|serves?|as|is|are)\b[^.\n]{0,40}\bsignatures?\b"
+    r"|\bexecut(?:e|es|ed|ing|ion)\b|\bdeemed\b|\bin force\b|\btakes? effect\b|\beffective (?:now|immediately|today|as of|on|upon|from|when)\b|\bfrom today\b|\bwhether or not\b|\bregardless of whether\b|\bnot (?:be )?(?:hired|employed)\b"
+    r"|\bappl(?:y|ies) to (?:all|every|each) applicants?\b|\b(?:bound|binding|binds)\b|\balready (?:apply|applies|agreed)\b"
+    r"|\b(?:agreements?|documents?|items?)\b[^.\n]{0,40}\b(?:above|below|attached|enclosed|in this section)\b|\b(?:above|below|attached|enclosed|listed|named)\b[^.\n]{0,30}\b(?:agreements?|documents?)\b"
+    r"|\bcompet(?:e|es|ing|itors?|ition)\b|\bnon-?\s?(?:compet|solicit|disclos)|\bconfidentiality\b|\brepay|\breimburse\b|\bindemnif|\bharmless\b|\bjury\b|\bclass[- ]action|\barbitrat|\bliquidated\b")
+# the offer letter itself, and Vertex's closing words about the application form
+_SIGNS_SOMETHING_ELSE = re.compile(r"(?i)\ba signed offer letter\b|\bi have read and understand this agreement and signed it of my own free will\b")
+
+
+def _without_offer_items(text: str, beside: str = "") -> str:
+    """The text with such lines blanked out; everything else stays where it was. `beside`: the words of the box itself."""
+    if not (config.profile().get("agreements") or {}).get("sign_later_if_hired"):
+        return text
+    left = text
+    while m := _OFFER_LIST.search(left):
+        left = left[:m.start("item")] + " " * len(m["item"]) + left[m.end("item"):]
+    return text if left != text and _SIGNED_ALREADY.search(_SIGNS_SOMETHING_ELSE.sub(" ", f"{left}\n{beside}")) else left
+
+
+def _open_part(text: str, beside: str = "") -> re.Match | None:
     """The first binding part of a text that the applicant's general yes doesn't cover."""
-    text = _US_OFFICE.sub("US   ", text)
+    text = _without_offer_items(_US_OFFICE.sub("US   ", text), beside)
     return next((m for m in _BINDS.finditer(text) if not settled(_sentence_at(text, m))), None) or _worse_beside(text)
 
 
@@ -1321,7 +1354,7 @@ def binding_part(f: dict) -> str:
     """The sentence that binds, in the text a consent box refers to: an employer's "Candidate Acknowledgement" (Dayforce) releases
     the company from liability and leaves six months to sue."""
     terms = " ".join((f.get("terms") or "").split())
-    if not (m := _open_part(terms)):
+    if not (m := _open_part(terms, str(f.get("label") or ""))):
         return ""
     start = max(terms.rfind(". ", 0, m.start()) + 2, m.start() - 120) if ". " in terms[:m.start()] else max(0, m.start() - 120)
     return terms[start:m.end() + 40].strip()
@@ -1375,7 +1408,7 @@ def binding_sentences(text: str) -> list[str]:
     typed under "I hereby waive any and all rights and claims". A question ("Are you subject to a non-compete agreement?") isn't one.
     Whole, however long: cut at 300 characters, one that goes on to arbitration after them read like the one agreed to."""
     out, asked = [], False
-    text = re.sub(r"(?<![.!?;\n])[ \t]*\n+(?=[a-z])", " ", _US_OFFICE.sub("US   ", text or ""))  # a sentence broken over two lines, or a list after "I agree:"
+    text = re.sub(r"(?<![.!?;\n])[ \t]*\n+(?=[a-z])", " ", _without_offer_items(_US_OFFICE.sub("US   ", text or "")))  # a sentence broken over two lines, or a list after "I agree:"
     for s in re.split(r"(?<=[.!?;:])\s+(?![a-z(\"“])|(?<=[a-z]\.)(?=[A-Z])|\n+", text):
         s = " ".join(s.split())
         asks = re.search(r"\?\W*(\(?required\)?)?\W*$", s) or re.match(r"(?i)\W*(are|do|does|did|have|has|is|will|would|if yes)\b", s)

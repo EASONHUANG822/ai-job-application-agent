@@ -211,10 +211,43 @@ TOPICS = {  # 类 →（问本人的话，建议）
     "出口许可": ("岗位要能接触美国管制的技术，中国籍要公司先拿到政府许可才能上班，投不投？", "不投"),
     "不另办许可": ("岗位写明只收不用另办出口许可就能上班的人，中国籍通常要办，投不投？", "不投"),
     "宗教": ("教会机构只收平时去教会的基督徒，你是不是？不是就都不投。", "不投"),
+    # 以前专业的事全归“各不相同”，要一个一个问；数出来六十多个岗位只卡在这上面，分成两句就能答完
+    "专业沾边": ("岗位点名要会计、市场营销、传播、人力资源、信息技术、供应链这类专业（有的写着“或相关专业”，有的写明必须是这个专业），你读的是商业分析、数学，投不投？", "投"),
+    "专业不对口": ("岗位要的是工程、设计、环境、农业这类专业（有的写着“或相关专业”），你读的是商业分析、数学，投不投？", "不投"),
+    "没写学历层次": ("岗位只写“在读两年制或四年制大学”，没说只要本科，也没说收硕士，投不投？", "投"),
+    "九月才结束": ("暑期实习写到 9 月才结束，你 8 月下旬开学，投不投（投了以后要跟公司谈早点结束）？", "投"),
 }
 OTHER = "各不相同"
 _LICENCE = re.compile(r"(?i)eligible to (obtain|receive|access)|only u\.?s\.? persons|without (additional |sponsorship for an? )?export[- ]licen|without additional export|lawfully access|legally authorized to access|contingent (up)?on|"
                       r"(obtain|require\w*|need)\b.{0,40}\b(export licen[cs]e|licen[cs]e approval)|decline to proceed|approved for an export licen|must (qualify as|be|meet the definition of) (an? )?\W?u\.?s\.? persons?\b")
+_NEAR_MAJOR = re.compile(r"(?i)\baccount(ing|ancy)\b|\binformation security\b|\bmarketing\b|\bcommunications?\b|\badvertising\b|\bpublic relations\b|\bhuman resources?\b|\bHR\b|\binformation (technology|systems|science)\b|\bcyber ?-?security\b|"
+                         r"\bsupply chain\b|\boperations\b|\bbusiness (?!requirements)|\bjournalism\b|\bpublic policy\b|(?-i:\bIT\b)")
+_NOT_NEAR = re.compile(r"(?i)\bgeographic information (systems?|science)|\bag(ri)?(culture|cultural)?[- ]?business\b"
+                       # 不是专业的：“strong communication skills”“wireless communications”“business hours”“our operations team”
+                       r"|\b(written|verbal|oral|interpersonal|effective|strong|excellent|good|clear)\b[^.;]{0,30}\bcommunications?\b|\bcommunications? (skills?|systems?|engineering|networks?|theory|protocols?|technolog\w+)"
+                       r"|\b(optical|wireless|radio|rf|satellite) communications?\b|\bbusiness (needs|hours|days|units?|casual|partners?|environment|problems?|acumen)\b"
+                       r"|\boperations (teams?|departments?|groups?|engineer\w*|intern\w*|support|cent(er|re)s?|staff|experience)\b")  # 地理信息、农业商务不是上面说的那几行
+_A_COLLEGE = re.compile(r"(?i)(?<!\d[-–])\b(2|two|4|four)[- ]*(or|and|/|to)?[- ]*(4|four)?[- ]*years?\b.{0,40}\b(college|university|institution|program|school)")
+_TO_SEPTEMBER = re.compile(r"(?i)\b(may|june)\b.{0,30}\bsept(ember)?\b")
+# 同一句里还有别的条件的，不能跟着“投”一起放过去：身份、签证，只收博士，要修过的课
+_STATUS_IN_IT = re.compile(r"(?i)citizen|green card|permanent resident|\bu\.?s\.? (persons?|nationals?)\b|clearance|\bvisas?\b|sponsor|\b(cpt|opt|f-?1)\b|work authori[sz]ation|authori[sz]ed to work")
+_COURSES_DONE = re.compile(r"(?i)\b(must|should|required to) have (successfully )?(completed|taken|passed)\b|^\W*(have )?(completed|taken)\b|\b(completion of|requires?|appropriate|completed)\b[^.;]{0,60}\b(courses?|coursework|hours|credits?)\b")
+_ONLY_PHD = re.compile(r"(?i)\bph\.?\s?d|\bdoctora")
+# 句子里点到本人自己读的（或什么专业都行）：一句“不投”会错杀，单独问
+_HIS_OWN = re.compile(r"(?i)\bfinanc(e|ial)\b|\beconom(ics|etrics|y)\b|\banalytics\b|\bstatistic(s|al)\b|\bmath(s|ematics|ematical)?\b|\bdata (science|analy\w+)|\bcomputer science\b|\bquantitative\b|\bstem\b"
+                      r"|\b(any|all) (majors?|fields?|disciplines?|degrees?|backgrounds?)\b|\bopen to all\b")
+_CUT_SHORT = re.compile(r"(?i)([,(/&]|\b(and|or|in|of|as|with|including))\s*$")
+# 暑期以后还要接着上班的、别的年份的，不是“九月才结束”
+_PAST_SUMMER = re.compile(r"(?i)\b(oct|nov|dec|jan|feb)|\b(fall|autumn|winter|semesters?|school year|academic|year-round|continu\w+|extend\w*|part[- ]time)\b")
+
+
+def _other_condition(quote: str) -> bool:
+    return bool(_STATUS_IN_IT.search(quote)) or bool(_ONLY_PHD.search(quote)) and not re.search(r"(?i)bachelor|master|undergrad|graduate|\b[BM]\.?[AS]\b", quote)
+
+
+def _to_september(p: dict) -> bool:
+    wanted, years = re.search(r"20\d\d", config.settings()["term"])[0], re.findall(r"\b20\d\d\b", p["quote"])
+    return bool(_TO_SEPTEMBER.search(p["quote"])) and not _PAST_SUMMER.search(p["quote"]) and not _ABROAD.search(p["why"]) and all(y == wanted for y in years)
 
 
 # 原句说死了的：不能跟“没说死”的放在一起，让本人一句“照投”就放过去
@@ -229,6 +262,22 @@ def topic(p: dict) -> str:
     quote, both = p["quote"], f"{p['quote']} {p['why']}"
     if re.search(r"(?i)\bwithout\b.{0,60}\b(export|licen[cs])", quote):
         return "不另办许可"
+    # 问的就是“点名要这些专业的投不投”，原句说没说死都在这一问里。只抄到半句（“areas:”）、只是好几条方向里的一条（“Refining/Logistics: …”，Delek 别的方向收商科），一句“不投”会错杀，照旧单独问
+    if p["kind"] == "major" and quote and not re.search(r":\s*$|^[\w/&, ]{3,40}: ", quote.strip()) and len(quote.split()) > 3 and not _other_condition(quote):
+        if _NEAR_MAJOR.search(_NOT_NEAR.sub(" ", quote)):
+            if not _COURSES_DONE.search(quote) or SOFT.search(quote):
+                return "专业沾边"
+        elif not _HIS_OWN.search(quote) and not _CUT_SHORT.search(quote) and (len(quote) < 195 or re.search(r"[.!*)]$|\b(fields?|disciplines?)$", quote.strip())):  # 原句最多抄 200 个字，抄满了的后面可能还有
+            return "专业不对口"
+    if p["kind"] == "time" and _to_september(p):
+        return "九月才结束"
+    four = re.search(r"(?i)\b(4|four)[- ]*years?\b", quote)
+    if p["kind"] == "degree" and not four and re.search(r"(?i)\b(2|two)[- ]year\b", quote) and not SOFT.search(quote):
+        return OTHER  # 只收两年制的（社区大学、技校）不是他能申请的，不能跟着“没说死只收本科”放过去
+    # 写着“最好”的早就归“没说死只收本科”，他答过投；“读完两年大学”的他符合，也照旧
+    if p["kind"] == "degree" and _A_COLLEGE.search(quote) and four and not SOFT.search(quote) and not _OPEN_TO_MORE.search(quote) \
+            and not _STATUS_IN_IT.search(quote) and not re.search(r"(?i)bachelor|undergrad|upperclass|underclass|high school|\b(3rd|4th|third|fourth)[- ]year\b|freshm|sophomore|junior|senior|\bB\.?[AS]\b|associate|equivalent|\bMBA\b", quote):
+        return "没写学历层次"
     if _FIRM.search(quote) and not re.search(r"(?i)church|christian|faith", quote):
         return OTHER
     if p["kind"] == "degree" and not SOFT.search(quote) and not _OPEN_TO_MORE.search(quote) and re.search(r"(?i)bachelor|undergrad|\bB\.?[AS]\b|\b(4|four)[- ]?\s?year|\bMBA\b|business administration from", quote):
@@ -400,7 +449,7 @@ def drop(b: board.Board) -> list[dict]:
                 out.append(r)
             continue
         found = json.loads(r["hard"] or "{}").get("problems") or [{}]
-        both = verdict(r) == ASK and r["stage"] == "skip" and found[0].get("kind") == "degree"
+        both = verdict(r) == ASK and r["stage"] == "skip" and found[0].get("kind") == "degree" and r["id"] not in keep  # 点名照投的不再拿掉
         if (verdict(r) == FAIL or both) and not put_back(b, r["id"]):
             p = found[0]
             if b.move(r["id"], board.DROPPED, WHO, f"条件不满足：{p['why']}（原文：{p['quote'][:200]}）", only_from=(r["status"],)):

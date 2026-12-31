@@ -234,6 +234,35 @@ def test_a_firm_line_is_not_mixed_with_the_soft_ones(quote, kind, want):
     assert gate.topic({"kind": kind, "quote": quote, "why": ""}) == want
 
 
+@pytest.mark.parametrize("kind, quote, want", [
+    ("major", "Currently pursuing a degree in Accounting; two years of college coursework preferred.", "专业沾边"),
+    ("major", "Must be currently pursuing a degree in Information Technology", "专业沾边"),
+    ("major", "Bachelor's degree in Marketing or a related field is required", "专业沾边"),
+    ("major", "Currently pursuing a BS or MS in Electrical Engineering, Electronics, or a related field", "专业不对口"),
+    ("major", "biology, geography or geographic information systems, or closely related field", "专业不对口"),  # 不是信息系统
+    ("major", "Currently enrolled in Ag Business, Crop Science, or other Agriculture related degree program.", "专业不对口"),  # 不是商科
+    ("major", "enrolled in a degreed program that supports the company's business requirements. Typically in the following areas:", gate.OTHER),
+    ("major", "Refining/Logistics: Process Engineering, Mechanical Engineering, etc.", gate.OTHER),
+    ("major", "Any Engineering", gate.OTHER),
+    ("degree", "Must be pursuing a business or business-related degree at a 2 or 4 year college", "没写学历层次"),
+    ("degree", "enrolled in an accredited 2- or 4-year program with a declared major", "没写学历层次"),
+    ("degree", "pursuing a bachelor's degree at a 4 year college", gate.OTHER),  # 写了本科的不算“没写层次”
+    ("degree", "currently pursuing a college degree and have 0–4 years of college education", gate.OTHER),
+    ("time", "our Summer Internship cohort runs from late May through September.", "九月才结束"),
+    ("time", "Internship runs from May 2027 through December 2027, back in September", gate.OTHER),
+])
+def test_what_used_to_be_asked_one_job_at_a_time_is_asked_once(monkeypatch, tmp_path, kind, quote, want):
+    """六十多个岗位只卡在专业上，全归在“各不相同”，没人问过他。合成几句问；他没答之前一个也不放。"""
+    p = {"kind": kind, "sure": False, "quote": quote, "why": "说不准"}
+    assert gate.topic(p) == want
+    monkeypatch.setattr(gate, "RULINGS", tmp_path / "r.yaml"), gate.rulings.cache_clear()
+    monkeypatch.setattr(config, "profile", lambda: ME)
+    r = {"term": "", "location": "", "id": "a", "title": "Intern", "jd": quote}
+    if kind != "major":  # 专业的，别的规则可能先判了不符合
+        assert gate.reread(r, {"verdict": gate.ASK, "problems": [p]}, set())["verdict"] == gate.ASK
+    gate.rulings.cache_clear()
+
+
 @pytest.mark.parametrize("quote, want", [
     ("Must be a U.S. citizen or green card holder living in the United States", None), ("Must be a U.S. person; STEM OPT is not accepted", None),
     ("US based applicants only; no visa holders", None), ("US based applicants only", "")])
@@ -291,6 +320,18 @@ def test_daily_internships_only_in_st_louis(b):  # noqa: F811
     assert got["here"]["status"] == board.NEW and gate.verdict(got["here"]) == gate.PASS
     assert got["blank"]["status"] == board.DROPPED and "圣路易斯" not in got["blank"]["reason"]  # 没写地点：照硬性条件判
     assert got["back"]["status"] == board.NEW  # 本人放回来的不动
+
+
+def test_one_he_let_through_is_not_taken_out_again(b, monkeypatch):  # noqa: F811
+    """拿不准、点名放行了，四分钟后这一关又照“两边都认为不符合”改成了不投。"""
+    one, two = new(b, "one", "Pursuing an undergraduate degree."), new(b, "two", "Pursuing an undergraduate degree.")
+    gate.update(b, LLM())
+    doubt = json.dumps({"verdict": gate.ASK, "problems": [{"kind": "degree", "sure": False, "quote": "pursuing an undergraduate degree", "why": "两处不一样"}]}, ensure_ascii=False)
+    b.conn.execute("UPDATE jobs SET stage = 'skip', hard = ? WHERE id IN (?, ?)", (doubt, one, two))
+    b.move(one, board.NEW, "test"), b.move(two, board.NEW, "test")
+    plan = manager.load_plan()
+    monkeypatch.setattr(manager, "load_plan", lambda: {**plan, "拿不准也投的岗位": [one]})
+    assert [r["id"] for r in gate.drop(b)] == [two] and b.get(one)["status"] == board.NEW
 
 
 @pytest.mark.parametrize("place,want", [("St. Louis, MO", True), ("Saint Louis, Missouri", True), ("Chesterfield, MO", True), ("Edwardsville, IL", True),
