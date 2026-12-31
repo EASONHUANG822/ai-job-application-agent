@@ -105,7 +105,7 @@ _ATS = [
     ("avature", r"/(?-i:JobDetail|FolderDetail)(/|\?jobId=)"),  # An employer, EA, IBM; Taleo writes jobdetail.ftl
     ("eightfold", r"[?&]ats=eightfold\b"),
     ("phenom", r"^[^#]*[?&]ats=phenom(?![\w-])"),  # its own form on the employer's address, marked by the finder
-    ("teamtailor", r"[?&]ats=teamtailor\b"),  # on the employer's own address the finder marks it; nothing else in the link tells
+    ("teamtailor", r"[?&]ats=teamtailor\b"),  # on the employer's own address the finder marks it
     ("pinpoint", r"^https?://[^/?#]+/[a-z]{2}(-[a-z]{2})?/postings/[0-9a-f]{8}-[0-9a-f-]{27}"),
 ]
 # Systems on addresses of their own. The names say what it is; how it is filled still goes by the address (adapters._own_site)
@@ -121,12 +121,17 @@ _HOSTS = {
 }
 
 
+# Without the finder's mark: /jobs/<5 to 8 digits>-<title>, last in the address. All 17 employers with that shape were Teamtailor
+# (MacLean-Fogg, Numberly, Prenetics); three of them had been left as unknown and never tried. Only where nothing else tells the system
+_TEAMTAILOR = re.compile(r"(?i)^https?://[^/?#]+(/[a-z]{2}(-[a-z]{2})?)?/jobs/\d{5,8}-(?=[\w-]*[a-z])[a-z0-9][\w-]*/?([?#]|$)")
+
+
 def detect_ats(url: str) -> str:
     for name, pattern in _ATS:
         if re.search(pattern, url, re.I):
             return name
     host = (urlsplit(url).hostname or "").lower()
-    return next((name for name, hosts in _HOSTS.items() if any(host == h or host.endswith("." + h) for h in hosts)), "other")
+    return next((name for name, hosts in _HOSTS.items() if any(host == h or host.endswith("." + h) for h in hosts)), "teamtailor" if _TEAMTAILOR.search(url) else "other")
 
 
 # ---------------------------------------------------------------- location

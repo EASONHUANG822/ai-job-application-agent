@@ -1841,6 +1841,7 @@ def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: st
     down, has "No Items." for that one too."""
     box, net = _loc(page, f["id"]), traffic(page)
     if not listed or _pill_count(page, f):
+        log.info("   学校列表里到底有没有，没有去查（%s），这一段不删", "这一段里已经选了一所" if listed else "第一段的学校还没选好")
         return False
 
     def look(word: str) -> list[str] | None:
@@ -1867,18 +1868,27 @@ def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: st
     def works() -> bool:
         return any(norm(listed) in map(norm, look(term) or []) for term in _search_terms(listed))
 
+    why = ""
     try:
         if not works():
+            why = f"搜「{listed}」（第一段已经选好的）没搜到"
             return False
         for word in dict.fromkeys([*(str(n).split()[0] for n in names if str(n).split()), "Other", *([f"Other {country}"] if country else []), "Not", "Foreign",
                                    "International", "Unlisted", "None", "Non", "Non-US", "N/A", "Unknown", "Outside"]):
             hits = look(word)
             if hits is None or any(_ANY_OTHER.search(t) or is_unlisted_school(t) for t in hits) or any(own_school(n, hits) or any(school_named(n, t) for t in hits) for n in names):
+                told = [t for t in hits or [] if _ANY_OTHER.search(t) or is_unlisted_school(t)] or hits or []
+                why = f"搜「{word}」{'网站没答清楚' if hits is None else '有：' + '、'.join(told[:3])}"
                 return False
-        return works()
-    except PlaywrightError:
+        if not works():
+            why = f"最后再搜「{listed}」没搜到"
+        return not why
+    except PlaywrightError as e:
+        why = str(e).split("\n")[0][:100]
         return False
     finally:
+        if why:
+            log.info("   学校列表里到底有没有，说不准（%s），这一段不删", why)
         try:
             box.fill("", timeout=5000)
             close_list(page)

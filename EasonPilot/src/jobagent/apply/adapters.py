@@ -1696,7 +1696,10 @@ class Workday(Adapter):
         asked = next((key for key, said in errors.items() if f"：选不中 {name!r}（" in said and re.match(rf"(?i)education {n} — .*\b(school|university|college)\b", key[1] or "")), None)
         fields = forms.snapshot(page, self.root).fields
         box = next((f for f in fields if (f["kind"], f["label"], f.get("nth", 0)) == asked), None)
-        if box is None or forms.says_what_to_pick(self.printed(page)):  # the list has an entry for it then, and the search was at fault
+        if box is None:
+            return 0
+        if (told := next((s for s in self.printed(page).splitlines() if forms.says_what_to_pick(s)), "")):  # the list has an entry for it then, and the search was at fault
+            log.info("   网页自己写了没有这所学校怎么办（%s），这一段不删", told.strip()[:120])
             return 0
         known = next((e for e in config.profile().get("education") or [] if e.get("school") == name), {})
         first = next((f for f in fields if f["label"] == re.sub(r"\d+", "1", box["label"], count=1)), None)  # where the school is that the applicant is at
@@ -1709,6 +1712,7 @@ class Workday(Adapter):
             if (left := self._entries(page).get("edu")) != n:
                 break
         if left != n - 1:
+            log.info("   点了这一段的 Delete，还是 %s 段，没删成", left)
             return 0
         page.wait_for_timeout(500)
         ctx.unlisted.add(name)

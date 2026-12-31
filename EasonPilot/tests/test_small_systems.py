@@ -45,6 +45,8 @@ def named(snap, words):
     ("https://careers.acme.com/en/postings/0b1c7a52-1111-4222-8333-944455556666", "pinpoint", Pinpoint),
     ("https://acme.na.teamtailor.com/jobs/619654-analyst-intern", "teamtailor", Teamtailor),
     ("https://careers.acme.com/jobs/619654-analyst-intern?ats=teamtailor", "teamtailor", Teamtailor),
+    ("https://careers.acme.com/jobs/619654-analyst-intern", "teamtailor", Teamtailor),
+    ("https://joinus.acme.com/en/jobs/8284924-analyst-intern", "teamtailor", Teamtailor),
     ("https://apply.clearcompany.com/acme?jobId=0b1c7a52-1111-4222-8333-944455556666", "clearcompany", ClearCompany),
     ("https://acme.hrmdirect.com/employment/job-opening.php?req=1", "clearcompany", ClearCompany),
     ("https://acme.applicantpro.com/jobs/4308235", "applicantpro", ApplicantPro),

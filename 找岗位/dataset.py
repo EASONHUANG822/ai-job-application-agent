@@ -79,7 +79,8 @@ def posting(system: str, row: dict, oldest: str, homes: frozenset | set = frozen
         return None
     if not (by_name := sponsor.intern(title)) and not hidden_intern(title, row["description"] or ""):
         return None
-    if system in ("teamtailor", "eightfold") and rules.detect_ats(url) != system:  # 挂在公司自己的网址上（careers.robot.com/jobs/619654-…、www.careers.teva/careers/job/…），光看网址认不出是哪种系统
+    unmarked = system == "teamtailor" and not re.search(r"(?i)^https?://[^/?#]*\bteamtailor\.com(?=[/?#]|$)|[?&]ats=teamtailor\b", url)  # 网址的样子认得出也照旧加：不加，同一个岗位换了编号，会再进来一次
+    if unmarked or system in ("teamtailor", "eightfold") and rules.detect_ats(url) != system:  # 挂在公司自己的网址上（careers.robot.com/jobs/619654-…、www.careers.teva/careers/job/…），光看网址认不出是哪种系统
         url += ("&" if "?" in url else "?") + f"ats={system}"
     return {"ats": system, "company": _ENTRY.sub("", (row["company"] or "").strip()), "title": title, "url": url, "location": place, "posted": str(row["posted_at"] or ""), "us": True,
             "from": f"公开职位数据集 stapply（{date.today()}）", "text": row["description"] or ""} | ({} if by_name else {"intern": True})

@@ -66,7 +66,7 @@ def by_number(url: str) -> tuple[str, str] | None:
     if re.search(r"(?:^|\.)(?:paycomonline\.net|pageuppeople\.com|silkroad\.com)$", host):  # 也是共用网址、编号各编各的，网址里又看不出是哪家：不按编号认
         return None
     no = re.search(r"/(?:jobs?|roles|search|positions?)/(?:[^/]+/)?(\d{5,})(?=/|$)", path) or re.search(r"(JR\d{5,}|R\d{5,})(?=EXTERNAL)", asked.get("jobseqno", "")) \
-        or re.search(r"/jobs/(\d{5,7})-[a-z]", path, re.I)  # Teamtailor：careers.robot.com/jobs/619654-…，同一个岗位有的带 ?ats=teamtailor，有的没带
+        or re.search(r"/jobs/(\d{5,8})-(?=[\w-]*[a-z])", path, re.I)  # Teamtailor：careers.robot.com/jobs/619654-…，同一个岗位有的带 ?ats=teamtailor，有的没带；标题也会以数字开头（…-2027-summer-…）
     no = asked.get("gh_jid") or asked.get("opportunityid") or (no[1] if no else "")
     return (host, no.lower()) if no else None
 
