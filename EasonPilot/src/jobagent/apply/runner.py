@@ -1475,11 +1475,17 @@ GIVEN_BACK = 4  # times he gets the same form again
 BACK_AFTER = 4  # seconds a page may take to show that it is sending
 
 
-def _is_back(adapter: Adapter, snap: forms.Snapshot, net, pressed: int, before: forms.Snapshot) -> bool:
+def _is_back(adapter: Adapter, snap: forms.Snapshot, net, pressed: int, before: forms.Snapshot, no: str = "") -> bool:
     """He pressed Submit and the form is still there, wanting something: a box unticked again, red words, or nothing was sent at all.
-    An empty form with an empty box after something was sent may be one that went in: sites clear it for the next applicant."""
+    An empty form with an empty box after something was sent may be one that went in: sites clear it for the next applicant. `no`: the site's own
+    words that it did not take it, where the adapter knows them."""
     return not _pictures(snap) and adapter.submit_button(snap) is not None and net.quiet(1500) and (
-        snap.captcha_box == "open" and _kept(before, snap) or any(e not in before.errors for e in snap.errors) or not _went_out(net.sent[pressed:]))
+        snap.captcha_box == "open" and _kept(before, snap) or bool(no) or any(e not in before.errors for e in snap.errors) or not _went_out(net.sent[pressed:]))
+
+
+def _unanswered(net, began: float) -> bool:
+    """What went out since his turn began is still without an answer: the red words on the page are the old ones. Traffic.quiet gives up after 20 s."""
+    return any(t >= began and r.method != "GET" and _went_out([f"{r.method} {r.url}"]) for r, t in list(getattr(net, "open", {}).items()))
 
 
 def _kept(before: forms.Snapshot, snap: forms.Snapshot) -> bool:
@@ -1513,9 +1519,9 @@ _WATCH = """(words) => {
 _COUNT_ANEW = "() => { if (window.__jaPress) window.__jaPress.sent = window.__jaPress.any = 0; }"
 
 
-def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net, what: str, sent: int, arrived, maybe: bool = False) -> None:
-    """The window comes forward and stays. Returns once he has pressed Submit, or another page has come. He may tick the box first, solve
-    pictures, correct a line: nothing on the page is touched meanwhile. `sent`: what the page had sent when his turn began. `maybe`: an
+def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net, what: str, sent: int, arrived, maybe: bool = False) -> list[dict]:
+    """The window comes forward and stays. Returns once he has pressed Submit, or another page has come: the boxes as they stood just before.
+    He may tick the box first, solve pictures, correct a line: nothing on the page is touched meanwhile. `sent`: what the page had sent when his turn began. `maybe`: an
     earlier press of his may have sent the application."""
     touched, box, lost, polled = False, "", 0, sent
 
@@ -1526,6 +1532,9 @@ def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net,
             if maybe or touched and _went_out(net.sent[sent:]) or _went_out(net.sent[polled:]) else Blocked(f"{why}，申请没有提交；这份要你本人点（我是真人、提交）")  # these words put it on the list of 找岗位/together.py again
 
     words = " ".join((sub.get("text") or "").split())
+    stood = []
+    with contextlib.suppress(PlaywrightError):
+        stood = forms.snapshot(page, None).fields
     page.evaluate(_WATCH, words)
     timing.mark("等本人点")
     _call_person(page, what, sub)
@@ -1541,7 +1550,7 @@ def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net,
             snap = forms.snapshot(page, None)
             if arrived(snap):
                 break
-            lost = 0
+            lost, stood = 0, snap.fields or stood
         except PlaywrightError:
             if page.is_closed() or (lost := lost + 1) > 60:
                 raise nothing_left("窗口被关掉了，没看到点提交") from None
@@ -1564,6 +1573,7 @@ def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net,
         person.nobody_came()
         raise nothing_left(f"{max(1, PERSON_WAIT // 60)} 分钟内没有点提交")
     person.came()
+    return stood
 
 
 def _files_again(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> list[str]:
@@ -1580,6 +1590,33 @@ def _files_again(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> l
                 if not forms._upload(page, page.locator(f'[data-ja-id="{f["id"]}"]').first, path):
                     put.append(path.name)
     return put
+
+
+def _answers_again(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, stood: list[dict]) -> list[str]:
+    """What stood in the form when he pressed Submit and is gone from the one the site gave back. JazzHR lost "State & Local Government", one of
+    three ticks, perhaps over the "&". Only what is missing goes in again, as he saw it; another value stays. A statement he
+    ticked himself, and whatever binds him, is his to tick again."""
+    own = {(q["label"], q.get("nth", 0)) for q in qa if not q.get("error")}
+    asks = lambda f: (f["kind"], f.get("label"), f.get("nth", 0))  # noqa: E731
+    had, put = {asks(f): f["value"] for f in stood if f["kind"] != "file" and f.get("label") and not forms.is_empty(f)}, []
+    for f in forms.snapshot(page, adapter.root).fields:
+        now, old = f.get("value"), had.get(asks(f))
+        if old is None or not (forms.is_empty(f) or isinstance(now, list) and isinstance(old, list) and set(now) < set(old)):
+            continue
+        if f.get("secret") or f.get("codeField") or f["kind"] == "checkbox_single" and (f["label"], f.get("nth", 0)) not in own or answers.binds(f, old, ctx.row["company"]):
+            continue
+        if forms.fill_field(page, f, True if f["kind"] == "checkbox_single" else old, lambda what: None) is None:
+            put.append(f["label"])
+    return put
+
+
+def _resume_as_text(page: Page, adapter: Adapter, ctx: ApplyContext) -> bool:
+    """The site refused the resume file twice: its own other way, when it has one, is the text."""
+    try:
+        path = resolve_file(ctx.profile, ctx.row, "resume", "")
+        return bool(path and (text := answers.resume_text(str(path))) and adapter.paste_resume(page, text))
+    except (PlaywrightError, OSError):
+        return False
 
 
 def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list, shots: list, shot) -> Outcome | None:
@@ -1612,7 +1649,8 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
             seen = [*(f"网页自己报错：{e[:120]}" for e in net.broke[broke:][-1:]), *(f"页面上的弹窗：{w[:80]}" for w in snap.frames[:1])]
             raise Failed("按了提交，但网页什么也没发出去，申请没有交上" + (f"（{'；'.join(seen)}）" if seen else ""))
 
-    his, given_back, pressed, maybe = _his_to_send(adapter, ctx), 0, sent, False
+    his, given_back, refused, pressed, maybe, stood, as_text = _his_to_send(adapter, ctx), 0, 0, sent, False, [], False
+    known, no_known, no_first, began, words = before.errors, "", "", time.monotonic(), " ".join((sub.get("text") or "").split())  # the red words he had before him when he pressed
     said_before = his and adapter.is_success(before)  # "Thank you for your interest in Acme" over the form itself
 
     def arrived(snap: forms.Snapshot) -> bool:
@@ -1620,7 +1658,11 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
     try:
         if his:
             first = "先点“我是真人”，再" if before.captcha_box == "open" else ""
-            _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 已填好：请你{first}自己点提交（等 {PERSON_WAIT // 60} 分钟）。窗口等看到结果才收起来", sent, arrived)
+            with contextlib.suppress(PlaywrightError):
+                no_known = no_first = adapter.given_back(page, before)
+            with contextlib.suppress(PlaywrightError):
+                adapter.before_his_turn(page)
+            stood = _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 已填好：请你{first}自己点提交（等 {PERSON_WAIT // 60} 分钟）。窗口等看到结果才收起来", sent, arrived)
         else:
             press_through(page, sub)
     except PlaywrightError:  # it may have gone through all the same
@@ -1661,25 +1703,51 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
             shot("submitted")  # the proof; after an emailed code too, once the page no longer asks for or shows one
             ctx.code_active = coded
             return Outcome("submitted", "提交成功（看到确认页面）", qa, shots, before.url if ctx.code_active else page.url)
-        so_far = len(net.sent)
-        if his and time.time() - pressed_at > BACK_AFTER and not needs_code and _is_back(adapter, snap, net, pressed, before) and not _still_sending(page):
+        so_far, no = len(net.sent), ""
+        if his and _unanswered(net, began):
+            if time.time() - pressed_at < 120:
+                deadline = max(deadline, time.time() + 10)
+            continue
+        if his:
+            with contextlib.suppress(PlaywrightError):
+                no = adapter.given_back(page, snap)
+        if his and time.time() - pressed_at > BACK_AFTER and not needs_code and _is_back(adapter, snap, net, pressed, before, no) and not _still_sending(page):
+            fresh = page.evaluate("() => !window.__jaPress")  # the site has drawn the form anew: its red words are about this press
+            page.evaluate(_WATCH, words)
             page.evaluate(_COUNT_ANEW)  # what he presses from here on counts, also while the files go in
-            red = any(e not in before.errors for e in snap.errors)
+            no = "" if no == no_first else no
+            red = bool(no) and (fresh or no != no_known) or any(e not in (before.errors if fresh else known) for e in snap.errors)
             maybe = maybe or not red and bool(_went_out(net.sent[pressed:so_far]))  # it went somewhere, and nobody says why the form is still here
             shot("after-submit")
             if not _kept(before, snap):  # loaded anew: an empty form is not his to send
                 if maybe:
                     raise Unconfirmed("你点了提交，网页发出过东西，后来表空了，不确定有没有交上：先查邮箱")
-                raise Failed("你点了提交，网站把表退了回来，填好的内容也没了，申请没有交上：" + "；".join(snap.errors[:3])) if red else \
+                raise Failed("你点了提交，网站把表退了回来，填好的内容也没了，申请没有交上：" + (no or "；".join(snap.errors[:3]))) if red else \
                     Blocked("网页重新载入了，填好的内容不在了，申请没有提交；这份要你本人点（我是真人、提交）")
             if (given_back := given_back + 1) > GIVEN_BACK:
                 if maybe:
                     raise Unconfirmed("你点了几次提交，表一直还在，但网页发出过东西，不确定有没有交上：先查邮箱")
-                raise Failed("你点了提交，网站几次都把表退了回来，申请没有交上" + (f"：{'；'.join(snap.errors[:3])}" if snap.errors else ""))
-            _files_again(page, adapter, ctx, qa)
-            pressed = so_far
-            _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 的表还在，不确定交上没有：网页上要是写着已经收到，别再点，直接关掉窗口；没写就再点一次提交" if maybe else
-                        f"{ctx.row['company']} 的表还在，没交上" + (f"（{snap.errors[0][:60]}）" if snap.errors else "") + "：看一眼红字，再点一次提交", so_far, arrived, maybe)
+                raise Failed("你点了提交，网站几次都把表退了回来，申请没有交上" + (f"：{no or '；'.join(snap.errors[:3])}" if no or snap.errors else ""))
+            # not when he only forgot the box: nothing was sent, and the old red words still stand there
+            refused += red and bool(_went_out(net.sent[pressed:so_far])) and bool(re.search(r"(?i)resume|file type", no))
+            pasted = refused > 1 and (fresh or not as_text) and _resume_as_text(page, adapter, ctx)
+            if not pasted and (fresh or not as_text):  # the text still stands there: a file beside it would send both
+                _files_again(page, adapter, ctx, qa)
+            as_text = pasted or as_text and not fresh
+            with contextlib.suppress(PlaywrightError):
+                if fresh:  # in the same page nothing is lost: what is missing there he has taken out himself
+                    _answers_again(page, adapter, ctx, qa, stood)
+                adapter.before_his_turn(page)
+            pressed, known, no_known, began = so_far, snap.errors, no, time.monotonic()
+            try:
+                seen = page.evaluate("() => window.__jaPress || null")
+            except PlaywrightError:
+                seen = None
+            if seen is None or seen["sent"]:  # he has pressed it already, while the files went in
+                pressed_at, deadline, waited_for_human = time.time(), time.time() + 30, False
+                continue
+            stood = _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 的表还在，不确定交上没有：网页上要是写着已经收到，别再点，直接关掉窗口；没写就再点一次提交" if maybe else
+                        f"{ctx.row['company']} 的表还在，没交上" + (f"（{(no or snap.errors[0])[:60]}）" if no or snap.errors else "") + ("：网站不收简历文件，已经改成贴文字" if pasted else "：看一眼红字") + "，再点一次提交", so_far, arrived, maybe)
             pressed_at, deadline, waited_for_human = time.time(), time.time() + 30, False
             timing.mark("等确认页")
             continue
@@ -1753,17 +1821,17 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
         raise Blocked("人机验证 5 分钟内没有完成，申请没有提交，请手动投")
     # passed, and the form went out: no "nothing was sent" from here on
     late, longest = time.time() + LATE_SECONDS, time.time() + COVER_SECONDS
-    while snap and not [e for e in snap.errors if e not in before.errors] and time.time() < late:
+    while snap and not [e for e in snap.errors if e not in known] and time.time() < late:
         with contextlib.suppress(PlaywrightError):  # An employer's "Congratulations!" came in the 31st second
             snap = forms.snapshot(page, None)
-            if adapter.is_success(snap):
+            if arrived(snap):
                 shot("submitted")
                 return Outcome("submitted", "提交成功（看到确认页面）", qa, shots, page.url)
             covered = _still_sending(page)
             page.wait_for_timeout(2000)
             if covered and time.time() < longest:
                 late = max(late, time.time() + 10)  # what comes after the cover gets a look too
-    if snap and (new := [e for e in snap.errors if e not in before.errors]):
+    if snap and (new := [e for e in snap.errors if e not in known]):
         raise Failed("提交后页面报错：" + "；".join(new[:3]))
     # Paylocity leaves "Please accept the acknowledgement" in red under a box that is ticked and that its own program knows
     # to be ticked: red from before the click says nothing about the click

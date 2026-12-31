@@ -42,6 +42,8 @@ def same(x, y):
     ({"url": ORACLE + "210803936", "jd": "short"}, {"url": "https://jobs.beta.com/job/Data-Intern-Austin/210803936/", "company": "Beta"}),  # 编号和标题一样，有一条没正文
     ({"url": "https://careers.acme.com/gb/en/apply?jobSeqNo=ACMEGBJR101596EXTERNALENGB&step=1", "title": "Quant", "jd": ""}, {"url": WD + "JR101596", "title": "Strategy Intern"}),
     ({"url": CSOD.format("acme") + "requisition/90768/application?c=acme", "title": "Business Analytics Intern, Hair", "jd": ""}, {"url": CSOD.format("acme") + "home/requisition/90768?c=acme&source=x", "title": "Business Analytics Intern", "jd": ""}),
+    ({"url": "https://acme.applytojob.com/apply/jobs/details/LjpaOqetOU", "title": "Full Stack Engineering Intern"},  # JazzHR 的两种链接
+     {"url": "https://acme.applytojob.com/apply/LjpaOqetOU/Full-Stack-Engineering-Intern", "title": "Full Stack Engineer Intern", "jd": OTHER}),
     ({"url": "https://acme.clearcompany.com/careers/jobs/8b425b51-f476-aba3-c98b-5010c0a61973/apply?source=x", "title": "Software Engineer Intern"},
      {"url": "https://apply.clearcompany.com/acme?jobId=8B425B51-f476-aba3-c98b-5010c0a61973", "title": "Web Development Intern", "company": "Acme Development", "jd": OTHER}),
     ({"url": "https://careers.acme.com/jobs/619654-operations-analyst-intern", "title": "Operations Analyst Intern", "company": "Acme.com"},

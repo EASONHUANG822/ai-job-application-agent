@@ -25,6 +25,13 @@ def real_site(url: str) -> str:
     return _TEST_SITE.sub(r"\1", url.strip())
 
 
+def jazzhr_page(url: str) -> str:
+    """JazzHR draws the same posting in two ways, with the same questions: /apply/jobs/details/<code> in the old one, /apply/<code> in the new one.
+    The one application that went in was sent from the new one; the old one gave Cicero's back twice as if no resume had been
+    attached, though it was the very file Viking took. Why isn't known. The address on file stays as it is: the job's id hangs on it."""
+    return re.sub(r"(?i)(//[\w-]+\.applytojob\.com/apply/)jobs/details/(?=\w)", r"\1", url)
+
+
 def normalize_url(url: str) -> str:
     p = urlsplit(real_site(url))
     query = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k)]

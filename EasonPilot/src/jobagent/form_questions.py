@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 import requests
 from bs4 import BeautifulSoup
 
-from . import http, jd
+from . import http, jd, rules
 
 UA = {"User-Agent": "jobagent/1.0 (personal job search)"}
 GAP = 2.0                       # seconds between two requests to one host
@@ -142,7 +142,7 @@ _JAZZ_PARTS = {"resumator-city-value": "City", "resumator-state-value": "State",
 def jazzhr(url: str, company: str) -> list[dict] | None:
     if not re.search(r"\.applytojob\.com/apply/\w", url):
         return None
-    return jazzhr_fields(_get(url).text)
+    return jazzhr_fields(_get(rules.jazzhr_page(url)).text)  # the old drawing has no <label>s: nothing could be read in advance
 
 
 def jazzhr_fields(page: str) -> list[dict] | None:

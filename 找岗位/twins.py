@@ -45,6 +45,9 @@ def by_number(url: str) -> tuple[str, str] | None:
         no = re.search(r"/careers/jobs/([0-9a-f-]{36})(?=/|$)", path, re.I)
         no = asked.get("jobid") or (no[1] if no else "")
         return ("clearcompany.com", no.lower()) if no else None
+    if host.endswith(".applytojob.com"):  # JazzHR：/apply/jobs/details/<编号> 和 /apply/<编号>/<标题> 是同一个岗位
+        no = re.search(r"^/apply/(?:jobs/details/)?(\w{8,})(?=/|$)", u.path)
+        return (host, no[1].lower()) if no else None
     if host.endswith("dayforcehcm.com"):
         host += "/" + re.sub(r"^/\w\w-\w\w/|^/", "", path).split("/")[0].lower()
         if no := re.search(r"/jobs/(\d+)$", path):  # 编号常常只有三四位；同一个岗位的 CANDIDATEPORTAL 有的大写有的小写

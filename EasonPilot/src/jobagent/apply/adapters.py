@@ -853,6 +853,17 @@ class Adapter:
         """The site's server has answered that it did not take the application: what it said. "" when it took it or can't be told."""
         return ""
 
+    def before_his_turn(self, page: Page) -> None:
+        """The person is about to look at the form and press Submit himself: show what the site keeps folded away."""
+
+    def given_back(self, page: Page, snap: Snapshot) -> str:
+        """The person pressed Submit and the site returned the form: its own words for why. "" when it says nothing, or nothing that is known."""
+        return ""
+
+    def paste_resume(self, page: Page, text: str) -> bool:
+        """The site's own way to give the resume as text instead of a file. True once it stands there."""
+        return False
+
     def another_page(self, page: Page) -> bool:
         """After the click that was taken for Submit: the form went on to one more page, so nothing has been sent yet."""
         return False
@@ -1998,7 +2009,7 @@ from . import ats_successfactors  # noqa: E402,F401 - adds itself to ADAPTERS; i
 
 def _own_site(url: str, ats: str = "") -> Adapter | None:
     """Systems recognised by their address, each in its own ats_*.py."""
-    from . import ats_adp, ats_applicantpro, ats_applicantstack, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_crelate, ats_eightfold, ats_knorr, ats_paycor, ats_phenom, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
+    from . import ats_adp, ats_applicantpro, ats_applicantstack, ats_avature, ats_breezy, ats_clearcompany, ats_cornerstone, ats_crelate, ats_eightfold, ats_jazzhr, ats_knorr, ats_paycor, ats_phenom, ats_pinpoint, ats_taleo, ats_teamtailor, ats_tiktok, ats_ukg, ats_workable
     if ats == "avature":  # also on the employer's own address: jobs.lenovo.com, careers.ibm.com, apply.deloitte.com
         return ats_avature.Avature()
     if ats == "teamtailor":  # as is this one: careers.robot.com/jobs/619654-…?ats=teamtailor
@@ -2014,7 +2025,7 @@ def _own_site(url: str, ats: str = "") -> Adapter | None:
         return None
     for cls in (ats_ukg.UKG, ats_taleo.Taleo, ats_avature.Avature, ats_adp.ADP, ats_tiktok.TikTok, ats_workable.Workable,
                 ats_breezy.Breezy, ats_paycor.Paycor, ats_pinpoint.Pinpoint, ats_teamtailor.Teamtailor, ats_clearcompany.ClearCompany,
-                ats_applicantpro.ApplicantPro, ats_applicantstack.ApplicantStack, ats_cornerstone.Cornerstone, ats_crelate.Crelate, ats_eightfold.Eightfold, ats_knorr.KnorrBremse):
+                ats_applicantpro.ApplicantPro, ats_applicantstack.ApplicantStack, ats_cornerstone.Cornerstone, ats_crelate.Crelate, ats_eightfold.Eightfold, ats_jazzhr.JazzHR, ats_knorr.KnorrBremse):
         if any(host == h or host.endswith("." + h) for h in cls.HOSTS):
             return cls()
     return None

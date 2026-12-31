@@ -133,9 +133,10 @@ def test_pressed_while_the_program_puts_the_files_back(site, monkeypatch):
     real = runner._files_again
 
     def meanwhile(page, *a):
-        page.evaluate("document.querySelector('#go').setAttribute('onclick', `" + LATER + "; return false`)")
-        press(page)
-        page.wait_for_timeout(200)
+        if not site.posts:  # 只点这一次
+            page.evaluate("document.querySelector('#go').setAttribute('onclick', `" + LATER + "; return false`)")
+            press(page)
+            page.wait_for_timeout(200)
         return real(page, *a)
     monkeypatch.setattr(runner, "_files_again", meanwhile)
     site.do = [press, lambda page: page.close()]
