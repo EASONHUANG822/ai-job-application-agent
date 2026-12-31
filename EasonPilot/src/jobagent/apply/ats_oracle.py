@@ -118,8 +118,9 @@ def identity_code(msg, address: str, site: str, company: str, since: datetime, b
     text = " ".join(re.sub(r"https?://\S+", "", text).split())
     from_oracle = sender.domain.lower().endswith((".oraclecloud.com", ".cloud.oracle.com")) and sender.username.lower().startswith(site + ".")  # the second: BCBSM
     # Oracle's one address for everybody, signed by a daughter: "Holland America Group" for an employer's Princess. Known by its time then;
-    # two such mails with different codes are still two codes, and neither is used.
-    from_oracle = from_oracle or by_time and (sender.addr_spec.lower() == "no-reply@oracle.com" and sent <= since + timedelta(seconds=25))
+    # two such mails with different codes are still two codes, and neither is used. "DANY Recruitment" <noreply@oracle.com> is the Manhattan
+    # District Attorney's Office.
+    from_oracle = from_oracle or by_time and (sender.addr_spec.lower() in ("no-reply@oracle.com", "noreply@oracle.com") and sent <= since + timedelta(seconds=25))
     # an employer may send Oracle's mails from its own address: then it must sign with its name
     named = re.findall(r"(?i)\b(?:sincerely|regards|thank you|thanks),?\s+(.{2,60}?)(?:(?: global)? (?:recruiting|careers|talent)|\s+team|[.,]|$)", text)
     if not from_oracle and not (company and any(_close_name(n, company) and not _COMMON.fullmatch(n.strip()) for n in named)):

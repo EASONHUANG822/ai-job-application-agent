@@ -333,3 +333,24 @@ def test_a_note_that_cannot_be_written_changes_nothing(tmp_path, monkeypatch):
     (tmp_path / "file").write_text("")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "file")
     runner._keep_broken("9", PlaywrightError("Locator.click: Timeout 5000ms exceeded."))
+
+
+CHAT = """<style>#c{position:fixed;right:10px;bottom:10px;width:%s;height:70%%;background:#fff;z-index:9} #f{text-align:right}</style>
+<div id=c class="%s"><h3>%s</h3><p>Before I can assist you, please review and accept our Terms and Conditions.</p><a href="#" onclick="window.hit = 'terms'; return false">Review Terms and Conditions</a>%s</div>"""
+
+
+@pytest.mark.parametrize("cls, title", [("", "Career Coach"), ("oda-chat-widget", "Hello"), ("site-chat open", "Ask me"), ("", "Chat with us")])
+def test_a_chat_window_over_the_button_is_put_out_of_sight(page, cls, title):
+    """Pike's Oracle site. Nothing in it is pressed or agreed to."""
+    page.set_content(FORM + CHAT % ("300px", cls, title, "<textarea></textarea>"))
+    adapters.click_through(page, page.locator("#go"), 700)
+    assert page.evaluate("[window.hit, window.sent, getComputedStyle(document.querySelector('#c')).display]") == [None, 1, "none"]
+
+
+@pytest.mark.parametrize("width, cls, title, more", [("300px", "", "Your application", "<textarea></textarea>"), ("90%", "chat", "Career Coach", ""), ("300px", "chat", "Career Coach", "<input type=file>"),
+                                                     ("300px", "coachella purchase", "Finish your profile", "<input type=email>")])
+def test_the_applications_own_window_stays(page, width, cls, title, more):
+    page.set_content(FORM + CHAT % (width, cls, title, more))
+    with pytest.raises(PlaywrightError):
+        adapters.click_through(page, page.locator("#go"), 700)
+    assert page.evaluate("[window.sent || 0, getComputedStyle(document.querySelector('#c')).display]") == [0, "block"]

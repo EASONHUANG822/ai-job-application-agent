@@ -508,3 +508,12 @@ def test_only_the_employers_that_let_us_in(tmp_path, monkeypatch):
     db.commit()
     got = {r["company"]: o.status for r, o in runner._run_apply(db, "dry_run", 5, None, True, False, 1, type("LLM", (), {"usage": Counter()})(), None)}
     assert got == {"Open": "dry_run", "Shut": "blocked"}
+
+
+def test_oracles_address_without_the_hyphen_goes_by_time_too():
+    """"DANY Recruitment" <noreply@oracle.com> is the Manhattan District Attorney's Office: the code had come, and wasn't taken."""
+    signed = {"sender": "noreply@oracle.com", "body": "pass code : 654321\nSincerely,\nDANY Recruitment"}
+    assert code(mail(**signed), company="Acme County Attorney's Office") == "654321"
+    assert code(mail(**signed, sent=CLICK + timedelta(seconds=40)), company="Acme County Attorney's Office") is None
+    assert code(mail(**{**signed, "sender": "noreply@oracle.com.example"}), company="Acme County Attorney's Office") is None
+    assert code(mail(**signed, auth="mx.google.com; dmarc=fail"), company="Acme County Attorney's Office") is None

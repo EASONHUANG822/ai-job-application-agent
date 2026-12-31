@@ -194,7 +194,21 @@ _COVER_JS = """(id) => {
   const r = e.getBoundingClientRect(), fixed = (x) => ['fixed', 'sticky'].includes(getComputedStyle(x).position);
   let box = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
   if (!box || e.contains(box) || box.contains(e)) return '';
+  const under = box;
   while (box.parentElement && !fixed(box)) box = box.parentElement;
+  // A chat window in a corner ("Career Coach" at Pike's Oracle site, 2026-12-31: "review and accept our Terms and Conditions" before it answers).
+  // Nothing in it is part of the application and nothing in it is agreed to: it is put out of sight, on this page only
+  const at = box.getBoundingClientRect(), names = (x) => `${x.tagName} ${x.id} ${typeof x.className === 'string' ? x.className : ''} ${x.getAttribute('aria-label') || ''} ${x.title || ''}`;
+  let chat = /^\\W*(career coach|career assistant|virtual assistant|recruiting assistant|chat( with us)?|chatbot)\\W*(\\n|$)/i.test((box.innerText || '').trim());
+  for (let x = under; x && !chat; x = x === box ? null : x.parentElement) chat = /(^|[\\s_-])(oda|chat|chatbot|livechat|webchat|career-coach)([\\s_-]|$)|chat-?(widget|window|bot)/i.test(names(x));
+  // whatever may be the application's own stays: a question, a code, a check for a person, "Are you sure?"
+  const own = box.querySelector('input[type]:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="text"]):not([type="search"]):not([type="checkbox"]), select, [required], [aria-required="true"], [aria-modal="true"], '
+      + 'input[autocomplete="one-time-code"], iframe[src*="captcha" i], iframe[title*="captcha" i], iframe[src*="challenge" i], iframe[title*="challenge" i]') || box.matches('[aria-modal="true"]')
+    || /\\b(submit|confirm|upload|sign in|log ?in|password|(verification|security) code|the code|(finish|complete|review) your|are you sure|applying for)\\b/i.test(box.innerText || '');
+  if (chat && fixed(box) && !box.contains(e) && at.width < innerWidth * 0.6 && !own) {
+    box.style.setProperty('display', 'none', 'important');
+    return 'chat';
+  }
   if (!fixed(box) || box.contains(e) || !/\\bcookies?\\b/i.test(box.innerText) || box.querySelector('textarea, select, input:not([type="checkbox"]):not([type="button"]):not([type="hidden"])')) return '';
   const words = (b) => (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
   const named = (rx) => [...box.querySelectorAll('button, a, [role="button"], input[type="button"]')].find((b) => b.offsetWidth && rx.test(words(b)));
@@ -212,7 +226,7 @@ def close_cover(page: Page, btn: dict) -> bool:
         said = page.evaluate(_COVER_JS, btn["id"])
         if said:
             page.wait_for_timeout(700)
-            log.info("   网站的 Cookie 提示盖住了「%s」，关掉了（%s）", btn.get("text", "")[:20], said[:30])
+            log.info("   网站的%s盖住了「%s」，关掉了（%s）", "聊天窗" if said == "chat" else " Cookie 提示", btn.get("text", "")[:20], said[:30])
             return True
     except PlaywrightError:
         return False
@@ -1526,6 +1540,14 @@ class Workday(Adapter):
         """The step "Take Assessment". Read from the bar of steps, never from the job's title ("Risk Assessment Intern")."""
         try:
             step = page.evaluate("""() => { const e = document.querySelector('[data-automation-id="progressBarActiveStep"]'); return e ? e.innerText : ''; }""")
+            # BrightView: a bar of dots without names. The step's own button says it
+            if page.locator('[data-automation-id="inlineAssessmentButton"]').filter(visible=True).count():
+                return True
+            # by its words only where nothing else is asked: beside boxes to fill it is an offer, and behind "Thank you for applying" it comes after the application
+            if page.get_by_role("button", name=re.compile(r"^\s*(take|start|begin) (the |your )?assessment( now)?\s*$", re.I)).filter(visible=True).count() \
+                    and not page.locator('input, select, textarea, button[aria-haspopup="listbox"]').filter(visible=True).count() \
+                    and not re.search(r"(?i)\b(optional|candidate home|my applications|thank you for (applying|your (application|interest))|application (has been |was )?(submitted|received))\b", page.inner_text("body")):
+                return True
         except PlaywrightError:
             return False
         return bool(re.search(r"(?i)\bassessments?\b", step) and not re.search(r"(?i)disab|self[- ]?ident", step))

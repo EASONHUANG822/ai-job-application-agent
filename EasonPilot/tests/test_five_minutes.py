@@ -203,3 +203,12 @@ def test_the_employers_site_may_be_a_list_of_its_own(monkeypatch):
     out = answers.plan([f], SimpleNamespace(json_chat=lambda *a, **k: {"answers": {}}), answers.config.profile(), {"company": "Ocean Spray", "title": "x", "url": "https://oceanspray.wd5.myworkdayjobs.com/a"}, Path("r.pdf"), {})
     assert [i.value for i in out.items] == ["Ocean Spray Website"] and f["heard"][:2] == ["Ocean Spray Website", "Ocean Spray Careers Site"]
     assert "oceanspraycareers.com" in f["heard"] and f["heard"][-1] == "Other"  # Baird's list inside: "Bairdcareers.com", "RWBaird.com"
+
+
+@pytest.mark.parametrize("more, test", [
+    ('<button>Take Assessment</button><button>Save and Continue</button>', True), ('<button style="display:none">Take Assessment</button>', False),
+    ('<button>Save and Continue</button><p>You must complete the assessment test</p>', False), ('<a href="#">Risk Assessment Intern</a><button>Assessment FAQ</button>', False)])
+def test_an_assessment_behind_a_bar_of_dots(page, more, test):
+    """BrightView: the bar names no step, and "Save and Continue" was pressed until the time was up."""
+    page.set_content(f'<ol><li data-automation-id="progressBarActiveStep"></li></ol><h2>Take Assessment</h2>{more}')
+    assert adapters.Workday().assessment(page) is test

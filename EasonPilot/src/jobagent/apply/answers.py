@@ -1434,7 +1434,8 @@ _RESTRICTIVE = re.compile(r"(?i)non-?\s?compet|non-?\s?solicit|non-?\s?disclosur
 # a promise made here and now: "I agree not to compete", "by submitting this I accept the attached Non-Compete", "I will keep …"
 _HERE_AND_NOW = re.compile(r"(?i)\bhereby\b|\b(agree|agrees|covenant|promise|undertake)s? (that i (will|shall)|not|never|to (be bound|abide|comply|keep|refrain|hold|waive|release|the (terms|attached|following)))\b|\bi (will|shall|must) (not|never|keep|refrain|hold|abide)\b|"
                            r"\bi (accept|am bound|have (signed|read and agreed))\b|\bby (signing|submitting|checking|clicking|applying)\b|\b(attached|set (forth|out)|below|herein|hereto|hereunder|following)\b|\bconstitut\w*|\beffective (now|immediately|today)|"
-                           r"\breleas\w*|\bwaiv\w*|indemnif|\bharmless\b|\bjury\b|class[- ]action|\bdeduct|\brepay|reimburse|liquidated|\b(\d+|six|twelve|one|two) (days?|months?|years?)\b|\bdrug\b|biometric|\bbefore (the|any|my) interview")
+                           r"\breleas\w*|\bwaiv\w*|indemni|\bharmless\b|\bjury\b|class[- ]action|\bdeduct|\brepay|reimburse|liquidated|\b(\d+|six|twelve|one|two)[- ](days?|months?|years?)\b|\bdrug\b|biometric|\bbefore (the|any|my) interview|"
+                           r"\band (will|shall|must|may|can|to) ?not\b|\bi (may|can) ?not\b|\bi enter into\b")
 # "I also agree to notify the organization … of any non-compete … agreements that I may have already signed with current and former employers"
 _TELLS_OF_OTHERS = re.compile(r"(?i)^\W*i (also |further |hereby )*(agree to|will|shall|must) (promptly )?(notify|inform|advise|tell) [^.;:]{0,90}\b(of|about) any\b[^.;:]{0,160}\b(agreements?|covenants?|restrictions?)\b[^.;:]{0,20}"
                               r"\b(that )?i (may )?have (already |previously )?(signed|entered into)( with [^.;:]{0,90})?(,? or (any )?other potential conflicts?)?\W*$")
@@ -1469,6 +1470,13 @@ _AND_HOUSE_RULES = re.compile(r"(?i:,? and (?:to )?abide by (?:all )?(?:of )?(?:
 _AGREES_TO = re.compile(r"(?i)\bagrees? to (?!(?:and )?(?:sign|execute|enter)\b|be (?:required|asked|expected)\b)")
 _IS_ASKED_TO = re.compile(r"(?i)\b(?:required|asked|expected|needed|need|have) to (?:(?!i\b)[\w,/-]+ ){0,6}$")
 _BEFORE_HIRED = re.compile(r"(?i)\bpre-employment process\b|\b(?:hired|employed) or not\b")
+# "If I am hired, I agree to sign the Company's confidentiality agreement" says the same as "I will be required to sign". Only behind
+# "if hired": "As a condition of employment, I agree to sign …" may well mean today. The whole sentence, or nothing: "… and, if hired, a non-compete
+# agreement" signs the other one now, "If employed by a competitor, …" isn't about being hired here
+_IF_HIRED = r"(?:if (?:i am |i['’]m )?(?:hired|employed|offered (?:a |the )?(?:job|position|employment))|upon (?:my )?(?:hire|employment))"
+_PAPER_TO_SIGN = (r"(?:(?:(?i:the|an?|any|its|your|our|company|employer|organi[sz]ation|standard|agreements?|or|and(?:/or)?|(?:non-?\s?)?(?:compet(?:e|ition)|solicit(?:ation)?|disclosure)|confidentiality|proprietary information)(?:['’][sS])?"
+                  r"|(?:[A-Z][\w&.-]*,? ){0,4}[A-Z][\w&.-]*['’][sS])(?:\s*[,/]\s*|\s+|(?=\W*$)))+")
+_AGREES_TO_SIGN = re.compile(rf"^\W*(?i:{_IF_HIRED}),? (?i:i (?:also |further )?agree to (?:sign|execute|enter into)) (?=.*(?i:agreement)){_PAPER_TO_SIGN}(?i:,? ?as a condition of (?:my )?employment)?\W*$")
 
 
 def _signs_later(s: str) -> bool:
@@ -1477,7 +1485,9 @@ def _signs_later(s: str) -> bool:
             and not re.search(r"\bI\b|[;:]", s[signs[-1].end():rules.start()]):  # part of what he "will be required to", no promise beside it
         s = s[:rules.start()] + s[rules.end():]
     # a promise made now takes other words than these: "… which I accept", "its terms already apply to me", "this application serves as my signature"
-    own = {w.lower() for w in re.findall(r"(?<![\w’'-])[a-z][a-z’'-]*", s)} | {w.lower() for w in re.findall(r"(?i)\b(?:accept\w*|appl(?:y|ies|ied)|sign(?:ature|ed)|bound|binding|consent\w*|assign|now|terms)\b", s)}
+    if _AGREES_TO_SIGN.match(s):
+        return bool(_RESTRICTIVE.search(s)) and not _HERE_AND_NOW.search(s)
+    own = {w.lower() for w in re.findall(r"(?<![\w’'-])[a-z][a-z’'-]*", s.lower() if s == s.upper() else s)} | {w.lower() for w in re.findall(r"(?i)\b(?:accept\w*|appl(?:y|ies|ied)|sign(?:ature|ed)|bound|binding|consent\w*|assign|now|terms)\b", s)}
     if own - _WORDS_OF_LATER:
         return False
     return bool(_RESTRICTIVE.search(s)) and (bool(_TELLS_OF_OTHERS.match(s)) or bool(_ONCE_HIRED.search(s)) and bool(_TO_BE_SIGNED.search(s)) and not _HERE_AND_NOW.search(s)
@@ -1648,7 +1658,7 @@ def _takes_on(text: str, arbitrated: bool):
     for rx in (_KEEPS_A_SECRET, _TAKES_ON, _TAKES_ON_TOO) if arbitrated else (_KEEPS_A_SECRET, _TAKES_ON, _TAKES_ON_TOO, _NO_JURY, _JUDGE_ALONE):
         for m in _in_sentences(rx, text):
             s = _sentence_at(text, m)
-            if settled(s):
+            if settled(s) or _says_not_bound(s):
                 continue
             if rx is _KEEPS_A_SECRET or rx is _TAKES_ON_TOO and re.search(r"(?i)confiden|secre|disclos|reveal|divulg|\btell\b|inform", m[0]):
                 others = _OF_ANOTHER_EMPLOYER.search(s) and not _AND_THEIR_OWN.search(_OF_ANOTHER_EMPLOYER.sub(" ", s))
@@ -1665,7 +1675,7 @@ def _open_part(text: str, beside: str = "") -> re.Match | None:
     """The first binding part of a text that the applicant's general yes doesn't cover."""
     text = _without_offer_items(_US_OFFICE.sub("US   ", text), beside)
     left = _without_info_release(text)  # not for what stands beside an arbitration agreement: that is read whole
-    return next((m for m in _BINDS.finditer(left) if not settled(_sentence_at(left, m))), None) or next(_takes_on(left, bool(_ARBITRATES.search(text))), None) or _worse_beside(text)
+    return next((m for m in _BINDS.finditer(left) if not settled(s := _sentence_at(left, m)) and not _says_not_bound(s)), None) or next(_takes_on(left, bool(_ARBITRATES.search(text))), None) or _worse_beside(text) or _sealed_beside(text)
 
 
 def binding_part(f: dict) -> str:
@@ -1691,8 +1701,66 @@ _COMMITS = re.compile(r"(?i)\b(agree|waiv|releas|hold|held|harmless|assign|ackno
 # an answer, not a promise: the pick "No, I am not subject to a non-compete or non-solicitation agreement"
 # Only these words may stand in it; anything else ("other than the Company's", "so I will sign") is read as a promise
 _KINDS = r"(?:non|not|to|(?:non)?compet(?:e|ition)|(?:non)?solicit(?:ation)?|(?:non)?disclosure|confidentiality|restrictive|employment|covenants?|agreements?|or|other|similar|any|an?)"
-_NOT_BOUND = re.compile(rf"(?i)^\W*(no\W+)?i (am|have) not (currently |presently )?(subject to|bound by|a party to|signed|entered into) (a|an|any) (?:{_KINDS}[\s,/-]+)*agreements?"
+_NOT_BOUND = re.compile(rf"(?i)^\W*(no\W+)?(?:i (?:hereby )?(?:confirm|certify|represent|affirm|state|declare)(?: and (?:confirm|certify|represent|affirm|state|declare))? that )?i (am|have) not (currently |presently )?(subject to|bound by|a party to|signed|entered into) (a|an|any) (?:{_KINDS}[\s,/-]+)*agreements?"
                         r"( with (a|any|my) ((former|current|previous|prior|past|present|or|other|another)\s+)*(employers?|company|companies))?\W*$")
+_WITH_A_FORMER_ONE = re.compile(r"(?i)\bwith (?:a|any|my) (?:(?:(?:former|current|previous|prior|past|present|or|other|another)\s+)*employers?|(?:(?:former|current|previous|prior|past|present)(?:\s+or)?\s+)+(?:company|companies))\W*$")
+
+
+def _says_not_bound(s: str) -> bool:
+    """He has signed nothing with any employer. An applicant's confidentiality agreement he has, for some
+    of these applications: "I confirm that I am not bound by any confidentiality agreement" is his to say, unless it means employers."""
+    return bool(_NOT_BOUND.match(s)) and (not re.search(r"(?i)confiden|disclos", s) or bool(_WITH_A_FORMER_ONE.search(s)))
+
+
+# "If hired, I agree to sign the Company's non-compete agreement. This application serves as my signature.", "… Its terms apply from today.", "… If I
+# break it I owe the Company $10,000.": what was for later is signed, in force or has its price by the sentence behind it. Nothing in there needs a word that stops by itself
+_THAT_PAPER = r"(?:the same|(?:the|that|this|those|these|such|said|its|their|my)(?: [\w-]+){0,2}? (?:agreements?|covenants?|restrictions?|obligations?|terms|conditions|provisions?|non-?compet\w*|duty|duties|one))"
+_IS_SIGNED_NOW = re.compile(
+    r"(?i)\b(?:serves?|counts?|stands?|constitutes?|acts?|operates?|is|are|be|deemed|treated|considered)(?: as)? (?:\w+ ){0,3}?signature\b(?![^.;]*\b(?:on|to|of|for) (?:this|the|my) (?:\w+ )?application\b)|\bsignature (?:to|on|for|of) " + _THAT_PAPER + r"\b|"
+    r"\bi (?:\w+ ){0,3}?(?:accept|agree (?:to|with)|consent to|sign|signed|enter into|comply with|abide by|bound by|read)\b (?:and \w+(?: to| with)? )?(?:it|them|" + _THAT_PAPER + r"|(?:the |your )?(?:company|employer|organi[sz]ation)['’]s)\b(?! offer| of (?:the |this |our |your )?(?:\w+ )?(?:privacy|website|site|use|service|application)\b)|"
+    r"\b(?:it (?:is|shall|will|becomes?|takes?|goes|appl\w+|binds?|lasts?|runs?|begins?|starts?|remains?|continues?)|" + _THAT_PAPER + r")\b(?! (?:would|will|shall|only)\b[^.;]{0,30}\b(?:my first day|(?:up)?on (?:my )?(?:hire|employment)|(?:once|if|when) i am hired))[^.;]{0,60}\b(?:appl(?:y|ies)|binds?|binding|effective|effect|force|begins?|starts?|commences?|lasts?|continues?|remains?|runs?|survives?|extends?)\b|"
+    r"\b(?:if|should) i (?:\w+ ){0,2}?(?:break|breach|violate|fail to (?:comply|honou?r|keep|sign))\b|\b(?:for|upon|in case of|in the event of) (?:any |a |each )?(?:breach|violation)\b|"
+    r"\b(?:cop(?:y|ies)|agreements?|text|terms|it)\b (?:[\w-]+ ){0,3}?(?:is|are) (?:\w+ )?(?:attached|enclosed|printed|set (?:out|forth)|shown|below)\b|\b(?:forms? |is |are |made )?(?:part of|incorporated (?:in|into)) this application\b|"
+    r"\buntil then\b|\bin the meantime\b|\bmeanwhile\b|\bfrom (?:today|now|(?:the|this) (?:moment|day|date|time))\b|\b(?:effective|as of) (?:today|now|immediately|the date)\b|"
+    r"\b(?:counts?|means|treated|considered?|deemed|regarded|as)\b[^.;]{0,30}\bsign(?:ed|ing)\b|\bcounts? as (?:my |an? )?(?:acceptance|agreement|consent)\b|\b(?:binds? me|appl(?:y|ies) to me)\b|"
+    r"\b(?:a|any|each|every) breach\b|\bbreaking (?:it|the|this|that)\b|\b(?:refuse|decline|fail) to sign\b|\bi (?:\w+ ){0,2}?(?:do|done) so\b|\bmy word on\b|\bi (?:hereby )?promise\b|"
+    r"\b(?:the|its) (?:period|duration|term) (?:is|shall|will|lasts?)\b|\bit (?:also )?covers\b|\b(?:follow|keep to|honou?r) (?:it|its|these|those|the same)\b")
+# behind "If hired, I agree to sign …" more is suspect: whatever speaks of a paper, a signature, money, a time, or of "it". No employer's text here had
+# that sentence yet, so a stop too many costs little
+_MAY_BE_ABOUT_IT = re.compile(r"(?i)\b(?:its?|itself|them|they|so|same|those|these|such|already|today|now|agreements?|covenants?|restrictions?|obligations?|periods?|duration|terms?|days?|months?|years?|owe|costs?|loss(?:es)?|penalt\w*|"
+                              r"documents?|clauses?|rules|versions?|contracts?|"
+                              r"(?:sign|promis|accept|breach|break|violat|refus|bind|bound|compet|solicit|consent|execut|enforc|govern|barred|attach|enclos)\w*)\b|[$€£]\s?\d")
+# behind "I may be required to sign …", which twenty of the kept texts have: only what names that paper, signs it for him or puts a price on it. Next to it
+# stand everyday sentences: "No representative may enter into any agreement for employment for a specified period", "Please sign and date below"
+_NAMES_IT = re.compile(r"(?i)\b(?:that|the|this|its|such|said|same) (?:same )?(?:agreement|covenant)s?\b|\bnon-?\s?compet\w*|\b(?:rivals?|competitors?)\b|\bsigned copy\b|\bsign(?:s|ing)? (?:it|(?:on|in) my (?:behalf|name|stead))\b|"
+                       r"\b(?:fill in|add|use|place|attach) my (?:\w+ )?(?:signature|name)\b|\b(?:adopt|approve) (?:it|its|that|them)\b|\brefus\w*[^.;]{0,20}\bto sign\b|\b(?:that|the|its) (?:documents?|clauses?)\b(?! i (?:provide|submit|upload))|\bthose rules\b|\b(?:held|consent|keep|stick) to it\b|\b(?:enforce|execute) it\b|\battached version\b|"
+                       r"\b(?:breach|violat)\w*\b[^.;]{0,60}\b(?:costs?|owe|pay|bonus|damages|liable|fined?)\b|\b(?:costs?|owe|pay|bonus|damages|liable|fined?|penalt\w*)\b[^.;]{0,60}(?:\b(?:breach|violat|refus)\w*|[$€£]\s?\d)")
+_ABOUT_THE_APPLICATION = re.compile(r"(?i)\bby signing(?: and submitting)?(?: below| (?:this|the|my) (?:\w+ )?application)?, i (?:certify|confirm|declare)\b|\bterms? of (?:the |this )?(?:privacy|website)\b|"
+                                    r"\b(?:my|the|this) (?:\w+ ){0,2}?signature (?:below )?(?:is|serves as|constitutes) my signature (?:to|on|for) this application\b|\bi have read (?:and (?:fully )?understand )?this application and sign it\b|\bit is (?:my responsibility|the policy)\b|\b(?:not|nor|neither)\b[^.;]{0,40}\b(?:employment|contract\w*|express\w*|implied) (?:\w+ ){0,3}?agreements?\b|\bthis (?:\w+ )?application will (?:remain|be) [^.;]{0,40}\bdays\b|"
+                                    # Toro: "A copy of the employee agreement would be given to me with my conditional offer of employment, unless state law prohibits such agreement."
+                                    r"\bcop(?:y|ies) of (?:the|that|any) (?:\w+ )?agreements? (?:(?:would|will|can|may) be (?:given|provided|sent|shown|available)|is available (?:on|upon) request)\b|\bunless (?:state )?law prohibits such agreement\b|"
+                                    r"\bi (?:hereby )?(?:represent|certify|confirm) that i have not signed any such (?:covenants?|agreements?)(?: or,? if signed,? that i have fully disclosed such (?:covenants?|agreements?) to the company,?"
+                                    r"(?: and provided the company with a complete copy of the (?:covenants?|agreements?))?)?(?=\W*$)|"
+                                    # says what the word means, of nobody: "Restrictive covenants, also called "covenants not to compete," are agreements, usually …"
+                                    r"^(?!.*\b(?:i|my|me|you|your|we|us|our|company|applicants?|candidates?)\b)[^.;]*\bcovenants?\b[^.;]{0,60}\bare agreements\b")
+
+
+def _sealed_beside(text: str) -> re.Match | None:
+    """Behind a sentence that is let through because it is for later, or tells of no ties: one of the next two that makes it binding today."""
+    if not _RESTRICTIVE.search(text or ""):
+        return None
+    left, about = 0, None
+    for m in re.finditer(r"(?:[^.;!?\n]|[.;!?](?!\s|$))+[.;!?]?", text):
+        if not re.search(r"[A-Za-z]{2}", s := " ".join(m[0].split())):
+            continue
+        later = _signs_later(s)
+        if left and (_IS_SIGNED_NOW.search(s) or about and about.search(_ABOUT_THE_APPLICATION.sub(" ", s))) and not settled(s):
+            return m
+        if _says_not_bound(s) or later and not _TELLS_OF_OTHERS.match(s):
+            left, about = 2, None if not later else _MAY_BE_ABOUT_IT if _AGREES_TO_SIGN.match(s) else _NAMES_IT
+        else:
+            left = max(left - 1, 0)
+    return None
 
 
 # about ties to somebody else, where nothing is promised: "it is your responsibility to notify NCR Atleos' hiring authority of any
@@ -1737,10 +1805,10 @@ def binding_sentences(text: str) -> list[str]:
             asked = bool(re.search(r"\?\W*(\(?required\)?)?\W*$", s))
         if _TIES_ELSEWHERE.match(s) and not _GIVES_UP.search(_COMPETES.sub("", s)):
             continue
-        if not asks and not (_NOT_BOUND.match(s)) and s not in out and (_GIVES_UP.search(s) and _COMMITS.search(s) and _IN_OWN_NAME.search(s) and not settled(s)
+        if not asks and not _says_not_bound(s) and s not in out and (_GIVES_UP.search(s) and _COMMITS.search(s) and _IN_OWN_NAME.search(s) and not settled(s)
                 or next(_takes_on(_ONE_OF_THE_LIST.sub("I will ", s) if listed else s, arbitrated), None)):
             out.append(s)
-    if not out and (worse := _worse_beside(text)):
+    if not out and (worse := _worse_beside(text) or _sealed_beside(text)):
         out.append(" ".join(worse[0].split()))
     return out
 
