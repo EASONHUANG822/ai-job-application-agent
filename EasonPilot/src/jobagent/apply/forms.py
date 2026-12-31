@@ -1822,6 +1822,70 @@ def _drop_pill(page: Page, f: dict, text: str) -> bool:
     return _pill_texts(page, f).count(text) < have.count(text)
 
 
+_ANY_OTHER = re.compile(r"(?i)\b(others?|not|unlisted|none|unknown|outside|unavailable)\b|\bnon\W?(u\W?s|listed|american)\b|^\W*n\W?a\W*$|"  # rather stop at a word too many
+                        r"^\W*(foreign|international)(\W+(schools?|universit\w+|univ|institut\w+|colleges?|or|and|foreign|international))*\W*$")
+# What the page itself tells those to do whose school the list lacks: "If you are unable to find your school, please enter "Not Found"" (Eversource),
+# "If your school is not listed, choose "Other-[Country Name]"", "... please search and select "Other""
+_LACKING = r"(\bnot\b|n['’]t\b|\bcannot\b|\bunable to\b|\bunlisted\b).{0,40}\b(list\w*|find|found|locate\w*|see|appear\w*|shown|available|there|option)|\bunlisted\b|\b(choose|select|enter|pick|use|type)\W{1,3}(other|not)\b"
+_WHAT_TO_PICK = re.compile(rf"(?i)^(?=.*\b(school|universit\w+|college|institution)s?\b).*({_LACKING})", re.M)
+
+
+def says_what_to_pick(text: str) -> bool:
+    return any(_WHAT_TO_PICK.search(s) for s in re.split(r"(?<=[.!?])\s|\n", text or "") if len(s) < 400)
+
+
+def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: str = "") -> bool:
+    """Whether Workday's own search says that its list has neither this school, by any of its names, nor an "Other".
+    Every word is searched for anew and has to be answered, with "No Items." or with other schools: a slow list looks like one without the school.
+    `listed` is a school of the same list, chosen in another entry. It is looked up before and after: a search that doesn't work, or a server that is
+    down, has "No Items." for that one too."""
+    box, net = _loc(page, f["id"]), traffic(page)
+    if not listed or _pill_count(page, f):
+        return False
+
+    def look(word: str) -> list[str] | None:
+        """All the schools the site has for this word, None when it didn't say."""
+        close_list(page)
+        box.click(force=True, timeout=5000)
+        box.fill("", timeout=5000)
+        _mark_options(page)
+        box.fill(word[:80], timeout=5000)
+        box.press("Enter", timeout=5000)
+        shown = _until_answered(page, 8000, lambda: _pill_count(page, f) > 0, floor=4000)
+        if (alone := _pill_texts(page, f)):  # a lone hit is chosen by the site itself
+            _clear_pills(page, f)
+            return None if _pill_count(page, f) else alone
+        asked = net.started != net.marked
+        if not shown or asked and not net.quiet(STEADY) or not asked and not page.evaluate(_NEW_OPTION_JS):
+            return None  # no answer in time: what stands there belongs to the word before
+        if any(re.match(r"(?i)^(loading|searching|type to search|start typing)", t) for t in shown):
+            return None
+        hits = [t for t in shown if not _NO_OPTIONS.match(t)]
+        hits = _whole_list(page, top=hits) if hits else hits  # only the rows in view are drawn: "Other" stood further down
+        return hits if len(hits) < 90 else None
+
+    def works() -> bool:
+        return any(norm(listed) in map(norm, look(term) or []) for term in _search_terms(listed))
+
+    try:
+        if not works():
+            return False
+        for word in dict.fromkeys([*(str(n).split()[0] for n in names if str(n).split()), "Other", *([f"Other {country}"] if country else []), "Not", "Foreign",
+                                   "International", "Unlisted", "None", "Non", "Non-US", "N/A", "Unknown", "Outside"]):
+            hits = look(word)
+            if hits is None or any(_ANY_OTHER.search(t) or is_unlisted_school(t) for t in hits) or any(own_school(n, hits) or any(school_named(n, t) for t in hits) for n in names):
+                return False
+        return works()
+    except PlaywrightError:
+        return False
+    finally:
+        try:
+            box.fill("", timeout=5000)
+            close_list(page)
+        except PlaywrightError:
+            pass
+
+
 def _fill_prompt_once(page: Page, f: dict, value: str, strict: bool, school: bool,
                       pick: Callable | None = None) -> str | None:
     loc = _loc(page, f["id"])

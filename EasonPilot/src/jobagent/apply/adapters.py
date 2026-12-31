@@ -19,7 +19,7 @@ from playwright.sync_api import Page
 
 from .. import config, site_pace
 from ..rules import detect_ats, normalize_url
-from . import accounts, timing, ui5
+from . import accounts, forms, timing, ui5
 from .answers import posted_pay
 from .forms import CHOICE_KINDS, EDU_SECTION, WORK_SECTION, Snapshot, norm, snapshot, work_section
 from .mail import CODE_TIMEOUT
@@ -1337,6 +1337,13 @@ _ENTRIES_JS = """(deleteLast) => {
   return out;
 }""".replace("__WORK__", json.dumps(f"^{WORK_SECTION}$")).replace("__EDU__", json.dumps(f"^{EDU_SECTION}$"))
 
+# The Delete button of the entry this box is in: going up from the box, the first that comes. Where several come at once none can be told
+# to be its own. Returns whether it was pressed.
+_DELETE_ITS_ENTRY_JS = """(box) => { for (let a = box.parentElement; a; a = a.parentElement) {
+  const del = [...a.querySelectorAll('button')].filter((b) => /^delete$/i.test((b.innerText || '').trim()));
+  if (del.length) return del.length === 1 && (del[0].click(), true); }
+  return false; }"""
+
 # The later of two "Language N" entries that name the same language: Penn State takes neither. An entry reaches up to where a second entry's heading would come in; where that
 # is at once, no Delete can be told to be its own. Only the list called "Language" names it: two languages may well share a level.
 # Returns how many entries there were when Delete was pressed, 0 when there was nothing to press.
@@ -1675,6 +1682,38 @@ class Workday(Adapter):
                 break
             log.info("   同一种语言有两条，删掉了后面那条")
         return changed
+
+    def leave_out_school(self, page: Page, errors: dict, ctx) -> int:
+        """As on SuccessFactors (Fluor): Jefferson Health's list has neither Nanjing University nor an "Other", and no entry goes without a school
+. The last entry goes then, never the school the applicant is at; the resume file still says it."""
+        from ..resume import structured
+        from .resume_fill import home_country
+        schools = (structured(ctx.row["resume"]) or {}).get("education") or []
+        n = len(schools)
+        if n < 2 or self._entries(page).get("edu") != n or self._targets(ctx)["edu"] != n:
+            return 0
+        name = schools[-1].get("school") or ""
+        asked = next((key for key, said in errors.items() if f"：选不中 {name!r}（" in said and re.match(rf"(?i)education {n} — .*\b(school|university|college)\b", key[1] or "")), None)
+        fields = forms.snapshot(page, self.root).fields
+        box = next((f for f in fields if (f["kind"], f["label"], f.get("nth", 0)) == asked), None)
+        if box is None or forms.says_what_to_pick(self.printed(page)):  # the list has an entry for it then, and the search was at fault
+            return 0
+        known = next((e for e in config.profile().get("education") or [] if e.get("school") == name), {})
+        first = next((f for f in fields if f["label"] == re.sub(r"\d+", "1", box["label"], count=1)), None)  # where the school is that the applicant is at
+        listed = next(iter(forms._pill_texts(page, first)[-1:]), "") if first else ""
+        if not forms.prompt_lacks(page, box, [name, *(known.get("aliases") or [])], listed, home_country(known) or home_country(schools[-1]) or "") \
+                or not page.locator(f'[data-ja-id="{box["id"]}"]').first.evaluate(_DELETE_ITS_ENTRY_JS):
+            return 0
+        for _ in range(40):  # up to 10 s: one that is still going would be added again
+            page.wait_for_timeout(250)
+            if (left := self._entries(page).get("edu")) != n:
+                break
+        if left != n - 1:
+            return 0
+        page.wait_for_timeout(500)
+        ctx.unlisted.add(name)
+        log.info("   学校列表里没有「%s」，也没有“其他”，这一段填不了，删掉（简历上有）", name)
+        return n
 
     def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
         problems = []
