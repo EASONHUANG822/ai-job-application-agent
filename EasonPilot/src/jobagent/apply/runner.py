@@ -91,6 +91,7 @@ class ApplyContext:
     accounts_in_dry_run: bool = False          # allow Workday sign-in / sign-up during dry runs
     headed: bool = False                       # a person can see the window (and finish a CAPTCHA themselves)
     unwatched: bool = False                    # there is a window, but nobody was asked to look at it: it says so
+    he_submits: bool = False                   # in a window that comes forward the person presses Submit, not the program
     guest_tried: bool = False                  # "Apply without an account" was pressed for this job
     resume_pdf: Path | None = None             # this job's resume file
     person_checks: int = 0                     # whole-page "are you human" checks a person passed for this job
@@ -1435,13 +1436,18 @@ def _letters(v) -> str:
 
 def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list, shots: list, shot) -> Outcome | None:
     """None: that wasn't the last page after all (adapter.another_page): the next one wants filling."""
+    his = _his_to_send(adapter, ctx)
     try:
         # A check may come up after the click (Dayforce, SuccessFactors) and runs out in two minutes: this window's turn comes first.
         # Where the box stood in the form and is ticked, another check is rare.
         # Not at Greenhouse: there the unattended ones wait behind this one (_code_turn), and it asks for a code, not for a click.
-        if getattr(ctx, "headed", False) and not getattr(adapter, "emails_code", False) and forms.snapshot(page, None).captcha_box != "done":
+        if his or getattr(ctx, "headed", False) and not getattr(adapter, "emails_code", False) and forms.snapshot(page, None).captcha_box != "done":
             person.take(page, ctx)
-        return _press_submit(page, adapter, sub, ctx, qa, shots, shot)
+        out = _press_submit(page, adapter, sub, ctx, qa, shots, shot)
+        if his and out:
+            with contextlib.suppress(PlaywrightError):
+                page.wait_for_timeout(SEEN)  # the confirmation is his to see before the window goes
+        return out
     finally:
         person.leave(ctx)
 
@@ -1449,14 +1455,131 @@ def _submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list
 _CHECKERS = re.compile(r"captcha|turnstile|challenges\.cloudflare|arkoselabs|google|gstatic|doubleclick|facebook|linkedin|bing\.|clarity|hotjar|analytics|sentry|newrelic|nr-data|datadog|segment\.|pendo|fullstory|qualtrics")
 
 
-def _check_is_up(snap: forms.Snapshot) -> bool:
-    """A check stands on the page and waits for the person. The form's own box, ticked, is still to be seen there while the site sends."""
-    return snap.captcha and not (snap.captcha_box == "done" and not any(re.search(r"captcha|cloudflare|arkose", f) and int(f.rsplit("x", 1)[1]) > 100 for f in snap.frames))
+def _pictures(snap: forms.Snapshot) -> bool:
+    return any(re.search(r"captcha|cloudflare|arkose", f) and int(f.rsplit("x", 1)[1]) > 100 for f in snap.frames)
+
+
+def _check_is_up(snap: forms.Snapshot, his: bool = False) -> bool:
+    """A check stands on the page and waits for the person. The form's own box, ticked, is still to be seen there while the site sends; where
+    he presses Submit himself (`his`), an empty one is part of a form that came back (_is_back)."""
+    return snap.captcha and not (snap.captcha_box in (("done", "open") if his else ("done",)) and not _pictures(snap))
 
 
 def _went_out(sent: list[str]) -> list[str]:
     """What the page has sent, the checks themselves and those who count visitors left out."""
     return [s for s in sent if not _CHECKERS.search(urlsplit(s.split(" ", 1)[1]).netloc)]
+
+
+SEEN = 3000  # ms
+GIVEN_BACK = 4  # times he gets the same form again
+BACK_AFTER = 4  # seconds a page may take to show that it is sending
+
+
+def _is_back(adapter: Adapter, snap: forms.Snapshot, net, pressed: int, before: forms.Snapshot) -> bool:
+    """He pressed Submit and the form is still there, wanting something: a box unticked again, red words, or nothing was sent at all.
+    An empty form with an empty box after something was sent may be one that went in: sites clear it for the next applicant."""
+    return not _pictures(snap) and adapter.submit_button(snap) is not None and net.quiet(1500) and (
+        snap.captcha_box == "open" and _kept(before, snap) or any(e not in before.errors for e in snap.errors) or not _went_out(net.sent[pressed:]))
+
+
+def _kept(before: forms.Snapshot, snap: forms.Snapshot) -> bool:
+    """What was filled in still stands there (files aside)."""
+    held = lambda s: {(f.get("label"), f.get("nth", 0)): _letters(f["value"]) for f in s.fields if f["kind"] != "file" and not forms.is_empty(f)}  # noqa: E731
+    was, now = held(before), held(snap)
+    return 2 * sum(now.get(k) == v for k, v in was.items()) >= len(was)
+
+
+def _his_to_send(adapter: Adapter, ctx: ApplyContext) -> bool:
+    """In a window that comes forward for a click he presses Submit himself, and it stays until the application is in. The program used to
+    press it the moment the box was ticked, and the window was gone. Not at Workday, where the check comes before the
+    form, nor where a code is emailed (Greenhouse): no window comes forward there."""
+    return bool(getattr(ctx, "he_submits", False)) and adapter.person_submits and not getattr(adapter, "emails_code", False)
+
+
+# Counts his presses on the form's button (by its words: a page drawn anew has another one) and any click or key at all
+_WATCH = """(words) => {
+  const said = (e) => (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  if (window.__jaPress) return;
+  const seen = window.__jaPress = {sent: 0, any: 0};
+  const isButton = (e) => e.matches && e.matches('button, [role="button"], input[type="submit"], input[type="button"], a, kb-button');
+  document.addEventListener('click', (e) => {
+    if (!e.isTrusted) return;
+    seen.any++;
+    if (e.composedPath().some((x) => isButton(x) && said(x) === words.toLowerCase())) seen.sent++;
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.isTrusted) seen.any++; }, true);
+  document.addEventListener('submit', (e) => { if (seen.any) seen.sent++; }, true);
+}"""
+_COUNT_ANEW = "() => { if (window.__jaPress) window.__jaPress.sent = window.__jaPress.any = 0; }"
+
+
+def _he_presses(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, net, what: str, sent: int, arrived, maybe: bool = False) -> None:
+    """The window comes forward and stays. Returns once he has pressed Submit, or another page has come. He may tick the box first, solve
+    pictures, correct a line: nothing on the page is touched meanwhile. `sent`: what the page had sent when his turn began. `maybe`: an
+    earlier press of his may have sent the application."""
+    touched, box, lost, polled = False, "", 0, sent
+
+    def nothing_left(why: str) -> Exception:
+        # Without a click or a key on the page nothing he did can have sent it. What went out since the last look counts too: he can press
+        # Submit and close the window within one look (`polled`)
+        return Unconfirmed(f"{why}，但窗口里有人动过、网页也发出过东西，不确定有没有提交：先查邮箱") \
+            if maybe or touched and _went_out(net.sent[sent:]) or _went_out(net.sent[polled:]) else Blocked(f"{why}，申请没有提交；这份要你本人点（我是真人、提交）")  # these words put it on the list of 找岗位/together.py again
+
+    words = " ".join((sub.get("text") or "").split())
+    page.evaluate(_WATCH, words)
+    timing.mark("等本人点")
+    _call_person(page, what, sub)
+    end = time.time() + PERSON_WAIT
+    while time.time() < end:
+        try:
+            page.wait_for_timeout(300)
+            now = len(net.sent)
+            seen = page.evaluate("() => window.__jaPress || null")
+            touched, polled = touched or bool(seen and seen["any"]), now
+            if seen is None or seen["sent"]:
+                break
+            snap = forms.snapshot(page, None)
+            if arrived(snap):
+                break
+            lost = 0
+        except PlaywrightError:
+            if page.is_closed() or (lost := lost + 1) > 60:
+                raise nothing_left("窗口被关掉了，没看到点提交") from None
+            time.sleep(0.3)
+            continue  # the next page is on its way
+        if snap.captcha_box != box:
+            touched = touched or (box, snap.captcha_box) == ("open", "done")  # some forms go out by themselves once the box is ticked
+            box = snap.captcha_box
+            if box == "done":
+                end = max(end, time.time() + PERSON_WAIT)
+    else:
+        with contextlib.suppress(PlaywrightError):  # he may press it in this very moment: nothing leaves from here on, an attempt counts as sent
+            page.route("**/*", lambda r: r.abort())
+            page.wait_for_timeout(500)
+        try:
+            seen = page.evaluate("() => window.__jaPress || null")
+        except PlaywrightError:
+            seen = None
+        touched, polled = touched or seen is None or bool(seen["any"]), len(net.sent)
+        person.nobody_came()
+        raise nothing_left(f"{max(1, PERSON_WAIT // 60)} 分钟内没有点提交")
+    person.came()
+
+
+def _files_again(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> list[str]:
+    """A form the site gives back has lost its files (JazzHR): the ones it had go in again, so that he needn't look for them."""
+    put = []
+    for f in forms.snapshot(page, adapter.root).fields:
+        if f["kind"] != "file" or not forms.is_empty(f):
+            continue
+        had = [q["value"] for q in qa if q["kind"] == "file" and not q.get("error") and q["value"] in ("resume", "cover_letter")]
+        about = [w for w, name in (("resume", r"resume|résumé|\bcv\b"), ("cover_letter", "cover letter")) if re.search(name, f["label"] or "", re.I)]
+        what = about[0] if len(about) == 1 and about[0] in had else ""
+        if what and (path := resolve_file(ctx.profile, ctx.row, what, f.get("accept", ""))) and path.is_file():
+            with contextlib.suppress(PlaywrightError):
+                if not forms._upload(page, page.locator(f'[data-ja-id="{f["id"]}"]').first, path):
+                    put.append(path.name)
+    return put
 
 
 def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa: list, shots: list, shot) -> Outcome | None:
@@ -1489,8 +1612,17 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
             seen = [*(f"网页自己报错：{e[:120]}" for e in net.broke[broke:][-1:]), *(f"页面上的弹窗：{w[:80]}" for w in snap.frames[:1])]
             raise Failed("按了提交，但网页什么也没发出去，申请没有交上" + (f"（{'；'.join(seen)}）" if seen else ""))
 
+    his, given_back, pressed, maybe = _his_to_send(adapter, ctx), 0, sent, False
+    said_before = his and adapter.is_success(before)  # "Thank you for your interest in Acme" over the form itself
+
+    def arrived(snap: forms.Snapshot) -> bool:
+        return adapter.is_success(snap) and not (said_before and adapter.submit_button(snap) is not None)
     try:
-        press_through(page, sub)
+        if his:
+            first = "先点“我是真人”，再" if before.captcha_box == "open" else ""
+            _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 已填好：请你{first}自己点提交（等 {PERSON_WAIT // 60} 分钟）。窗口等看到结果才收起来", sent, arrived)
+        else:
+            press_through(page, sub)
     except PlaywrightError:  # it may have gone through all the same
         with contextlib.suppress(PlaywrightError):
             page.wait_for_timeout(3000)
@@ -1501,6 +1633,7 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
     code_by_hand = False  # a person is typing the emailed code in the visible window
     mailed = False  # the link the site emailed has been opened
     calls, asked_at = 0, sent  # how often the person was called, and how much the page had sent by then
+    pressed_at = time.time()
     while time.time() < deadline:
         try:
             page.wait_for_timeout(2000)
@@ -1523,12 +1656,34 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
             continue
         needs_code = adapter.email_code_needed(page, snap)
         ctx.code_active = ctx.code_active or needs_code
-        if adapter.is_success(snap):
+        if arrived(snap):
             coded, ctx.code_active = ctx.code_active, needs_code
             shot("submitted")  # the proof; after an emailed code too, once the page no longer asks for or shows one
             ctx.code_active = coded
             return Outcome("submitted", "提交成功（看到确认页面）", qa, shots, before.url if ctx.code_active else page.url)
-        if snap.captcha and (not ctx.headed or _check_is_up(snap)):
+        so_far = len(net.sent)
+        if his and time.time() - pressed_at > BACK_AFTER and not needs_code and _is_back(adapter, snap, net, pressed, before) and not _still_sending(page):
+            page.evaluate(_COUNT_ANEW)  # what he presses from here on counts, also while the files go in
+            red = any(e not in before.errors for e in snap.errors)
+            maybe = maybe or not red and bool(_went_out(net.sent[pressed:so_far]))  # it went somewhere, and nobody says why the form is still here
+            shot("after-submit")
+            if not _kept(before, snap):  # loaded anew: an empty form is not his to send
+                if maybe:
+                    raise Unconfirmed("你点了提交，网页发出过东西，后来表空了，不确定有没有交上：先查邮箱")
+                raise Failed("你点了提交，网站把表退了回来，填好的内容也没了，申请没有交上：" + "；".join(snap.errors[:3])) if red else \
+                    Blocked("网页重新载入了，填好的内容不在了，申请没有提交；这份要你本人点（我是真人、提交）")
+            if (given_back := given_back + 1) > GIVEN_BACK:
+                if maybe:
+                    raise Unconfirmed("你点了几次提交，表一直还在，但网页发出过东西，不确定有没有交上：先查邮箱")
+                raise Failed("你点了提交，网站几次都把表退了回来，申请没有交上" + (f"：{'；'.join(snap.errors[:3])}" if snap.errors else ""))
+            _files_again(page, adapter, ctx, qa)
+            pressed = so_far
+            _he_presses(page, adapter, sub, ctx, net, f"{ctx.row['company']} 的表还在，不确定交上没有：网页上要是写着已经收到，别再点，直接关掉窗口；没写就再点一次提交" if maybe else
+                        f"{ctx.row['company']} 的表还在，没交上" + (f"（{snap.errors[0][:60]}）" if snap.errors else "") + "：看一眼红字，再点一次提交", so_far, arrived, maybe)
+            pressed_at, deadline, waited_for_human = time.time(), time.time() + 30, False
+            timing.mark("等确认页")
+            continue
+        if snap.captcha and (not ctx.headed or _check_is_up(snap, his)):
             if not ctx.headed:
                 shot("captcha")
                 if adapter.may_have_sent:
@@ -1552,7 +1707,8 @@ def _press_submit(page: Page, adapter: Adapter, sub: dict, ctx: ApplyContext, qa
             own = accounts._registrable(urlsplit(page.url).netloc)
             if any(accounts._registrable(urlsplit(s.split(" ", 1)[1]).netloc) == own for s in _went_out(net.sent[asked_at:])):
                 person.came()
-                person.leave(ctx)  # done with: the next window may come while this one waits for its confirmation
+                if not his:
+                    person.leave(ctx)  # done with: the next window may come while this one waits for its confirmation
         if not needs_code and not snap.captcha and (no := adapter.turned_away()):
             shot("after-submit")
             raise Failed(f"点了提交，网站没有收下，申请没有交上：{no}")
@@ -1626,14 +1782,16 @@ _TO_THE_BOX = """() => {
   const box = Array.from(document.querySelectorAll('iframe')).find((f) => /recaptcha|hcaptcha|turnstile|challenges\\.cloudflare/.test(f.src)
     && f.getBoundingClientRect().height >= 60 && !f.closest('.grecaptcha-badge'));
   if (box) box.scrollIntoView({block: 'center', behavior: 'instant'});
+  return !!box;
 }"""
 
 
-def _call_person(page: Page, what: str) -> None:
+def _call_person(page: Page, what: str, button: dict | None = None) -> None:
     """Bring the window forward and say so on the desktop (macOS): the person may be doing something else."""
     log.warning("   ⚠ %s", what)
     try:
-        page.evaluate(_TO_THE_BOX)  # always at the same place of the window: with many in a row the mouse can stay there
+        if not page.evaluate(_TO_THE_BOX) and button:  # always at the same place of the window: with many in a row the mouse can stay there
+            page.evaluate("(id) => { const b = document.querySelector(`[data-ja-id=\"${id}\"]`); if (b) b.scrollIntoView({block: 'center', behavior: 'instant'}); }", button["id"])
         page.bring_to_front()
         if sys.platform == "darwin":
             bring_forward()
@@ -1966,8 +2124,9 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
                         shot("before-submit")
                         click = "；表单里有“我是真人”的勾选框，正式投时要你本人点" if snap.captcha_box == "open" else ""
                         return Outcome("dry_run", "已填完，停在提交前（试运行，没有提交）" + click, qa, shots, page.url)
-                    timing.mark("等本人点")
-                    _person_ticks_box(page, adapter, ctx, shot)
+                    if not _his_to_send(adapter, ctx):  # else he ticks the box and presses Submit in one go, further down
+                        timing.mark("等本人点")
+                        _person_ticks_box(page, adapter, ctx, shot)
                     timing.mark("排队交")
                     with _code_turn(page, adapter, ctx):
                         _still_filled(page, adapter, ctx, checked, shot)
@@ -2368,7 +2527,8 @@ def _run_apply(db: DB, mode: str, target: int | None, ids: list[str] | None, hea
 
     def worker(i: int) -> None:
         ctx = ApplyContext(llm=llm, profile=profile, mode=mode, mailbox=mailbox, credentials=credentials,
-                           shots_dir=shots_dir, headed=not headless and attended, unwatched=not headless and not attended, db_path=db.path, reviewer=reviewer,
+                           shots_dir=shots_dir, headed=not headless and attended, unwatched=not headless and not attended,
+                           he_submits=not headless and attended and mode == "submit", db_path=db.path, reviewer=reviewer,
                            accounts_in_dry_run=allow_accounts or bool(cfg.get("accounts_in_dry_run", False)), descriptions=descriptions or {},
                            places=places or {})
         try:

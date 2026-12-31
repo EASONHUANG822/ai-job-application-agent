@@ -541,6 +541,7 @@ class Adapter:
     name = "generic"
     root: str | None = None
     may_have_sent = False  # a human check seen after Submit doesn't prove that nothing was sent
+    person_submits = True  # in a window that comes forward the person presses Submit himself (runner._his_to_send)
     redraws_steps = False  # each step replaces the fields of the one before: wait for that before reading the next
     NEXT = re.compile(r"(?i)^(next|continue|save (and|&) continue|next step|proceed|continue (to|with) (apply|(the |your )?application))$")
     SUBMIT = re.compile(r"(?i)^(submit( (my |your )?application)?|send( my)? application|finish|complete application)$")
@@ -1391,6 +1392,7 @@ class Workday(Adapter):
     """Multi-step Workday flow: Apply → (sign in / create account) → steps with Save and Continue → Submit."""
 
     name = "workday"
+    person_submits = False  # its check comes before the form; the window is behind by the time it is filled
     redraws_steps = True
     root = '[data-automation-id="applyFlowPage"], main, body'
     SUBMIT = re.compile(r"(?i)^submit$")
