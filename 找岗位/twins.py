@@ -36,6 +36,17 @@ def by_number(url: str) -> tuple[str, str] | None:
         no = re.search(r"_([^_/]*\d[^_/]*)$", path)
         short = re.sub(r"-\d$", "", no[1]) if no else ""
         return (who[1].lower(), (short if re.search(r"\d{3}", short) and not re.fullmatch(r"\D*20\d\d", short) else no[1]).lower()) if no else None
+    if host.endswith(".isolvedhire.com"):  # ApplicantPro 的另一个网址，公司代号和编号都一样
+        host = host.removesuffix(".isolvedhire.com") + ".applicantpro.com"
+    # 编号在问号后面、或者网址里标题写不写都行的四种：以前认不出来，全靠公司名、标题和正文像不像
+    if host.endswith(".taleo.net") and asked.get("job"):
+        return host, asked["job"].lower()
+    if host == "recruitingbypaycor.com":
+        return (host, asked["id"].lower()) if asked.get("id") else None
+    if no := re.search(r"/(?:JobDetail|FolderDetail|JobApplication|Job-Description)/(?:[^/]+/)?(\d+)$", path, re.I):  # Avature
+        return host, no[1]
+    if no := re.search(r"/postings/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=/|$)", path, re.I):  # Pinpoint
+        return "pinpointhq.com", no[1].lower()
     if host.endswith(".oraclecloud.com"):
         host = re.sub(r"-(?:dev|test)\d*(?=-|$)", "", host.split(".")[0])
     if host.endswith(".csod.com"):  # Cornerstone：同一个岗位有 /requisition/90768/application 和 /home/requisition/90768 两种链接

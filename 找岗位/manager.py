@@ -38,6 +38,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import requests
 import yaml
 
 import board
@@ -488,8 +489,19 @@ def brief(b: board.Board, plan: dict) -> str:
     return "\n".join(out)
 
 
-DATASET = Path(__file__).with_name("上次读数据集.txt")  # 公开职位数据集每天更新一次，一天读一次就够
+DATASET = Path(__file__).with_name("上次读数据集.txt")  # 公开职位数据集每天更新一次，读一次就够
+MANIFEST = "https://storage.stapply.ai/jobs/v1/manifest.json"  # 写着这份数据是几点做出来的
 WHOLE, WHOLE_EVERY = Path(__file__).with_name("上次全找.txt"), 4 * 3600  # 马上能投的不够时，隔这么久把公开搜索整个翻一遍，不只看最近两天的
+
+
+def new_data() -> bool:
+    """数据集比上次读的时候新。它每天早上八点半左右换新的；原来按“今天读过没有”算，过了零点就去读，读到的一直是前一天那份。"""
+    last = DATASET.stat().st_mtime if DATASET.exists() else 0
+    try:
+        made = requests.get(MANIFEST, headers={"User-Agent": "job-finder/1.0"}, timeout=20).json()["generated_at"]
+        return datetime.fromisoformat(made).timestamp() > last
+    except (requests.RequestException, ValueError, KeyError, TypeError):  # 问不到就照一天一次
+        return time.time() - last >= 86400
 
 
 def refill() -> int:
@@ -510,8 +522,8 @@ def _refill() -> int:
         whole = ready(b) < board.low_water() and (not WHOLE.exists() or time.time() - WHOLE.stat().st_mtime >= WHOLE_EVERY)
     if whole:
         WHOLE.touch()
-    if not DATASET.exists() or date.fromtimestamp(DATASET.stat().st_mtime) != date.today():
-        DATASET.touch()  # 先记下：读不成也等明天，不每小时下载一遍 1.6 GB
+    if new_data():
+        DATASET.touch()  # 先记下：读不成也等下一份，不每小时下载一遍 1.6 GB
         subprocess.run([sys.executable, "-B", str(HERE / "dataset.py")])
     subprocess.run([sys.executable, "-B", str(HERE / "more_boards.py"), *(["--sites", "0"] if whole else ["--fresh"])])  # 名单以外的公司、没有整页接口的系统（Paylocity、SuccessFactors、Breezy）：公开职位搜索里最近两天新出的，约一分钟
     with contextlib.suppress(subprocess.TimeoutExpired):  # 它自己最多十分钟，再加放进总表；网站不出声的时候不等

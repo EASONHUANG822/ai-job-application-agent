@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import re
 import tempfile
 from collections import Counter
@@ -32,6 +34,7 @@ from jobagent import jd, rules
 DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
 SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "applicantpro", "clearcompany", "eightfold", "bamboohr", "jazzhr", "dayforce", "taleo", "crelate", "greenhouse", "ashby")  # 程序会投的，其中三个最后要本人点一下（together.CLICK）
 FILE = {"taleo": "taleo_enterprise"}  # 数据集里的文件名不一样的；它叫 taleo 的那份是 Taleo Business Edition，另一个系统
+SHELL = "talentbrew"  # Radancy 做的公司官网，只是外壳：只拿网址（fronts.py 要），不当成岗位
 LISTED = ("workday", "greenhouse", "ashby")  # 招聘页名单.json 里收的系统
 PARTIAL = ("cornerstone",)  # 数据集里的正文只有半截，“只收本科生”“要美国公民”常常不在里面
 STALE = 4  # 数据集几天没重新看过的，可能已经关了
@@ -43,24 +46,43 @@ FROM_DATA = "JD 来自公开职位数据集（stapply），官网程序读不到
 _ENTRY = re.compile(r"\s*\((?:external|college|campus|intern|student|early)[^)]*\)\s*$", re.I)  # An employer (CollegeInternships)
 
 
-def american(place: str, country: str, title: str, url: str) -> bool:
-    """数据集写了国家的听它的；没写的，地点或网址里要看得出在美国。什么都看不出的不要：里面混着马来西亚、新加坡、中国的。"""
+def american(place: str, country: str, title: str, url: str, at_home: bool = False) -> bool:
+    """数据集写了国家的听它的；没写的，地点或网址里要看得出在美国。什么都看不出的不要：里面混着马来西亚、新加坡、中国的。
+    at_home：这家公司别的岗位几乎全在美国，那么只写“Multiple Locations”“Corporate Office”“Remote”或者空着的也是美国的。"""
     if country:
         return country == "US"
+    if at_home and sponsor.in_us("", title) and rules.is_us_location(place):  # 美国公司也有写着 Toronto、London 的
+        return True
     if place.strip():
         return bool(sponsor.in_us(place, title) and more_boards._HERE.search(place)) or bool(re.search(r",\s*(%s)\b" % "|".join(sorted(more_boards.rules.US_STATES)), place))
     return bool(_US_LINK.search(url))
 
 
-def posting(system: str, row: dict, oldest: str) -> dict | None:
-    """数据集的一行 → more_boards.sift 认得的岗位；不是美国实习、太久没更新的是 None。"""
+_THIS_SUMMER = re.compile(r"(?i)\bsummer\W{0,3}(?:20)?27\b|\b2027\W{0,3}summer\b")
+_STARTS_WORK = re.compile(r"(?i)new (?:college )?grad|full[- ]?time|entry[- ]level|\bgraduates\b|\bstart(?:s|ing)?\b|\bcamp|teacher|nurse|\bRN\b|residen|cohort|\bco[- ]ops?\b|\b(?:tax|audit|assurance|leasing) associate")
+_CALLED_INTERN = re.compile(r"(?i)\b(?:this|our|the|an?|paid|summer|as|2027)\b(?:[ -]\w+){0,3} intern(?:ship)?s?\b")
+
+
+def hidden_intern(title: str, text: str) -> bool:
+    """岗位名只写了 Summer 2027、没写 intern，正文说了是实习的：某公司“Software Development - Summer 2027”、Superior“Information Technology … - Summer 2027”。
+    提到一两次的多半是“有实习经历优先”，不算；夏天入职的正式工作也不算。"""
+    if not _THIS_SUMMER.search(title) or _STARTS_WORK.search(title):
+        return False
+    said, called = len(re.findall(r"(?i)\bintern(?:ship)?s?\b", text)), len(_CALLED_INTERN.findall(text))
+    return said >= 3 and called >= 1 or said >= 2 and called >= 2
+
+
+def posting(system: str, row: dict, oldest: str, homes: frozenset | set = frozenset()) -> dict | None:
+    """数据集的一行 → more_boards.sift 认得的岗位；不是美国实习、太久没更新的是 None。homes：岗位几乎全在美国的公司。"""
     title, place, url = " ".join((row["title"] or "").split()), row["location"] or "", row["url"] or ""
-    if not url or not sponsor.INTERN.search(title) or str(row["fetched_at"] or "9") < oldest or _INSIDE.search(url) or not american(place, row["country_iso"] or "", title, url):
+    if not url or str(row["fetched_at"] or "9") < oldest or _INSIDE.search(url) or not american(place, row["country_iso"] or "", title, url, (row["company"] or "") in homes):
+        return None
+    if not (by_name := sponsor.intern(title)) and not hidden_intern(title, row["description"] or ""):
         return None
     if system in ("teamtailor", "eightfold") and rules.detect_ats(url) != system:  # 挂在公司自己的网址上（careers.robot.com/jobs/619654-…、www.careers.teva/careers/job/…），光看网址认不出是哪种系统
         url += ("&" if "?" in url else "?") + f"ats={system}"
     return {"ats": system, "company": _ENTRY.sub("", (row["company"] or "").strip()), "title": title, "url": url, "location": place, "posted": str(row["posted_at"] or ""), "us": True,
-            "from": f"公开职位数据集 stapply（{date.today()}）", "text": row["description"] or ""}
+            "from": f"公开职位数据集 stapply（{date.today()}）", "text": row["description"] or ""} | ({} if by_name else {"intern": True})
 
 
 def download(folder: Path) -> None:
@@ -78,6 +100,8 @@ def download(folder: Path) -> None:
         part.replace(to)
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(one, SYSTEMS))
+    with contextlib.suppress(requests.RequestException):  # 只是补网址用的，下不来不耽误别的
+        one(SHELL)
 
 
 def rows(file: Path):
@@ -87,6 +111,14 @@ def rows(file: Path):
         names = [d[0] for d in cur.description]
         while got := cur.fetchmany(5000):
             yield from (dict(zip(names, r)) for r in got)
+
+
+def at_home(file: Path) -> frozenset:
+    """写了国家的岗位里，九成五以上在美国的公司（至少 5 个岗位才算）。"""
+    import duckdb
+    with duckdb.connect() as c:
+        return frozenset(r[0] for r in c.execute("SELECT company FROM read_parquet(?) WHERE company IS NOT NULL AND country_iso IS NOT NULL AND country_iso != '' GROUP BY company "
+                                                 "HAVING count(*) >= 5 AND avg(CASE WHEN country_iso = 'US' THEN 1.0 ELSE 0 END) >= 0.95", [str(file)]).fetchall())
 
 
 def opening(url: str) -> str:
@@ -149,6 +181,21 @@ def _same(url: str) -> str:
     return p.hostname.split(".")[0] + " " + re.sub(r"(\d{4,})-\d{1,2}$", r"\1", p.path.rstrip("/").removesuffix("/apply").rsplit("/", 1)[-1])
 
 
+def save_shapes(folder: Path) -> int:
+    """Cornerstone、Avature 每家公司的网址怎么写，Radancy 做的官网上每个实习的网址，给 more_boards.link 拼链接用。返回几条。"""
+    import duckdb
+    with duckdb.connect() as c:
+        urls = lambda s, only="": [r[0] for r in c.execute(f"SELECT url FROM read_parquet(?){only}", [str(f)]).fetchall()] if (f := folder / f"{s}.parquet").exists() else []  # noqa: E731
+        interns = " WHERE regexp_matches(title, '(?i)intern|co-?op|summer')"
+        shapes = more_boards.shapes(urls("cornerstone") + urls("avature")) | more_boards.shapes(urls("cornerstone", interns) + urls("avature", interns) + urls(SHELL, interns))  # 一家有几个招聘站的，听挂着实习的那个（Farm Bureau：实习在 1，别的多在 28）
+    if len(shapes) < 100:  # 那天没下全，别把好的冲掉
+        return 0
+    part = more_boards.SHAPES.with_suffix(".tmp")
+    part.write_text(json.dumps([[*k, v] for k, v in sorted(shapes.items())], ensure_ascii=False), encoding="utf-8")
+    part.replace(more_boards.SHAPES)
+    return len(shapes)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry", action="store_true", help="只看，不写")
@@ -160,7 +207,7 @@ def main() -> None:
         folder.mkdir(parents=True, exist_ok=True)
         download(folder)
         plan, wants = manager.load_plan(), boards.Wants(b)
-        found = (j for s in SYSTEMS for r in rows(folder / f"{s}.parquet") if (j := posting(s, r, oldest)))
+        found = (j for s in SYSTEMS for home in [at_home(folder / f"{s}.parquet")] for r in rows(folder / f"{s}.parquet") if (j := posting(s, r, oldest, home)))
         every, pages, why = more_boards.sift(found, wants, plan, reader=with_text)
         every = [{**j, "company": _NAMES.get(urlsplit(j["url"]).hostname or "") or j["company"]} for j in every]  # 总表里以前就写错的，sift 会照着写回来
         new = without_half(cap(every, wants.rows, wants.most, plan))
@@ -169,6 +216,7 @@ def main() -> None:
         for j in new if a.dry else ():
             print(f"  {j['company']} — {j['title']}（{str(j['location'])[:40]}）{j['url']}")
         if not a.dry:
+            save_shapes(folder)
             grown = more_boards.grow({w: p for w, p in pages.items() if w[0] in LISTED and p["focus"]}, f"dataset.py {date.today()}")
             more_boards.add(new)
             print(f"总表多了 {more_boards.to_board(b, new)} 个，招聘页名单多了 {grown} 个。接着运行 tag.py 过硬性条件、配简历")

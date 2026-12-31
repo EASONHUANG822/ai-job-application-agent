@@ -63,7 +63,7 @@ def build(jobs, slugs: dict[str, str], old: list[dict] = (), focus: dict | None 
         if _NOT_OPEN.search(company or ""):
             continue
         alive.add((where[0], where[1].lower()))
-        if sponsor.INTERN.search(title or "") and (country == "US" if country else sponsor.in_us(place or "", title)):
+        if sponsor.intern(title) and (country == "US" if country else sponsor.in_us(place or "", title)):
             if rules.in_focus(title, focus):
                 good.add((where[0], where[1].lower()))
             take.setdefault((where[0], where[1].lower()), {"ats": where[0], "board": where[1], "company": employer_name(company or where[1])})

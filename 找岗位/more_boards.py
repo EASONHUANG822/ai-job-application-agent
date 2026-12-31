@@ -38,6 +38,7 @@ import manager
 import requests
 import season
 import sponsor
+import twins
 import yaml
 from jobagent import http, jd, rules
 
@@ -45,10 +46,16 @@ FREEHIRE = "https://freehire.me/api/v1/jobs/search"
 SYSTEMS = ("greenhouse", "ashby", "oracle", "paylocity", "breezy", "successfactors", "workday")  # 程序真能自动投的。早就能投，五千多个美国实习从来没从这里找过
 ON_SITE = {"paylocity", "breezy", "successfactors", "oracle"}  # 正文到官网的岗位页上读（find_jobs.read_job），没有现成的接口
 DEEPEST = 9900  # 它最多翻到第 10,000 个；多了就按类别拆成两半问
-# 程序后来打通了，这里一直没问，三千多个美国实习没找过（那天从 Paycor 挑出 70 个新的）。官网链接拼不出来（Avature、Pinpoint 的网址里有岗位名），跟着 freehire 给的“去官网”那一跳拿；
-# Taleo、Cornerstone 的官网要浏览器才显示正文，读 freehire 上的转载，和 Workday 一样。ClearCompany 的（它叫 hrmdirect）是另一种编号，Dayforce 一天投不了几个，都不在这里找
-BY_COPY = {"taleo", "cornerstone"}  # 不开浏览器，官网只给一页菜单，字数还不少，会被当成正文
-BY_HOP = ("paycor", "applicantpro", "taleo", "cornerstone", "avature", "pinpoint", "teamtailor")
+# 程序后来打通了，这里一直没问，三千多个美国实习没找过（那天从 Paycor 挑出 70 个新的）。
+# 官网链接由 link() 照编号拼，不走 freehire 的“去官网”跳转（/api/v1/go/…）：它的 robots.txt 不让程序走那条。拼出来的和公开数据集里的网址对过，一模一样。
+# Cornerstone、Avature、Pinpoint 的编号里少一截（第几个招聘站、网址中间那段、岗位的长编号），用见过的网址和它们公开的岗位列表补（shapes、pinpoint_links）；补不出来的不要。
+# Taleo、Cornerstone 的官网要浏览器才显示正文，Avature 有的公司不让程序读岗位页，这三种先读 freehire 上的转载，和 Workday 一样。
+# ClearCompany 在它那里叫 hrmdirect，编号和官网的 jobId 一样。Dayforce 一天投不了几个，不在这里找
+BY_COPY = {"taleo", "cornerstone", "avature", "paycor"}  # 正文先读公开转载：前三个不开浏览器官网只给一页菜单，字数还不少，会被当成正文
+CLOSED = {"paycor", "avature"}  # robots.txt 不许程序成批读岗位页的：转载没有就算没能核对，不去官网读
+BY_NUMBER = ("paycor", "applicantpro", "taleo", "cornerstone", "avature", "pinpoint", "teamtailor", "hrmdirect")
+OURS = {"hrmdirect": "clearcompany"}  # freehire 的叫法 → 我们的叫法
+NO_LIST = {OURS.get(s, s) for s in BY_NUMBER}  # 没有可以整页扫的公开接口，不进 boards.py 的名单
 FRONTS = ("phenom", "radancy")  # 不是投递系统，是大公司官网的外壳，真正的链接在它后面：fronts.py 去读
 NAP = {"freehire": 0.6, "greenhouse": 1.0, "ashby": 1.0, "workday": 6.0, "site": 1.0}  # 问完一次歇几秒
 SITES = 40  # 每次问几家 Workday
@@ -61,9 +68,9 @@ class Stopped(Exception):
 
 def ask(site: str, url: str, body: dict | None = None, **params):
     """读一个公开接口。没有这一页是 None；429、403、人机验证就停。"""
-    s = http.session(retry_429=False)
+    s, me = http.session(retry_429=False), {"User-Agent": "job-finder/1.0"} if site == "freehire" else None  # 它请程序说明自己是程序
     try:
-        r = s.post(url, json=body, timeout=30) if body else s.get(url, params=params or None, timeout=30)
+        r = s.post(url, json=body, timeout=30) if body else s.get(url, params=params or None, timeout=30, headers=me)
     except requests.RequestException:
         return None
     finally:
@@ -78,9 +85,52 @@ def ask(site: str, url: str, body: dict | None = None, **params):
 
 # ------------------------------------------------------------------ 来源一：freehire.me
 
-def link(system: str, number: str) -> str:
-    """它的编号 → 官网链接。acme:123（Greenhouse、Ashby），acme.wd12.myworkdayjobs.com/Careers:/job/…（Workday）。"""
+def shapes(urls) -> dict[tuple[str, str], str]:
+    """见过的网址 → 这家公司的网址怎么写：Cornerstone 是第几个招聘站（一家有几个的，用见得最多的），Avature 是中间那段（careers、en_US/careers）。"""
+    seen: dict[tuple[str, str], Counter] = {}
+    for url in urls:
+        if m := re.search(r"//([\w-]+)\.csod\.com/ux/ats/careersite/(\d+)/", url or ""):
+            seen.setdefault(("cornerstone", m[1].lower()), Counter())[m[2]] += 1
+        elif m := re.search(r"//([^/]+\.avature\.net)/((?:[\w-]+/)*?)(?:JobDetail|FolderDetail|JobApplication)\b", url or ""):
+            seen.setdefault(("avature", m[1].lower()), Counter())[m[2]] += 1
+        elif m := re.search(r"//([^/]+)/(?:[a-z-]+/)?job/[^/]+/[^/]+/\d+/(\d{6,})$", url or ""):  # Radancy 的只能一个岗位一个岗位记
+            seen.setdefault(("radancy", f"{m[1].lower()}:{m[2]}"), Counter())[url] += 1
+    return {k: n.most_common(1)[0][0] for k, n in seen.items()}
+
+
+SHAPES = find_jobs.HERE / "网址写法.json"  # dataset.py 每天从公开数据集整理：["cornerstone", "justborn", "1"]。只有总表里见过的公司不够用
+
+
+def read_shapes() -> dict[tuple[str, str], str]:
+    return {(system, page): shape for system, page, shape in find_jobs.read_json(SHAPES, [])}
+
+
+def link(system: str, number: str, known: dict | None = None) -> str:
+    """它的编号 → 官网链接。acme:123（Greenhouse、Ashby），acme.wd12.myworkdayjobs.com/Careers:/job/…（Workday）。known：shapes() 给的，拼不出来的是空的。"""
     page, _, job = number.partition(":")
+    if system == "paycor":
+        return f"https://recruitingbypaycor.com/career/JobIntroduction.action?clientId={page}&id={job}"
+    if system == "applicantpro":
+        return f"https://{page}.applicantpro.com/jobs/{job}"
+    if system == "hrmdirect":
+        return f"https://apply.clearcompany.com/{page}?jobId={job}"
+    if system == "taleo":  # acme.taleo.net/ex:260008LF
+        host, _, section = page.partition("/")
+        return f"https://{host}/careersection/{section}/jobdetail.ftl?job={job}&lang=en"
+    if system == "teamtailor":  # 公司自己的网址看不出是哪种系统，?ats= 让程序认出来
+        return f"https://{page}/jobs/{job}" + ("" if page.endswith(".teamtailor.com") else "?ats=teamtailor")
+    if system in ("cornerstone", "avature"):
+        shape = (known or {}).get((system, page.lower()))
+        if shape is None:
+            return ""
+        return f"https://{page}.csod.com/ux/ats/careersite/{shape}/home/requisition/{job}?c={page}" if system == "cornerstone" else f"https://{page}/{shape}JobDetail/{job}"
+    if system == "pinpoint":
+        return (known or {}).get((system, job), "")
+    if system == "phenom":  # jobs.acme.com:ACMEUS123EXTERNALENUS：最后几个字母就是网址里的 /us/en/
+        site = re.search(r"([A-Z]{2})(GLOBAL|[A-Z]{2})$", job)
+        return f"https://{page}/{site[2].lower()}/{site[1].lower()}/job/{job}" if site else ""
+    if system == "radancy":  # 网址中间两段拼不出来，公开数据集里有的才行
+        return (known or {}).get((system, number.lower()), "")
     if system == "greenhouse":
         return f"https://job-boards.greenhouse.io/{page}/jobs/{job}"
     if system == "ashby":
@@ -97,9 +147,16 @@ def link(system: str, number: str) -> str:
     return f"https://{host}/{'recruiting/' if host.endswith('.myworkdaysite.com') else ''}{rest}{job}"
 
 
-def search(system: str, days: int | None = None, get=ask):
-    """这个招聘系统上的美国实习，一个一个给出来。seniority 和 employment_type 各漏一些，两样都问。"""
-    done, hops = set(), system in BY_HOP or system in FRONTS
+def pinpoint_links(page: str, get=ask) -> dict[tuple[str, str], str]:
+    """Pinpoint 的编号是数字，网址里是另一个长编号：这家公开的岗位列表上两样都有。"""
+    host = page if "." in page else f"{page}.pinpointhq.com"
+    return {("pinpoint", str(j["id"])): j["url"] for j in (get("site", f"https://{host}/postings.json") or {}).get("data") or [] if j.get("url")}
+
+
+def search(system: str, days: int | None = None, get=ask, known: dict | None = None):
+    """这个招聘系统上的美国实习，一个一个给出来。seniority 和 employment_type 各漏一些，两样都问。known：shapes() 给的。"""
+    done, known, slug = set(), dict(known or {}), system in FRONTS or system in BY_NUMBER  # slug：正文要读转载的，没有它的转载编号就读不到
+    listed: set[str] = set()  # 问过岗位列表的 Pinpoint 公司
     base = {"source": system, "countries": "US", "limit": 100, "sort": "posted_at", "order": "desc"} | ({"open_within_days": days} if days else {})
     todo = [{**base, "seniority": "intern"}, {**base, "employment_type": "internship"}]
     while todo:
@@ -115,10 +172,15 @@ def search(system: str, days: int | None = None, get=ask):
             for j in d["data"]:
                 if j["external_id"] not in done and not j.get("closed_at"):
                     done.add(j["external_id"])
-                    if hops and not (j.get("apply_url") and j.get("public_slug")):
+                    if slug and not j.get("public_slug") or not sponsor.intern(j["title"]):
                         continue
-                    yield {"ats": system, "company": (j.get("company") or "").strip(), "title": " ".join(j["title"].split()), "url": j["apply_url"] if hops else link(system, j["external_id"]),
-                           "location": j.get("location") or "", "posted": j.get("posted_at") or "", "us": True, "from": "freehire.me 公开职位搜索"} | ({"slug": j["public_slug"]} if hops else {})
+                    if system == "pinpoint" and ("pinpoint", j["external_id"].partition(":")[2]) not in known and (page := j["external_id"].partition(":")[0]) not in listed:
+                        listed.add(page)
+                        known |= pinpoint_links(page, get)
+                    if not (url := link(system, j["external_id"], known)):  # 它的“去官网”链接（/api/v1/go/）robots.txt 写明不许程序走，所以照编号自己拼
+                        continue
+                    yield {"ats": OURS.get(system, system), "company": (j.get("company") or "").strip(), "title": " ".join(j["title"].split()), "url": url,
+                           "location": j.get("location") or "", "posted": j.get("posted_at") or "", "us": True, "from": "freehire.me 公开职位搜索"} | ({"slug": j["public_slug"]} if slug else {})
             offset += 100
             if offset >= DEEPEST or not d["data"]:
                 break
@@ -164,7 +226,7 @@ def openings(site: str, company: str, get=ask) -> list[dict] | None:
         d = get("workday", api + "/jobs", {"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": "intern"})
         if d is None:
             return out or None
-        page = [j for j in d.get("jobPostings") or [] if sponsor.INTERN.search(j.get("title") or "") and j.get("externalPath")]
+        page = [j for j in d.get("jobPostings") or [] if sponsor.intern(j.get("title")) and j.get("externalPath")]
         out += [{"ats": "workday", "company": company, "title": " ".join(j["title"].split()), "url": start + j["externalPath"], "location": j.get("locationsText") or "", "posted": "",
                  "from": "Workday 公开的岗位列表"} for j in page]
         offset += 20
@@ -226,9 +288,22 @@ def posting(url: str) -> str:
     return f"{p.netloc.lower()} {m[1]}" if m else ""
 
 
+def one_job(url: str) -> str:
+    """同一个岗位两种网址写法，只认网站和编号：上面两种系统；Dayforce（招聘页名字大小写不一样）；Phenom。认不出是空的。"""
+    p = urlsplit(url)
+    if key := posting(url):
+        return key
+    if (p.hostname or "").endswith("dayforcehcm.com") and (m := re.search(r"/([\w-]+)/[\w-]+/jobs/(\d+)", p.path)):
+        return f"dayforce {m[1].lower()} {m[2]}"
+    if m := re.match(r"/[a-z]{2,6}/[a-z]{2}/job/([\w-]+)", p.path):
+        digits = re.findall(r"\d{4,}", m[1])
+        return f"{(p.hostname or '').lower()} {digits[-1]}" if digits else ""
+    return ""
+
+
 STATES = ("Alabama Alaska Arizona Arkansas California Colorado Connecticut Delaware Florida Georgia Hawaii Idaho Illinois Indiana Iowa Kansas Kentucky Louisiana Maine Maryland Massachusetts Michigan Minnesota "
           "Mississippi Missouri Montana Nebraska Nevada Ohio Oklahoma Oregon Pennsylvania Tennessee Texas Utah Vermont Virginia Washington Wisconsin Wyoming").split() + ["New Hampshire", "New Jersey", "New Mexico", "New York", "North Carolina", "North Dakota", "Rhode Island", "South Carolina", "South Dakota", "West Virginia"]
-_HERE = re.compile(r"\b(US|USA|United States)\b|(?i:\b(%s)\b)" % "|".join(sorted(STATES)))  # SuccessFactors 的地点带国家：“Winnenden, DE, 71364”是德国，不是特拉华
+_HERE = re.compile(r"\b(US|USA|United States|UNITED STATES)\b|(?i:\b(%s)\b)" % "|".join(sorted(STATES)))  # SuccessFactors 的地点带国家：“Winnenden, DE, 71364”是德国，不是特拉华
 
 
 def on_site(j: dict) -> dict | None:
@@ -244,33 +319,12 @@ def on_site(j: dict) -> dict | None:
     return {**j, "jd": d["jd"], "location": place, "us": not place or bool(here and j.get("us"))}
 
 
-_TAG = re.compile(r"(?<=[?&])utm_\w+=[^&#]*&?")  # freehire 在官网链接后面加的来源标记：留着就和总表里的对不上
-
-
-def hop(url: str, system: str) -> str:
-    """freehire 的“去官网”链接 → 官网链接，只看它要跳去哪里，不跟过去。"""
-    try:
-        r = http.session(retry_429=False).get(url, allow_redirects=False, timeout=20)
-    except requests.RequestException:
-        return ""
-    finally:
-        time.sleep(NAP["freehire"])
-    if r.status_code in (401, 403, 429):
-        raise Stopped(f"freehire 返回 {r.status_code}")
-    to = _TAG.sub("", r.headers.get("location") or "").rstrip("?&")
-    if system == "teamtailor" and to and rules.detect_ats(to) != system:  # 公司自己的网址看不出是哪种系统，?ats= 让程序认出来
-        to += f"{'&' if urlsplit(to).query else '?'}ats=teamtailor"
-        return to if to.startswith("https://") else ""
-    return to if to.startswith("https://") and rules.detect_ats(to) == system else ""
-
-
-def by_hop(j: dict) -> dict | None:
-    """先拿官网链接，再读官网上的正文；读不到的读转载。已经关了是 None。"""
-    if not (url := hop(j["url"], j["ats"])):
-        raise LookupError("没拿到官网链接")
-    j = {**j, "url": url}
+def by_number(j: dict) -> dict | None:
+    """读官网上的正文；读不到的读转载。已经关了是 None。"""
     if j["ats"] in BY_COPY:
-        return copied(j) or on_site(j)
+        if (full := copied(j)) or j["ats"] not in CLOSED:
+            return full or on_site(j)
+        raise LookupError("没有转载")
     try:
         return on_site(j)
     except LookupError:
@@ -302,8 +356,8 @@ def site_name(url: str) -> str:
 
 def read(j: dict, get=ask) -> dict | None:
     """官网现在的样子：正文、地点、公司名。已经关了是 None。"""
-    if j["ats"] in BY_HOP:
-        return by_hop(j)
+    if j["ats"] in NO_LIST:  # 不能看 slug：大名单（big_list.walk）给每个岗位也写了 slug，是公司代号
+        return by_number(j)
     if j["ats"] in ON_SITE:
         return on_site(j)
     if j["ats"] == "workday":  # 正文只读 freehire 上的转载，不去问官网（settings.yaml 的 workday_direct: false）
@@ -339,7 +393,7 @@ def _site(url: str) -> str:
 
 def page_of(j: dict) -> tuple[str, str]:
     """这个岗位在哪个招聘页上：名单里的（ats，board）。"""
-    if j["ats"] in BY_HOP:
+    if j["ats"] in NO_LIST:
         return j["ats"], j["company"]
     if j["ats"] in ON_SITE:
         return j["ats"], urlsplit(j["url"]).hostname if j["ats"] != "paylocity" else j["company"]
@@ -357,17 +411,24 @@ def sift(found, wants: boards.Wants, plan: dict, get=ask, reader=None) -> tuple[
     """返回（新岗位，挂着美国实习的招聘页，每种原因各几个）。reader：正文已经有了的（dataset.py），不用再去问网站。"""
     reader = reader or read
     new, pages, why, stopped = [], {}, Counter(), set()
-    had = {posting(u) for u, _ in wants.pages} - {""}
+    had = {one_job(u) for u, _ in wants.pages} - {""}
+    on_board = {twins.by_number(r["url"]) for r in wants.rows} - {None}  # 照编号拼的网址和总表里存的常常差一截（有没有标题、&lang=en、isolvedhire），公司名两边也各写各的：投过的会当成新的再进来一次
     names = {urlsplit(u).hostname: c for u, c in reversed(wants.pages) if posting(u)}  # 这个招聘网站以前写的是哪家公司
     for j in found:
-        if not sponsor.INTERN.search(j["title"]) or board_list._NOT_OPEN.search(j["company"]) or (j["ats"] == "workday" and not worth_finding(j["url"], plan)):
+        if not (j.get("intern") or sponsor.intern(j["title"])) or board_list._NOT_OPEN.search(j["company"]) or (j["ats"] == "workday" and not worth_finding(j["url"], plan)):
             continue
         j["company"] = employer(j["company"])
-        if key := posting(j["url"]):
+        if j["ats"] in NO_LIST and (no := twins.by_number(j["url"])):
+            if no in on_board:
+                why["已经有了"] += 1
+                continue
+            on_board.add(no)
+        if key := one_job(j["url"]):
             if key in had:
                 why["已经有了"] += 1
                 continue
             had.add(key)
+        if posting(j["url"]):
             j["company"] = names.get(urlsplit(j["url"]).hostname) or j["company"]
             if j["ats"] == "oracle" and "oraclecloud" not in j["company"]:
                 names.setdefault(urlsplit(j["url"]).hostname, j["company"])  # 同一个网站后面写 Chase、Alumni、JPMC 的，都算这一家
@@ -418,7 +479,7 @@ def _grow(pages: dict, source: str) -> int:
     have = {(m["ats"], m["board"].lower()): m for m in old}
     n = 0
     for (ats, name), p in pages.items():
-        if ats in ON_SITE or ats in BY_HOP:
+        if ats in ON_SITE or ats in NO_LIST:
             continue
         if m := have.get((ats, name.lower())):
             m["focus"] = m.get("focus", False) or p["focus"]
@@ -445,7 +506,8 @@ def add(new: list[dict]) -> int:
 def to_board(b: board.Board, new: list[dict]) -> int:
     """只把这几个放进总表，别的候选不带进来。之后运行 tag.py 过硬性条件、配简历。"""
     cfg, ids = yaml.safe_load(find_jobs.CONFIG.read_text(encoding="utf-8")), {rules.job_id(j["url"]) for j in new}
-    cands = {k: [j for j in v if j["id"] in ids] for k, v in find_jobs.pick(find_jobs.load_jobs(), cfg, {r["id"] for r in b.rows()}).items()}
+    names = {rules.same_job_key(j["company"], j["title"]) for j in new}  # 网上找到的.json 里已经有另一个链接、还没进总表的，拿那一个：只认编号就两个都进不去
+    cands = {k: [j for j in v if j["id"] in ids or j.get("source") == "网上搜索" and rules.same_job_key(j["company"], j["title"]) in names] for k, v in find_jobs.pick(find_jobs.load_jobs(), cfg, {r["id"] for r in b.rows()}).items()}
     jobs, _ = find_jobs.fill(cands, len(ids) or 1, len(ids), cfg.get("只要美国", True), b.rows())
     find_jobs.add_sites(jobs)
     n = sum(b.add(j) for j in jobs)
@@ -462,9 +524,9 @@ def workday_turn(plan: dict, n: int = SITES) -> list[dict]:
     return sorted(sites, key=lambda m: (asked.get(m["board"], 0) // 86400, not m.get("focus"), asked.get(m["board"], 0)))[:n]
 
 
-def look(days: int | None, sites: list[dict], get=ask):
-    """两个来源的全部实习。哪个网站拒绝了，就跳过它，别的照样看。"""
-    for source in (around(get), *(search(system, days, get) for system in SYSTEMS + BY_HOP)):
+def look(days: int | None, sites: list[dict], get=ask, known: dict | None = None):
+    """两个来源的全部实习。哪个网站拒绝了，就跳过它，别的照样看。known：shapes() 给的。"""
+    for source in (around(get), *(search(system, days, get, known) for system in SYSTEMS + BY_NUMBER)):
         try:
             yield from source
         except Stopped as e:
@@ -488,7 +550,7 @@ def check(names: list[tuple[str, str]], get=None) -> dict:
     got, held = boards.ask_all(names, get or boards.ask)
     out = {}
     for where, jobs in zip(names, got):
-        if us := [j for j in jobs or [] if sponsor.INTERN.search(j["title"]) and sponsor.in_us(str(j["location"]), j["title"])]:
+        if us := [j for j in jobs or [] if sponsor.intern(j["title"]) and sponsor.in_us(str(j["location"]), j["title"])]:
             out[where] = {"company": us[0].get("company") or where[1], "focus": False}
     if held:
         print("  " + "；".join(f"{site} 说太快了（{e.said or '没写等多久'}），停在这里" for site, e in held.items()))
@@ -518,7 +580,7 @@ def main() -> None:
     plan = manager.load_plan()
     with closing(board.Board()) as b:
         wants = boards.Wants(b)
-        new, pages, why = sift(chain(held_back(wants, plan), look(2 if a.fresh else None, [] if a.fresh else workday_turn(plan, a.sites))), wants, plan)
+        new, pages, why = sift(chain(held_back(wants, plan), look(2 if a.fresh else None, [] if a.fresh else workday_turn(plan, a.sites), known=shapes(u for u, _ in wants.pages) | read_shapes())), wants, plan)
     if a.out:
         a.out.write_text(json.dumps(new, ensure_ascii=False, indent=1), encoding="utf-8")
         grown = "没动"

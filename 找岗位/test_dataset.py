@@ -29,6 +29,37 @@ def test_only_fresh_american_internships(change, kept):
     assert bool(d.posting("workday", row(**change), "2026-12-23")) is kept
 
 
+def test_an_unclear_place_is_american_when_the_whole_firm_is():
+    """Cincinnati Financial 只写“Multiple Locations”；公司别的岗位九成五以上在美国的，才算。"""
+    r = row(country_iso=None, location="Multiple Locations", url="https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=1")
+    assert d.posting("taleo", r, "2026-12-23") is None and d.posting("taleo", r, "2026-12-23", {"Acme"})
+    assert d.posting("taleo", r | {"country_iso": "MY"}, "2026-12-23", {"Acme"}) is None
+
+
+@pytest.mark.parametrize("title, text, kept", [
+    ("Software Development - Summer 2027", "Our internship program runs for 12 weeks. As an intern you will write code.", True),
+    ("Software Development - Summer 2027", "Prior internship experience preferred.", False),        # 只是说有实习经历更好
+    ("Software Engineer, New Grad - Summer 2027", "Our internship program. As an intern you will write code. Interns rotate.", False),
+    ("Software Development", "Our internship program runs for 12 weeks. As an intern you will write code.", False)])
+def test_an_internship_that_does_not_say_so_in_its_name(title, text, kept):
+    got = d.posting("workday", row(title=title, description=text), "2026-12-23")
+    assert bool(got) is kept and (not kept or got["intern"])
+
+
+def test_how_each_firm_writes_its_addresses_is_kept(monkeypatch, tmp_path):
+    import duckdb
+    monkeypatch.setattr(more_boards, "SHAPES", tmp_path / "网址写法.json")
+    with duckdb.connect() as c:
+        c.execute(f"COPY (SELECT 'https://f' || i || '.csod.com/ux/ats/careersite/3/home/requisition/1?c=f' AS url, 'Clerk' AS title FROM range(120) t(i) "
+                  f"UNION ALL SELECT 'https://f8.csod.com/ux/ats/careersite/' || i || '/home/requisition/9?c=f', CASE i WHEN 1 THEN 'Data Intern' ELSE 'Clerk' END FROM (VALUES (1), (3), (3)) v(i)) TO '{tmp_path}/cornerstone.parquet' (FORMAT parquet)")
+        c.execute(f"COPY (SELECT 'https://careers.acme.com/job/boston/x/1/100000' || i AS url, CASE i WHEN 1 THEN 'Data Intern' ELSE 'Clerk' END AS title FROM range(3) t(i)) TO '{tmp_path}/{d.SHELL}.parquet' (FORMAT parquet)")
+    assert d.save_shapes(tmp_path) == 121
+    known = more_boards.read_shapes()
+    assert known["cornerstone", "f7"] == "3" and known["cornerstone", "f8"] == "1" and [k for k in known if k[0] == "radancy"] == [("radancy", "careers.acme.com:1000001")]
+    (tmp_path / "cornerstone.parquet").unlink()
+    assert d.save_shapes(tmp_path) == 0 and more_boards.read_shapes() == known  # 那天没下全，不冲掉
+
+
 def test_a_teamtailor_job_on_the_employers_own_address_is_marked():
     """careers.robot.com/jobs/619654-… 光看网址认不出是 Teamtailor，投递的时候就不知道怎么填：加上记号。"""
     urls = ("https://careers.beta.example/jobs/619654-data-intern", "https://careers.beta.example/jobs/619654-data-intern?x=1", "https://beta.teamtailor.com/jobs/619654-data-intern")

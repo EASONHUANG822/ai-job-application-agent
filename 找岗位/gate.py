@@ -96,10 +96,17 @@ Reply with JSON only. "quote" is copied exactly from the posting, one continuous
  "who_may_apply": "every sentence that says which students may apply, copied exactly, or empty"}}"""
 
 # 第二道，不靠模型：有一句写了在读本科、前后又没提研究生或“任何学位”，模型却说没问题的，不能算符合
-UNDERGRAD = re.compile(r"(?i)\b(pursuing|pursuit|enrolled|enrollment|working towards?|candidates?|students?)\b[^.;•]{0,80}(\bundergrad|\bbachelor|\bB\.?[AS]\.? (degree|in)\b)|\bundergraduates? (students?|juniors?|seniors?|only)\b|\bsophomores?\b|\b(rising|college|current|entering) (junior|senior)s?\b|\bjuniors? (or|and|/) seniors?\b|\b(junior|senior) (year|standing|level)\b")
+UNDERGRAD = re.compile(r"(?i)\b(pursuing|pursuit|enrolled|enrollment|working towards?|candidates?|students?)\b[^.;•]{0,80}(\bundergrad|\bbachelor|\bB\.?[AS]\.? (degree|in)\b)|\bundergraduates? (students?|juniors?|seniors?|only)\b|\bsophomores?\b|\b(rising|college|current|entering) (junior|senior)s?\b|\bjuniors? (or|and|/) seniors?\b|\b(junior|senior) (year|standing)\b"
+                       r"|\b(junior|senior)[- ]level\b(?=[^.;•]{0,30}\b(students?|standing|status|college|university|class|or (above|higher)|in (an?|your|their))\b)"
+                       r"|(?<!mid-to-)(?<!mid to )(?<!mid/)(?<!entry to )(?<!entry-level to )\b(junior|senior)[- ]level\b(?!(?:[\s/&,-]+[\w’'-]+){0,3}?[\s/&,-]+(?:manage\w*|lead\w*|executives?|staff\w*|personnel|engineer(s|ing)?|technicians?"
+                       r"|professionals?|employees?|reviews?|stakeholders?|associates?|analysts?|positions?|roles?|jobs?|developers?|colleagues?|teams?|mentors?|consultants?|officials?|officers?|decisions?|clients?|scientists?|designers?|architects?"
+                       r"|accountants?|auditors?|buyers?|planners?|sales\w*|sellers?|people|partners?|presentations?|audiences?|attorneys?|supervisors?|administrat\w+|directors?|programmers?|members?|talent|contacts?|customers?|experience|experts?"
+                       r"|expertise|workers?|interns?|candidates?|specialists?|coordinators?|researchers?|recruiters?|advisors?|producers?|faculty|contractors?|operators?|resources?|marketers?|crew|trades\w*|inspectors?|estimators?|project|reporting"
+                       r"|exposure|support|content|individuals?|editors?|writers?|representatives?|counterparts?|business|bankers?|biologists?|chemists?|\w*statisticians?|brokerage|government|military|industry|hiring|search(es)?|strateg\w+|creat\w+"
+                       r"|responsibilit\w+|work|tasks?|skills?|coursework|courses?|classes)\b)")  # “向 senior level managers 汇报”说的是主管，不是大四
 GRADUATE = re.compile(r"(?i)\bmaster|\bgraduate[- ](student|degree|program|school|level|or)|\b(or|and|/) ?graduate\b|\bgraduate\s*[,/]|(or|have) completed a degree|years? of (undergrad|college)|\bpost-?\s?(grad|bachelor)|\bM\.?S\.?c?\b|\bMBA\b|\bph\.?\s?d|\bdoctora"
                       r"|(pursuing|working towards?) \(?(at (a )?minimum|at least|minimum)\)?,? (of )?an? bachelor"  # “至少在读本科”就是本科或以上
-                      r"|advanced degree|degree or (higher|above)|or (higher|above)\b|recent(ly)? (college )?grad|recently (completed|obtained|earned)|all levels|any level")
+                      r"|advanced degree|degree or (higher|above)|or (higher|above)\b|(bachelor['’]?s?( degree)?|undergrad(uate)?( degree)?) or beyond\b|(?<!under )(?<!under-)\bgrad students?\b|recent(ly)? (college )?grad|recently (completed|obtained|earned)|all levels|any level")
 
 
 ONLY_ONE_LINE = "有一句只提到本科生，没提硕士"
@@ -109,11 +116,16 @@ SOFT = re.compile(r"(?i)prefer|ideal|desired|a plus|equivalent (practical )?expe
 _ENROLLED = re.compile(r"(?i)pursu|enrol|working toward|undergrad|sophomore|junior|senior|student")
 
 
+_BOTH = re.compile(r"(?i)\b(bachelor|undergrad|degree)[^.;•]*\bor (an )?$")
+_A_PLUS = re.compile(r"(?i)[^.;•]{0,60}\b(prefer\w*|a plus|desir\w*|bonus|ideal\w*|nice to have)\b")  # “MBA or advanced degree a plus”是加分，不是收研究生
+
+
 def undergrad_line(jd: str) -> str:
     """整篇只对本科生说话时，说这句话的地方；有一处说收研究生就是空的。薪资表里的研究生时薪、“高级学位加分”都不算收研究生。
     “THE CANDIDATE Bachelor's degree in … preferred”说的是最好有本科学位，本人有，不算。"""
     text = " ".join(jd.split())
-    rest = re.sub(r"(?i)\b(graduate|master'?s?|ph\.?d)( students?)?:? ?\$|\badvanced degree", " ", text)
+    rest = re.sub(r"(?i)\b(graduate|grad|master'?s?|ph\.?d)( students?)?:? ?\$|\$[\d.,]+ ?(/|per |an )(hr|hour|week|month)[,:]? (for )?(graduate|grad|master'?s?|ph\.?d)( students?)?\b", " ", text)
+    rest = re.sub(r"(?i)\badvanced degree", lambda m: m[0] if _BOTH.search(rest[max(0, m.start() - 160):m.start()]) and not _A_PLUS.match(rest, m.end()) else " ", rest)  # “Bachelor's or advanced degree”两样都收
     m = next((m for m in UNDERGRAD.finditer(text) if _ENROLLED.search(m[0]) or not SOFT.search(re.split(r"[.;•]", text[m.end():m.end() + 100])[0])), None)
     return text[max(0, m.start() - 60):m.end() + 100] if m and not GRADUATE.search(rest) else ""
 

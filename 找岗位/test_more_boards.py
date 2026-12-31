@@ -288,68 +288,115 @@ def test_school_year_jobs_near_home_are_found_and_kept(wants):
     assert not m.sift(far, wants, PLAN, get)[0]
 
 
-# 官网链接要跟着 freehire 那一跳拿的几个系统
+# 官网链接照编号自己拼（它的“去官网”地址 robots.txt 写明不许程序走）
+
+KNOWN = m.shapes(["https://acme.csod.com/ux/ats/careersite/4/home/requisition/88?c=acme", "https://acme.csod.com/ux/ats/careersite/4/home/requisition/89?c=acme", "https://acme.csod.com/ux/ats/careersite/9/home?c=acme",
+                  "https://acme.avature.net/en_US/careers/JobDetail/Data-Intern/12", "https://beta.avature.net/careers/FolderDetail/7", "https://careers.acme.com/job/boston/data-intern/3392/47436947264", None])
 
 
-class Hop:
-    """freehire 的“去官网”链接：只回一个要跳去的地址。"""
-    def __init__(self, to, code=302): self.headers, self.status_code, self.asked = {"location": to} if to else {}, code, []
-
-    def get(self, url, **kw):
-        assert kw["allow_redirects"] is False
-        self.asked.append(url)
-        return self
-
-
-@pytest.mark.parametrize("system, to, url", [
-    ("paycor", "https://recruitingbypaycor.com/career/JobIntroduction.action?clientId=8a7&id=8b1&utm_source=freehire.me", "https://recruitingbypaycor.com/career/JobIntroduction.action?clientId=8a7&id=8b1"),
-    ("applicantpro", "https://acme.applicantpro.com/jobs/4318668?utm_source=freehire.me", "https://acme.applicantpro.com/jobs/4318668"),
-    ("taleo", "https://acme.taleo.net/careersection/7/jobdetail.ftl?utm_source=freehire.me&job=263468&lang=en", "https://acme.taleo.net/careersection/7/jobdetail.ftl?job=263468&lang=en"),
-    ("teamtailor", "https://careers.acme.com/jobs/1-data-intern?utm_source=freehire.me", "https://careers.acme.com/jobs/1-data-intern?ats=teamtailor"),
-    ("teamtailor", "https://acme.na.teamtailor.com/jobs/1", "https://acme.na.teamtailor.com/jobs/1"),
-    ("avature", "https://careers.acme.com/job/1", ""),        # 认不出是哪种系统，投不了
-    ("paycor", "http://recruitingbypaycor.com/career/x", ""),  # 不是 https
-    ("paycor", "", "")])
-def test_the_hop_gives_the_employers_own_link(monkeypatch, system, to, url):
-    monkeypatch.setitem(m.NAP, "freehire", 0)
-    monkeypatch.setattr(m.http, "session", lambda **kw: Hop(to))
-    assert m.hop("https://freehire.me/api/v1/go/x?src=web", system) == url
+@pytest.mark.parametrize("system, number, url", [
+    ("paycor", "8a7:8b1", "https://recruitingbypaycor.com/career/JobIntroduction.action?clientId=8a7&id=8b1"),
+    ("applicantpro", "acme:4318668", "https://acme.applicantpro.com/jobs/4318668"),
+    ("hrmdirect", "acme:12", "https://apply.clearcompany.com/acme?jobId=12"),
+    ("taleo", "acme.taleo.net/ex:260008LF", "https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=260008LF&lang=en"),
+    ("teamtailor", "careers.acme.com:1", "https://careers.acme.com/jobs/1?ats=teamtailor"),
+    ("teamtailor", "acme.na.teamtailor.com:1", "https://acme.na.teamtailor.com/jobs/1"),
+    ("cornerstone", "acme:90", "https://acme.csod.com/ux/ats/careersite/4/home/requisition/90?c=acme"),
+    ("cornerstone", "other:90", ""),  # 不知道是第几个招聘站，不猜
+    ("avature", "acme.avature.net:13", "https://acme.avature.net/en_US/careers/JobDetail/13"),
+    ("avature", "beta.avature.net:8", "https://beta.avature.net/careers/JobDetail/8"),
+    ("avature", "gamma.avature.net:8", ""),
+    ("phenom", "jobs.acme.com:ACMEUS123EXTERNALENUS", "https://jobs.acme.com/us/en/job/ACMEUS123EXTERNALENUS"),
+    ("phenom", "jobs.acme.com:ACMEUS123EXTERNALENGLOBAL", "https://jobs.acme.com/global/en/job/ACMEUS123EXTERNALENGLOBAL"),
+    ("phenom", "jobs.acme.com:123", ""),
+    ("radancy", "careers.acme.com:47436947264", "https://careers.acme.com/job/boston/data-intern/3392/47436947264"),
+    ("radancy", "careers.acme.com:1", ""), ("pinpoint", "acme:77", "")])
+def test_the_employers_own_link_is_put_together_from_the_number(system, number, url):
+    assert m.link(system, number, KNOWN) == url
 
 
-def test_a_refused_hop_stops_and_says_so(monkeypatch):
-    monkeypatch.setitem(m.NAP, "freehire", 0)
-    monkeypatch.setattr(m.http, "session", lambda **kw: Hop("", 429))
-    with pytest.raises(m.Stopped):
-        m.hop("https://freehire.me/api/v1/go/x", "paycor")
-
-
-def test_systems_that_need_the_hop_are_found_filtered_first_and_read(wants, monkeypatch):
-    """先筛再问：不合要求的不去跳、不去读。官网读不到正文的，按编号读转载；转载也没有就下次再看。"""
-    hits = [{"external_id": f"acme:{n}", "title": t, "company": "Acme", "location": "Boston, MA", "public_slug": f"s{n}", "apply_url": f"https://freehire.me/api/v1/go/s{n}?src=web"}
-            for n, t in ((1, "Data Analyst Intern"), (2, "Registered Nurse Intern"), (3, "Data Scientist Intern"), (4, "Data Engineer Intern"))] + [{"external_id": "acme:5", "title": "Data Intern", "company": "Acme"}]
+def test_pinpoint_numbers_are_looked_up_on_the_firms_public_list():
+    asked = []
 
     def get(site, url, body=None, **p):
+        asked.append(url)
+        if "postings.json" in url:
+            return {"data": [{"id": "77", "url": "https://acme.pinpointhq.com/en/postings/ab-1"}, {"id": "78", "url": "https://acme.pinpointhq.com/en/postings/ab-2"}]}
+        return {"data": [hit("acme:77", public_slug="s1"), hit("acme:78", public_slug="s2"), hit("acme:79", public_slug="s3")] if p.get("seniority") else [], "meta": {"total": 3}}
+    assert [j["url"][-4:] for j in m.search("pinpoint", get=get)] == ["ab-1", "ab-2"]  # 名单上已经没有的不要
+    assert sum("postings.json" in u for u in asked) == 1  # 一家只问一次
+
+
+def test_the_redirect_address_is_never_asked(wants, monkeypatch):
+    """先筛再读：不合要求的不去读。读转载；没有转载的到官网读，官网也读不到就下次再看。"""
+    hits = [hit(f"acme.taleo.net/2:{n}", title=t, public_slug=f"s{n}", apply_url=f"https://freehire.me/api/v1/go/s{n}?src=web")
+            for n, t in ((1, "Data Analyst Intern"), (2, "Registered Nurse Intern"), (3, "Data Scientist Intern"), (4, "Data Engineer Intern"))] + [hit("acme.taleo.net/2:5")]
+    asked = []
+
+    def get(site, url, body=None, **p):
+        asked.append(url)
         return {"data": hits if p["source"] == "taleo" and p.get("seniority") and not p["offset"] else [], "meta": {"total": len(hits)}}
     found = list(m.search("taleo", get=get))
-    assert [j["slug"] for j in found] == ["s1", "s2", "s3", "s4"] and found[0]["url"].startswith("https://freehire.me/")  # 没有链接的不要
-    hops = []
-    monkeypatch.setattr(m, "hop", lambda url, system: hops.append(url) or f"https://acme.taleo.net/careersection/2/jobdetail.ftl?job={url.split('/s')[1][0]}&lang=en")
-    monkeypatch.setitem(m.NAP, "site", 0)
-    monkeypatch.setattr(m.find_jobs, "read_job", lambda j: {"open": None, "jd": JD if j["url"].split("job=")[1][0] == "1" else "", "location": "", "problem": "要浏览器"})
+    assert [j["slug"] for j in found] == ["s1", "s2", "s3", "s4"]  # 没有转载编号的不要
+    monkeypatch.setattr(m, "NAP", dict.fromkeys(m.NAP, 0))
+    site = []
+    monkeypatch.setattr(m.find_jobs, "read_job", lambda j: site.append(j["url"]) or {"open": None, "jd": JD if j["url"].split("job=")[1][0] == "1" else "", "location": "", "problem": "要浏览器"})
     copies = {"s3": {"description": " ".join([JD] * 8), "title": "Data Scientist Intern", "company": "Acme", "location": "Boston, MA"}}
-    monkeypatch.setattr(m.http, "get_public_json", lambda url: {"data": copies.get(url.rsplit("/", 1)[1])})
+    monkeypatch.setattr(m.http, "get_public_json", lambda url: asked.append(url) or {"data": copies.get(url.rsplit("/", 1)[1])})
     new, pages, why = m.sift(iter(found), wants, PLAN)
     assert [(j["title"], j["url"]) for j in new] == [("Data Analyst Intern", "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=1&lang=en"), ("Data Scientist Intern", "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=3&lang=en")]
-    assert len(hops) == 3 and why["没能核对，下次再看"] == 1 and all(j["jd"] for j in new)
+    assert len(site) == 2 and why["没能核对，下次再看"] == 1 and not [u for u in asked if "/go/" in u]
 
 
-def test_taleo_is_read_from_the_copy_because_its_own_page_is_only_a_menu(wants, monkeypatch):
-    j = {"ats": "taleo", "company": "Acme", "title": "Data Intern", "url": "https://freehire.me/api/v1/go/s1", "slug": "s1", "location": "", "us": True, "from": "x"}
-    monkeypatch.setattr(m, "hop", lambda url, system: f"https://acme.{system}.com/1")
+def test_taleo_is_read_from_the_copy_because_its_own_page_is_only_a_menu(monkeypatch):
+    j = {"ats": "taleo", "company": "Acme", "title": "Data Intern", "url": "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=1", "slug": "s1", "location": "", "us": True, "from": "x"}
     monkeypatch.setattr(m, "NAP", dict.fromkeys(m.NAP, 0))
     monkeypatch.setattr(m.find_jobs, "read_job", lambda j: {"open": True, "jd": "Home Benefits Locations FAQs " * 60, "location": "", "problem": ""})
     monkeypatch.setattr(m.http, "get_public_json", lambda url: {"data": {"description": " ".join([JD] * 8), "location": "Boston, MA"}})
     assert m.read(j)["jd"].startswith("You will analyse") and m.read(j)["location"] == "Boston, MA"
-    assert m.read({**j, "ats": "paycor"})["jd"].startswith("Home")  # 别的先看官网
+    assert m.read({**j, "ats": "applicantpro"})["jd"].startswith("Home")  # 别的先看官网
     monkeypatch.setattr(m.http, "get_public_json", lambda url: {"data": None})
     assert m.read(j)["jd"].startswith("Home")  # 没有转载的照旧看官网；真的只有菜单，gate.py 会说没读到正文
+    with pytest.raises(LookupError):  # Paycor 的 robots.txt 不许程序读：没有转载就下次再看
+        m.read({**j, "ats": "paycor"})
+
+
+def test_a_firms_code_from_the_big_list_is_not_taken_for_a_copy(monkeypatch):
+    """big_list.walk 给每个岗位也写了 slug（公司代号），差点把 Greenhouse 的都拿去读转载。"""
+    monkeypatch.setattr(m, "by_number", lambda j: 1 / 0)
+    got = m.read({"ats": "greenhouse", "slug": "acme", "url": "https://job-boards.greenhouse.io/acme/jobs/1", "location": "Boston, MA", "company": "Acme", "title": "Data Intern"},
+                 lambda site, url: {"title": "Data Intern", "content": JD, "location": {"name": "Boston, MA"}, "company_name": "Acme"})
+    assert got["jd"]
+
+
+def test_places_written_in_capitals_are_american_too():
+    assert m._HERE.search("Wilmington, NC, UNITED STATES") and not m._HERE.search("Winnenden, DE, 71364")
+
+
+def test_one_job_under_two_addresses_is_found_once(wants):
+    """Phenom 的短编号和长编号、Dayforce 招聘页名字的大小写：总表里 Viega、某公司都有两种写法。"""
+    same = lambda a, b: m.one_job(a) == m.one_job(b) != ""  # noqa: E731
+    assert same("https://careers.acme.com/eu/en/job/18086?ats=phenom", "https://careers.acme.com/eu/en/job/VPRVGIUS18086EXTERNALENEU")
+    assert same("https://jobs.dayforcehcm.com/en-US/Acme/AcmeCareers/jobs/107", "https://jobs.dayforcehcm.com/en-US/acme/acmecareers/jobs/107")
+    assert not same("https://jobs.dayforcehcm.com/en-US/acme/x/jobs/107", "https://jobs.dayforcehcm.com/en-US/beta/x/jobs/107")
+    assert m.one_job("https://acme.wd5.myworkdayjobs.com/en-US/job/18086") == "" == m.one_job("https://job-boards.greenhouse.io/acme/jobs/18086")
+    two = [{"ats": "dayforce", "company": c, "title": "Data Intern", "url": f"https://jobs.dayforcehcm.com/en-US/{p}/jobs/{n}", "location": "Boston, MA", "us": True, "from": "x", "posted": ""}
+           for c, p, n in (("Acme", "Acme/Careers", 1), ("Acme", "acme/careers", 1), ("Beta", "beta/careers", 2))]
+    new, _, why = m.sift(two, wants, PLAN, reader=lambda j, get: {**j, "jd": JD})
+    assert [j["company"] for j in new] == ["Acme", "Beta"] and why["已经有了"] == 1  # 两家共用一个网站，公司名不能串
+
+
+def test_a_job_already_found_at_another_address_still_gets_on_the_board(monkeypatch):
+    """网上找到的.json 里早有同一个岗位的另一个链接、还没进总表：放那一个进去，不能两个都进不去。"""
+    put = []
+
+    class B:
+        def rows(self): return []
+        def add(self, j): return put.append(j["id"]) or True
+        def export(self): pass
+    old = {"id": "old", "company": "Acme", "title": "Data Intern", "url": "https://acme.fa.us2.oraclecloud.com/x/sites/jobsearch/job/1", "source": "网上搜索"}
+    other = {"id": "other", "company": "Beta", "title": "Data Intern", "url": "https://beta.fa.us2.oraclecloud.com/x/job/1", "source": "网上搜索"}
+    monkeypatch.setattr(m.find_jobs, "load_jobs", list), monkeypatch.setattr(m.find_jobs, "pick", lambda jobs, cfg, on: {"其他": [old, other]})
+    monkeypatch.setattr(m.find_jobs, "fill", lambda cands, *a: ([j for v in cands.values() for j in v], 0)), monkeypatch.setattr(m.find_jobs, "add_sites", lambda jobs: [])
+    m.to_board(B(), [{"company": "Acme", "title": "Data Intern", "url": "https://acme.fa.us2.oraclecloud.com/x/sites/CX_1/job/1"}])
+    assert put == ["old"]

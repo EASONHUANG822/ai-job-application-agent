@@ -159,7 +159,7 @@ def wanted(j: dict, focus: dict | None, exclude, max_age: int | None, who: dict 
     here = season.local(f"{j['location']} {t}")  # 圣路易斯的，学期中、co-op 也要
     if here:
         t = _DAILY.sub(" ", t)
-    return bool(sponsor.INTERN.search(j["title"]) and not other_time(t) and sponsor.in_us(str(j["location"]), t) and rules.in_focus(t, focus)
+    return bool((j.get("intern") or sponsor.intern(j["title"])) and not other_time(t) and sponsor.in_us(str(j["location"]), t) and rules.in_focus(t, focus)
                 and not (exclude and find_jobs.excluded(t, exclude)) and not rules.too_old(posted, max_age, time.time())
                 and not rules.hard_filter(Posting(source="", company="", title=t, url=""), **(who or {})))
 

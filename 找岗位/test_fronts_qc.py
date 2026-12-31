@@ -59,7 +59,7 @@ def round_(monkeypatch):
     def _(jobs, answer):
         asked, state = [], {"seen": {}, "no": {}}
         monkeypatch.setattr(f.requests, "get", lambda url, **k: (asked.append(url), answer(url))[1])
-        found, n = f.open_all(jobs, state, time.time() + 60, lambda u: u)
+        found, n = f.open_all(jobs, state, time.time() + 60)
         return [j["url"] for j in found], n, asked, state
     return _
 

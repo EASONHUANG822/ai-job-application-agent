@@ -65,6 +65,7 @@ def clean(url: str) -> str:
 
 
 _COMMON = {"intern", "interns", "internship", "internships", "summer", "fall", "spring", "winter", "program", "co", "op", "coop", "student", "students", "and", "of", "in", "for", "the", "a", "us", "usa", "jr", "r", "req", "remote", "hybrid", "job", "jobs"}
+_NOT_A_FORM = re.compile(r"(?i)\.(?:png|jpe?g|gif|svg|webp|ico|css|js|pdf)$|//[^/]*(?:preview|sandbox|staging)[^/]*/")  # 图片，和公司自己试用的站：Bouygues 的“Simon2025.png”、Swagelok 的 career8preview 都放进过总表
 _A_JOB = re.compile(r"(?i)/job/|/jobs?/\d|\d{3,}|[0-9a-f]{8}-[0-9a-f]{4}-|[?&]\w*(job|req)\w*=\w")  # 一个岗位的地址；登录页、首页、脚本不是
 
 
@@ -101,7 +102,7 @@ def behind(page: str, url: str, title: str = "", place: str = "") -> tuple[str, 
             continue
         try:
             link = clean(raw)
-            if raw.startswith("http") and _A_JOB.search(urlunsplit(urlsplit(link)._replace(scheme="", netloc=""))):
+            if raw.startswith("http") and not _NOT_A_FORM.search(link.split("?")[0]) and _A_JOB.search(urlunsplit(urlsplit(link)._replace(scheme="", netloc=""))):
                 links.setdefault(link, _fits(link, url, title))
         except ValueError:  # 写坏了的网址
             continue
@@ -135,12 +136,12 @@ def look(url: str) -> str | None:
 
 
 def listed(days: int | None, wants: boards.Wants, seen: dict, get=more_boards.ask) -> list[dict]:
-    """外壳后面还没看过、方向对的美国实习。"""
-    out = []
+    """外壳后面还没看过、方向对的美国实习。网址是官网的岗位页，照编号拼的。"""
+    out, known = [], more_boards.read_shapes()
     for system in SYSTEMS:
         try:
-            for j in more_boards.search(system, days, get):
-                if j["slug"] in seen or not sponsor.INTERN.search(j["title"]) or board_list._NOT_OPEN.search(j["company"]):
+            for j in more_boards.search(system, days, get, known):
+                if j["slug"] in seen or not sponsor.intern(j["title"]) or board_list._NOT_OPEN.search(j["company"]):
                     continue
                 if not wants.why_not(more_boards.employer(j["company"]), {**j, "location": more_boards.american(j["location"])}):
                     out.append(j)
@@ -150,22 +151,16 @@ def listed(days: int | None, wants: boards.Wants, seen: dict, get=more_boards.as
     return out
 
 
-def open_all(jobs: list[dict], state: dict, end: float, hop=None, look=look) -> tuple[list[dict], Counter]:
+def open_all(jobs: list[dict], state: dict, end: float, look=look) -> tuple[list[dict], Counter]:
     """每个岗位背后的链接。看完的记进 state，没来得及的下次再看。"""
-    hop, n, found, by_host = hop or front, Counter(), [], defaultdict(list)
+    n, found, by_host = Counter(), [], defaultdict(list)
     for j in jobs:
         if time.time() > end:
             n["下次再看"] += 1
             continue
-        try:
-            url = hop(j["url"])
-        except more_boards.Stopped as e:
-            print(f"  {e}，这一轮不再问它")
-            break
+        url = j["url"]
         host = urlsplit(url).netloc
-        if not url:
-            n["没拿到官网链接"] += 1
-        elif state["no"].get(host, 0) > time.time():
+        if state["no"].get(host, 0) > time.time():
             n["官网不让看"] += 1
         elif rules.detect_ats(url) in ready():  # 直接就是投递系统的
             found.append({**j, "url": clean(url), "ats": rules.detect_ats(url)})
@@ -216,20 +211,6 @@ def open_all(jobs: list[dict], state: dict, end: float, hop=None, look=look) -> 
     with ThreadPoolExecutor(AT_ONCE) as pool:
         list(pool.map(one_site, by_host.items()))
     return found, n
-
-
-def front(url: str) -> str:
-    """freehire 的“去官网”链接 → 官网链接，不跟过去。"""
-    try:
-        r = more_boards.http.session(retry_429=False).get(url, allow_redirects=False, timeout=20)
-    except requests.RequestException:
-        return ""
-    finally:
-        time.sleep(more_boards.NAP["freehire"])
-    if r.status_code in (401, 403, 429):
-        raise more_boards.Stopped(f"freehire 返回 {r.status_code}")
-    to = r.headers.get("location") or ""
-    return to if to.startswith("https://") else ""
 
 
 def save(state: dict) -> None:

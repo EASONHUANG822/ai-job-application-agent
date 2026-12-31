@@ -349,7 +349,22 @@ def companies(hist: History, fields: list[str], n: int) -> list[dict]:
     return sorted(merged.values(), key=lambda m: (-m["new"], -m["cases"]))[:n]
 
 
-INTERN = re.compile(r"(?i)\bintern(ship)?s?\b|\bco-?op\b|summer (analyst|associate)")
+# 有的公司的实习岗位名里没有 intern：MSG“Summer 2027 Graduate Student Associate”、Doosan“Marketing Student Experience - Summer 2027”、DTE“Summer Student 2027”、
+# Houlihan Lokey“Summer 2027 Financial Analyst (Class of 2028)”、M&T“Summer Executive Associate”、Mars & Co“Summer Consultant”、Burson 的 HBSI。
+# 夏令营、辅导员、护士见习（Nurse Extern）、应届生入职（… - Summer 2027 Graduates）不在里面；方向和条件后面照样核对
+_SUMMER_ROLE = (r"\bsummer\b(?:\W+(?:20)?27)?(?:\W+(?!camps?\b|school\b|day\b|programs?\b|nurs|sales\b|full\b|grad(?:s|uates)\b)[\w&'’]+){0,3}?\W+(?:analyst|associate|consultant|fellow(?:ship)?|trainee|scholar|student|externship)s?\b"
+                r"|\bstudent (?:associate|analyst|trainee|experience)\b.*\bsummer\b|\bHBSI\b")
+INTERN = re.compile(r"(?i)\bintern(ship)?s?\b|\bco-?op\b|" + _SUMMER_ROLE)
+# 管实习生的正式员工，不是实习生：“Internship Coordinator”“Coordinator of Internships”“Intern Program Specialist”
+_STAFF = re.compile(r"(?i)\b(?:coordinator|manager|director|supervisor|specialist|lecturer|faculty)\b[^-–—|(]{0,25}\b(?:of|and)\W+(?:\w+\W+){0,2}internships\b"
+                    r"|\b(?:internships?|intern programs?)(?: program)? (?:coordinator|manager|director|supervisor|specialist|lecturer|advisor|preceptor|faculty)\b")
+
+
+def intern(title: str) -> bool:
+    """岗位名说的是不是给学生的实习。"""
+    return bool(INTERN.search(title or "") and not (_STAFF.search(title) and not re.search(r"(?i)\bintern\W*$", title)))
+
+
 OTHER_TIME = re.compile(r"(?i)\b(2025|2026|2028)\b|\b(fall|winter|spring|autumn)\b(?!.*summer)|new grad|recruiter|part[- ]time")
 
 
@@ -418,7 +433,7 @@ def hunt(b: board.Board, hist: History, fields: list[str], n: int, get=None) -> 
         brand = brand.strip() or (raw.title() if raw.isupper() else raw)
         for j in jobs:
             t = j["title"]
-            if INTERN.search(t) and not OTHER_TIME.search(t) and rules.in_focus(t, focus) and not find_jobs.excluded(t, exclude) \
+            if intern(t) and not OTHER_TIME.search(t) and rules.in_focus(t, focus) and not find_jobs.excluded(t, exclude) \
                     and in_us(j["location"], t) and (jid := rules.job_id(j["url"])) not in seen:
                 seen.add(jid)
                 new.append({"company": brand, "title": t.strip(), "url": j["url"], "location": j["location"], "from": "担保过相近职位的公司"})

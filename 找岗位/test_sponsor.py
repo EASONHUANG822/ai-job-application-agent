@@ -162,3 +162,12 @@ def test_hunt_keeps_only_matching_us_summer_internships(tmp_path, monkeypatch, h
 ])
 def test_which_places_are_in_the_us(place, title, us):
     assert sponsor.in_us(place, title) == us
+
+
+@pytest.mark.parametrize("title, yes", [
+    ("Data Intern", True), ("Global Partnerships Sales - Summer 2027 Student Associate", True), ("Summer Consultant", True), ("Marketing Student Experience - Summer 2027", True),
+    ("IT Intern Project Coordinator", True),
+    ("Internship Coordinator", False), ("Coordinator of Internships", False), ("Intern Program Specialist", False),  # 管实习生的正式员工
+    ("Summer Camp Counselor", False), ("Summer School Teacher", False), ("Internal Auditor", False)])
+def test_which_titles_are_internships(title, yes):
+    assert bool(sponsor.intern(title)) is yes

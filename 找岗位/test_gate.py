@@ -440,3 +440,13 @@ def test_a_later_summer_in_the_address_is_dropped(b, url, title, jd, stays):  # 
     b.conn.execute("UPDATE jobs SET url = ?, title = ? WHERE id = ?", (url, title, jid))
     assert [r["id"] for r in gate.drop(b)] == ([] if stays else [jid])
     assert (b.get(jid)["status"] == board.NEW) == stays and (stays or "2028" in b.get(jid)["reason"])
+
+
+@pytest.mark.parametrize("jd, only", [
+    ("Experience presenting reports to senior level managers.", False), ("Trains junior level support personnel. Accompanies senior level staff.", False),  # 说的是主管和员工，不是大四大三
+    ("At least junior level in a bachelor's program.", True), ("Junior or senior level student in business.", True), ("Junior level standing required.", True),
+    ("Currently enrolled in a Bachelor's or advanced degree program.", False), ("Pursuing a bachelor's degree. Advanced degree a plus.", True),
+    ("Sophomores, juniors, seniors, and grad students are all welcome.", False)])
+def test_senior_level_managers_are_not_seniors(jd, only):
+    """麻州政府、White Cap 的岗位因为这几个字一直没进过总表。"""
+    assert bool(gate.undergrad_line(jd)) is only

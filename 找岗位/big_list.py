@@ -134,7 +134,7 @@ def scan(names: dict, get=ask, sizes: dict | None = None) -> tuple[Counter, list
     with ThreadPoolExecutor(max(len(todo), 1)) as pool:
         got = dict(zip(todo, pool.map(lambda w: walk(w, todo[w], names, get), todo)))
     jobs = [j for _, js, _ in got.values() for j in js]
-    interns = [j for j in jobs if sponsor.INTERN.search(j["title"])]
+    interns = [j for j in jobs if sponsor.intern(j["title"])]
     with closing(board.Board()) as b:
         new, pages, why = more_boards.sift(interns, boards.Wants(b), manager.load_plan())
         here = {w: p for w, p in pages.items() if p["focus"]}  # 方向对的才加进每小时盯的名单
