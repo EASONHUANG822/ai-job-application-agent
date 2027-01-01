@@ -175,5 +175,7 @@ Optional settings added in this version, described in `config/*.example.yaml`:
 - **Taleo's school and major can be boxes to pick from**: they look like plain boxes, but words typed there and not picked from the site's own suggestions send the page back ("is not valid. Please click "Select""). Once the site has said so, `ats_taleo_form.TIDY` turns those two boxes, and no others, into lists (an employer the list doesn't have would become its nearest neighbour). HDR and Lockton still take typed words. Sent the same morning.
 - **The page's words are kept when a job stops at a box to agree to**, so that the user can be asked with the whole text at hand.
 - **Lockheed Martin** takes the program's applications on its SuccessFactors site, not on its eightfold one. Its statement says "If terminated, I agree not to hold any Lockheed Martin company … liable", which waits for the user.
+- **"... legal right to reside and work for any company"** counts as "any employer": No (`answers._ANY_EMPLOYER` takes any/all/every + company or employer, in a question about the right to work only; a company mentioned in passing doesn't count).
+- **Questions about status, sponsorship or a work permit keep the options they offered** (3 to 25 of them) in the record of the answer, so that a doubtful pick can be checked afterwards without opening the form again.
 
 When you fix one of these, add a test in `tests/`, and update this list and "Known issues" in both READMEs.
