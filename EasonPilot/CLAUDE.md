@@ -167,5 +167,8 @@ Optional settings added in this version, described in `config/*.example.yaml`:
 - **"Without sponsorship for at least the next 4 years"** counts as "on an ongoing basis": No (`answers._for_good`, four years and more). Two or three years stay with the ordinary rules, since OPT with STEM may cover them.
 - **Files that were already on the form** are told to the final reviewer even when the field was not read while filling. An old cover letter in such a box therefore stops the job.
 - **One employer under two names**: a Greenhouse job on the employer's own site (`?gh_jid=`) counts by that site. Lucid Motors got a sixth application that way.
+- **Dayforce can fall back to the job's own page in the middle of a form**. Its blurb said "Thank you for your interest", which was read as a thank-you for the application, so the job became `没确认` and, being the third, stopped everything. the posting's address (`/jobs/<number>`) never counts as sent, and a form that had been begun there fails with "网站退回了岗位介绍页" (`Dayforce.handle_auth`, `_on_posting`, `_begun`). Every application that really went in ended on `/apply/success`.
+- **A deadline that has passed**: such a job is still tried, after all others, because pages often stay open (`manager.pick`); one whose page turns out to be closed doesn't count towards the three failures in a row that make the line pause (`closed_as_written`).
+- **Oracle and SuccessFactors addresses that refused the program once** aren't queued by the program again; one visit to such an employer rests the whole system for an hour. A job the user names goes through.
 
 When you fix one of these, add a test in `tests/`, and update this list and "Known issues" in both READMEs.
