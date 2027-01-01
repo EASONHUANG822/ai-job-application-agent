@@ -515,6 +515,20 @@ def test_workday_past_the_reading_limit_still_gets_the_public_copy(monkeypatch, 
     assert find_jobs.read_job({**j, "id": "x2"})["jd"] == "old text"
 
 
+def test_a_filled_position_is_closed_wherever_the_page_says_so(monkeypatch, tmp_path):
+    """SuccessFactors：前面两千字是菜单，后面才写“Sorry, this position has been filled”。"""
+    import find_jobs
+    from jobagent import jd
+    monkeypatch.setattr(find_jobs, "CACHE", tmp_path), monkeypatch.setattr(find_jobs, "landed", lambda url: True)
+    menu = "Career Opportunities Finance Supply Chain Locations Language " * 35
+    j = {"id": "s1", "url": "https://careers.acme.com/job/Houston-Intern-TX-77056/1428780300/", "ats": "successfactors", "company": "Acme", "title": "Intern", "location": ""}
+    for n, (text, is_open) in enumerate({menu + "Sorry, this position has been filled": False, menu + "This job posting is no longer available. View All Jobs": False,
+                                         menu + "You will help keep positions filled and report jobs that are no longer available to clients. Requirements: SQL. Responsibilities: reports.": True}.items()):
+        monkeypatch.setattr(jd, "fetch_detail", lambda *a, text=text: jd.JobDetail(text=text, via="page", location=""))
+        got = find_jobs.read_job({**j, "id": f"s{n}"})
+        assert got["open"] is is_open and bool(got["jd"]) is is_open, text[-60:]
+
+
 def test_missing_descriptions_are_filled_from_copies_first(b, monkeypatch, tmp_path):
     """没核对的 251 个里 197 个缺 JD。先找转载；上次拒绝过程序的官网不再去；别的官网一个网站一次只开一页。"""
     import find_jobs

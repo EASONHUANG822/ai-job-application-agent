@@ -52,6 +52,14 @@ NEED_BROWSER = "页面需要浏览器才能显示，请自己点开看"
 MOVED = "链接跳到了别的页面，没能确认岗位还在不在，请自己点开看"
 BOT_CHECK = re.compile(r"(?i)just a moment|access denied|verify (that )?you are (a )?human|captcha|unusual traffic|are you a robot")
 CLOSED = re.compile(r"(?i)no longer (accepting|available|open|posted|active)|position has been (filled|closed)|(job|posting|position) (is |has been |was )?(closed|expired|not found)")
+# 整页的话，写在哪里都算：SuccessFactors 的页面前面全是菜单，这句在第 1,700 到 2,200 个字
+GONE = re.compile(r"(?i)sorry, this (position|job) has been (filled|closed)|this (job )?(posting|position|job) is no longer (available|accepting)")
+
+
+def closed(text: str) -> bool:
+    """页面写着这个岗位已经关了。"""
+    return bool(CLOSED.search(text[:1500]) or GONE.search(text))
+
 JD_WORDS = re.compile(r"(?i)responsib|qualific|requirement|experience|skills|degree|bachelor|master")
 OTHER = "其他"
 SCREENED = ("eligible", "unsure", "pending")     # EasonPilot 里还能考虑的岗位
@@ -218,7 +226,7 @@ def read_job(j: dict) -> dict:
             problem = NEED_BROWSER  # Taleo 等网站先给一个空壳，JD 要靠浏览器加载
         elif d:
             text, is_open, place = d.text, True, d.location
-            if CLOSED.search(d.text[:1500]):
+            if closed(d.text):
                 text, is_open = "", False
         else:
             is_open, problem = still_there(url)
