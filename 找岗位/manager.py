@@ -73,9 +73,10 @@ def only_today(limit: int, plan: dict | None = None) -> int:
 
 
 def pick(b: board.Board, plan: dict, n: int, today: str | None = None, trial: str = "") -> list[dict]:
-    """今天投哪几个：只从 新找到 里硬性条件符合、能自动投、没过期的里挑。试填时卡住的不挑（补上答案、试填通过后才会再挑）。
+    """今天投哪几个：只从 新找到 里硬性条件符合、能自动投的里挑。试填时卡住的不挑（补上答案、试填通过后才会再挑）。
     标“先确认”的也挑，只要硬性条件符合：没确认的多半是没写哪个季节、专业沾边，不算不符合。
-    先后：快截止的 → 试填通过的 → 对他更好的（value）→ 投成功过的招聘系统 → 最新的。先后不决定投不投，库存够一天投完。
+    先后：快截止的 → 试填通过的 → 对他更好的（value）→ 投成功过的招聘系统 → 最新的。先后不决定投不投，库存够一天投完。页面真关了，投递程序记成“没投成：岗位已关闭”，不会再挑；没关的照样收
+。
     trial："go" 现在就能投的：试填通过的，和投成功过的招聘系统里还没填过的；
     "ok" 只要试填通过的，"none" 只要还没试填过、而且招聘系统在 CAN_REHEARSE 里的（别的网站点“下一步”就可能留下草稿或账号）。
     先看过题、知道会停在哪道题上的（ask_ahead.py），等本人答了再填。"""
@@ -90,10 +91,10 @@ def pick(b: board.Board, plan: dict, n: int, today: str | None = None, trial: st
     waits = stuck(b)
     rows = [r for r in map(dict, b.rows(board.NEW)) if (rehearsed(r) or not employer(r) & waits) and not (r["ats"] in ONE_BY_ONE and host(r) in shut) and (r["id"] not in held or rehearsed(r)) and already(sent, r) < most and worth(r, plan) and let_in(r, plan) and board.how_to_apply(r["ats"], r["url"]) in how_ok and r["ats"] not in resting
             and "试填没完成" not in r["trial"] and (trial != "ok" or rehearsed(r)) and (trial != "go" or rehearsed(r) or (not r["trial"] and r["ats"] in CAN_REHEARSE)) and (trial != "none" or (not r["trial"] and r["ats"] in CAN_REHEARSE))
-            and (not r["deadline"] or r["deadline"] >= today) and name_key(r["company"]) not in blocked
+            and name_key(r["company"]) not in blocked
             and (not plan["分类"] or r["category"] in plan["分类"]) and (not plan["实习时间"] or r["term"] in plan["实习时间"])]
     rows.sort(key=lambda r: r["found_at"], reverse=True)
-    rows.sort(key=lambda r: (r["deadline"] if r["deadline"] and r["deadline"] <= soon else "9999", not rehearsed(r), slow(r, known), -value(r), r["ats"] not in TESTED))
+    rows.sort(key=lambda r: ("9999" if not r["deadline"] or r["deadline"] > soon else r["deadline"] if r["deadline"] >= today else "过期", not rehearsed(r), slow(r, known), -value(r), r["ats"] not in TESTED))
     same = same_jobs(b)
     out, per, had = [], Counter(name_key(r["company"]) for r in b.rows(board.QUEUED, board.APPLYING)), taken(b, same) | turned_down(b, same)
     for r in rows:
@@ -426,6 +427,7 @@ def auto_block(b: board.Board, plan: dict) -> str:
 def queue(b: board.Board, ids: list[str], who: str = WHO, cleared: bool = False) -> tuple[list[str], list[str]]:
     """放进 待投。返回（放进去的，没放进去的和原因）。cleared：质检放行了的，这类网站平时不自动投也放。"""
     done, not_done = [], []
+    shut = doors(b)[0] if who == AUTO else set()  # 本人点名的照放
     for jid in dict.fromkeys(ids):
         r = b.get(jid)
         name = f"{r['company']} — {r['title']}（{jid}）" if r else jid
@@ -437,6 +439,8 @@ def queue(b: board.Board, ids: list[str], who: str = WHO, cleared: bool = False)
             not_done.append(f"{name}：核对否决过，改好了用 board.py release 写明改了什么再投。{why[:120]}")
         elif not cleared and board.how_to_apply(r["ats"], r["url"]) == "manual":
             not_done.append(f"{name}：这个网站只能自己投 {r['url']}")
+        elif r["ats"] in ONE_BY_ONE and host(r) in shut:  # cleared 也拦：Westfield 就拒绝过，手动排进去，整个 Oracle 又白歇一小时
+            not_done.append(f"{name}：这家的网站拒绝过程序，不去第二次，只能自己投 {r['url']}")
         elif b.user_move(jid, board.QUEUED, who=who):
             done.append(name)
     return done, not_done
@@ -537,12 +541,21 @@ def clean_streak(b: board.Board) -> int:
     return n
 
 
+def closed_as_written(r: dict, at: str) -> bool:
+    """写着的截止日期在 at 那天以前，打开一看页面也真关了：意料之中，不是程序出错。"""
+    return bool(r.get("deadline")) and r["deadline"] < (at or "")[:10] and (r.get("reason") or "").startswith("岗位已关闭")
+
+
 def bad_streak(b: board.Board) -> int:
-    """最近连续多少份没投成或没确认。停在提交之前的（需手动投）不算：没有投错。只看最近 REST 分钟的：歇过了就自己接着投。"""
+    """最近连续多少份没投成或没确认。停在提交之前的（需手动投）不算：没有投错。只看最近 REST 分钟的：歇过了就自己接着投。
+    过了截止日期、页面也关了的不算：它们都排在最后，连着三个就把几路投递一起停了。"""
     n, since = 0, f"{datetime.now() - timedelta(minutes=REST):%Y-%m-%dT%H:%M:%S}"
-    for r in b.conn.execute("SELECT new FROM log WHERE who = '投递 agent' AND old = ? AND new IN (?, ?, ?) AND at >= ? ORDER BY n DESC", (board.APPLYING, board.DONE, board.FAILED, board.UNSURE, since)):
+    for r in map(dict, b.conn.execute("SELECT log.new, log.reason, log.at, jobs.deadline FROM log LEFT JOIN jobs ON jobs.id = log.job_id WHERE log.who = '投递 agent' AND log.old = ? "
+                                      "AND log.new IN (?, ?, ?) AND log.at >= ? ORDER BY log.n DESC", (board.APPLYING, board.DONE, board.FAILED, board.UNSURE, since))):
         if r["new"] == board.DONE:
             break
+        if r["new"] == board.FAILED and closed_as_written(r, r["at"]):
+            continue
         n += 1
     return n
 

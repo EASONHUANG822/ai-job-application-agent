@@ -28,17 +28,18 @@ def put(b, name, **cols):  # noqa: F811
 def test_plan_picks_by_the_rules_and_changes_nothing(b):  # noqa: F811
     old, new = put(b, "old", found_at="2026-12-01"), put(b, "new", found_at="2026-12-20")
     soon = put(b, "soon", found_at="2026-11-01", deadline="2026-12-25")
-    put(b, "expired", deadline="2026-12-01"), put(b, "ask", advice="先确认", hard='{"verdict": "拿不准", "problems": [], "key": "x"}'), put(b, "no", advice="不建议投"), put(b, "untagged", advice="")
+    past = put(b, "expired", found_at="2026-12-22", deadline="2026-12-01")  # 写着的截止过了也挑，排最后：页面还开着就投
+    put(b, "ask", advice="先确认", hard='{"verdict": "拿不准", "problems": [], "key": "x"}'), put(b, "no", advice="不建议投"), put(b, "untagged", advice="")
     put(b, "before", applied_before=1), put(b, "wd", ats="workday"), put(b, "hand", ats="icims"), put(b, "gone", status=board.CLOSED), put(b, "stuck", trial="12-22 18:11 试填没完成：有必填题答不了")
     ids = lambda plan, n=9: [r["id"] for r in manager.pick(b, plan, n, "2026-12-23")]  # noqa: E731
-    assert ids(PLAN) == [soon, new, old] and ids(PLAN, 1) == [soon]
-    assert ids({**PLAN, "不投的公司": ["NEW"]}) == [soon, old] and ids({**PLAN, "分类": ["量化"]}) == []
-    assert len(ids({**PLAN, "投要注册账号的网站": True})) == 4
+    assert ids(PLAN) == [soon, new, old, past] and ids(PLAN, 1) == [soon]
+    assert ids({**PLAN, "不投的公司": ["NEW"]}) == [soon, old, past] and ids({**PLAN, "分类": ["量化"]}) == []
+    assert len(ids({**PLAN, "投要注册账号的网站": True})) == 5
     b.conn.execute("UPDATE jobs SET company = 'Same' WHERE id IN (?, ?)", (old, new))
-    assert ids(PLAN) == [soon, new]  # 同一家一次只投一个
+    assert ids(PLAN) == [soon, new, past]  # 同一家一次只投一个
     b.conn.execute("UPDATE jobs SET ats = 'other' WHERE id = ?", (new,))
     b.conn.execute("UPDATE jobs SET company = id")
-    assert ids(PLAN) == [soon, old, new]  # 投成功过的招聘系统排在前面
+    assert ids(PLAN) == [soon, old, new, past]  # 投成功过的招聘系统排在前面
     assert not b.rows(board.QUEUED)
 
 
@@ -303,6 +304,16 @@ def test_a_blocked_system_rests_until_its_time(b):  # noqa: F811
     assert manager.paused(plan, manager.datetime(2026, 12, 23, 22, 14)) == {"ashby"} and not manager.paused(plan, manager.datetime(2026, 12, 23, 22, 16))
     plan["先停的系统"]["ashby"] = "2999-01-01 00:00"
     assert [r["id"] for r in manager.pick(b, plan, 9)] == [gh]
+
+
+def test_a_door_that_was_shut_is_not_tried_again_from_the_queue(b):  # noqa: F811
+    """Westfield（Oracle）拒绝过程序，又被排进待投，整个 Oracle 白歇一小时。本人点名的照放。"""
+    url = "https://shut.fa.ocs.oraclecloud.com/hcmUI/job/{}"
+    put(b, "before", ats="oracle", url=url.format(1), trial="12-23 20:12 试填没完成：网站拒绝程序访问（403），只能自己投")
+    again, other = put(b, "again", ats="oracle", url=url.format(2)), put(b, "other", ats="oracle", url="https://open.fa.ocs.oraclecloud.com/hcmUI/job/3")
+    done, not_done = manager.queue(b, [again, other], who=manager.AUTO, cleared=True)
+    assert len(done) == 1 and len(not_done) == 1 and "拒绝过程序" in not_done[0] and b.get(again)["status"] == board.NEW
+    assert manager.queue(b, [again], cleared=True)[0] and b.get(again)["status"] == board.QUEUED
 
 
 def test_what_only_waits_for_his_click_is_not_ready(b):  # noqa: F811

@@ -253,7 +253,7 @@ def workday() -> str:
             with closing(board.Board()) as b:
                 r = dict(b.get(job["id"]))
                 now, twin = r["status"], manager.SAME in (r.get("reason") or "") or (r.get("reason") or "").startswith(apply_jobs.OFFLINE)  # 同一个岗位的另一条正在投，或者家里断了网，这条接着排：不是网站要歇
-                bad = 0 if now == board.DONE else bad + (now == board.FAILED)  # 停在提交前、等本人答题的不算出错
+                bad = 0 if now == board.DONE else bad + (now == board.FAILED and not manager.closed_as_written(r, r.get("status_at")))  # 停在提交前、等本人答题的不算出错
                 if (now not in (board.QUEUED, board.UNSURE) or now == board.QUEUED and twin) and bad < manager.BRAKE:
                     continue
                 for r in b.rows(board.QUEUED):  # 别占着今天的名额：排着 11 个投不出去的 Workday，把能投的 Greenhouse 挡住了

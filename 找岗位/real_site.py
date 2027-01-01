@@ -168,7 +168,7 @@ def held() -> list[str]:
 
 
 def ways(b: board.Board) -> dict[str, list[tuple[dict, str]]]:
-    """还没投、条件符合、平时自动投又不挑的岗位，按现在怎么投分开。照每家最多投几个、不投的公司、申请截止、你自己投过的公司先筛一遍。"""
+    """还没投、条件符合、平时自动投又不挑的岗位，按现在怎么投分开。照每家最多投几个、不投的公司、你自己投过的公司先筛一遍；截止日期过了的也列，页面多半还开着。"""
     from jobagent.apply import forms
     plan, today = manager.load_plan(), date.today().isoformat()
     sent, most, mine = manager.applied(b), manager.most_per_company(plan), held()
@@ -177,13 +177,13 @@ def ways(b: board.Board) -> dict[str, list[tuple[dict, str]]]:
     cfg = config.settings()["applying"]
     let_in, shut = set(cfg.get("allowed_sites") or []), set(cfg.get("unsupported") or []) | {"lever"}
     rows = [r for r in map(dict, b.rows(board.NEW)) if r["ats"] not in ("greenhouse", "ashby", "list") and manager.worth(r, plan)]
-    for r in sorted(rows, key=lambda r: (-manager.value(r), r["found_at"])):
+    for r in sorted(rows, key=lambda r: (bool(r["deadline"]) and r["deadline"] < today, -manager.value(r), r["found_at"])):  # 过期的排后面，不占同一家没过期的位置
         kind, why = HOW.get(r["ats"], ("no", "settings.yaml 里写着不自动投的系统" if r["ats"] in shut else "没见过的系统，或公司自己做的网站"))
         if (urlsplit(r["url"]).hostname or "") in let_in:
             kind, why = "go", "这家质检放行过"
         elif r["ats"] == "workday" and manager.let_in(r, plan):
             continue  # 平时的自动投就会挑
-        if manager.name_key(r["company"]) in no or (r["deadline"] and r["deadline"] < today) or same(r) in had:
+        if manager.name_key(r["company"]) in no or same(r) in had:
             continue
         if any(forms.norm(r["company"]).startswith(h) for h in mine):
             kind, why = "person", "你自己在别处投过这家，先确认还投不投"
