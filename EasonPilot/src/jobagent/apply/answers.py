@@ -193,7 +193,10 @@ _CITIZEN_OR_PR = re.compile(r"(?i)\bu\.?s\.? citizen|citizen of the united state
 _PERMANENT = re.compile(r"(?i)\b(permanent(ly)?|indefinite(ly)?|unrestricted|without (any )?restrictions?)\b")
 # "authorized to work for any employer": CPT names one. work_authorization.authorized_for_any_employer
 _NOT_ALLOWED = re.compile(r"(?i)(?:\bnot|n['’]t)\b(?: \w+){0,2} (?:authori[sz]ed|eligible|permitted|allowed|able)\b")  # "and do not require sponsorship" takes nothing back
-_ANY_EMPLOYER = re.compile(r"(?i)\b(any|all|every) (?:u\.? ?s\.? |american |united states )?employers?\b")
+_ANY_EMPLOYER = re.compile(r"(?i)\b(any|all|every) (?:u\.? ?s\.? |american |united states )?employers?\b|"
+                           # Textron; only where the question about the right to work says so itself: not "… work for any company other than Acme", "all companies of the group"
+                           r"\b(?:authori[sz](?:ed|ation)|eligible|right|able|permitted|allowed)\b(?:[^.?!]|(?<=\b\w)\.|\.(?=\w)){0,250}? for (?:any|all|every) (?:u\.? ?s\.? |american |united states )?compan(?:y|ies)\b"
+                           r"(?=\s*(?:[.,;?!()]|$)|\s+(?:with)?in (?:(?:the )?(?:country|u\.? ?s\b|usa\b|united states)|this country|america\b)|\s+(?:located|based|without|with no|on an?|now|currently|at this time|regardless|or)\b)")
 
 
 # Sponsorship questions about right now or this internship only. Anything that mentions later, or no time at all, is the

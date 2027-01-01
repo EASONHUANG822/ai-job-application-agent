@@ -554,6 +554,8 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
                 f["picked"], ctx.letter_inside = "resume", not err  # to everybody else it is the resume, with a letter noted beside it
             qa.append({"label": f["label"], "kind": f["kind"], "value": f.pop("picked", None) or _show(it.value), "basis": it.basis, "error": err,
                        "nth": f.get("nth", 0)})
+            if 2 < len(f.get("options") or []) <= 25 and _ABOUT_STATUS.search(f["label"]):  # not the first 25 of 200 countries without the one picked: the check of a review page reads them
+                qa[-1]["options"] = [str(o)[:160] for o in f["options"]]  # "Require work visa sponsorship" is right or wrong by what else was offered
             _note_letter_inside(ctx, qa)
             if f["kind"] == "combobox":
                 forms.close_list(page)  # never leave a dropdown open over the next fields
@@ -894,6 +896,7 @@ def _final_audit(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, shot
     raise Failed(why)
 
 
+_ABOUT_STATUS = re.compile(r"(?i)\bsponsor|\bvisas?\b|citizen|immigration|\b(work|employment) (authori[sz]ation|eligibility|permit|status)|\b(authori[sz]ed|eligible|right|able) to (\w+ )?work\b")
 _A_CONSENT = re.compile(r"(?i)\b(agree(ment)?s?|consents?|acknowledge\w*|certify|terms|conditions|waive\w*|arbitrat\w+|signature|authori[sz]e)\b")
 
 

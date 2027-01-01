@@ -647,6 +647,12 @@ def test_cpt_is_not_permission_to_work_for_any_employer():
     plain = "Are you legally authorized to work in the United States?"
     assert check(plain, "Yes") is None and check(plain, "No")
     assert check("Are you legally authorized to work in this country?", "I am authorized to work in this country for any employer")
+    # "any company" is any employer, and "No" was stopped
+    textron = "Do you have the legal right to reside and work for any company in the country in which this position is located? (proof of citizenship or resident alien status will be required upon hire)."
+    rest = "I have the legal right to reside and work in the country in which this position is located."
+    assert check(textron, f"Yes, {rest}") and check(textron, f"No, {rest.replace('have', 'do not have')}") is None
+    for other in ("Are you authorized to work in the United States? We don't work with any company that supplies workers.", "Are you legally authorized to work in the United States? (This applies to all companies of the group.)"):
+        assert check(other, "Yes") is None and check(other, "No"), other
 
 
 def test_permanent_authorization_expects_no():
