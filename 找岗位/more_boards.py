@@ -510,8 +510,21 @@ def to_board(b: board.Board, new: list[dict]) -> int:
     cands = {k: [j for j in v if j["id"] in ids or j.get("source") == "网上搜索" and rules.same_job_key(j["company"], j["title"]) in names] for k, v in find_jobs.pick(find_jobs.load_jobs(), cfg, {r["id"] for r in b.rows()}).items()}
     jobs, _ = find_jobs.fill(cands, len(ids) or 1, len(ids), cfg.get("只要美国", True), b.rows())
     find_jobs.add_sites(jobs)
-    n = sum(b.add(j) for j in jobs)
+    n = sum(b.add(j) for j in jobs) + other_door(b, new, cfg)
     b.export()
+    return n
+
+
+def other_door(b: board.Board, new: list[dict], cfg: dict) -> int:
+    """总表里只有投不了的那个网站的，把投得了的这个链接也放进去：上面那一步看公司名和岗位名、正文一样，会当成重复的。原来那条不动，投成了就由“投过同一个”拦住。"""
+    rows, label, n = [dict(r) for r in b.rows()], find_jobs.labeller(cfg), 0
+    same = lambda r: rules.same_job_key(r["company"], r["title"])  # noqa: E731
+    only = {same(r) for r in rows if boards.shut(r)} - {same(r) for r in rows if not boards.shut(r)}
+    for j in new:
+        jid, ats = rules.job_id(j["url"]), rules.detect_ats(j["url"])
+        if same(j) in only and ats in manager.CAN_REHEARSE and j.get("jd") and b.get(jid) is None:
+            only.discard(same(j))
+            n += b.add({**j, "id": jid, "ats": ats, "category": label(j["title"]), "source": "网上搜索", "stage": "web"})
     return n
 
 

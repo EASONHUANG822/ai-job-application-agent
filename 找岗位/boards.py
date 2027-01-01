@@ -195,6 +195,11 @@ def applicant() -> dict:
     return {"level": config.applicant_level(p), "citizen": bool(p["work_authorization"].get("us_citizen_or_permanent_resident")), "schools": rules.applicant_schools(p)}
 
 
+def shut(r: dict) -> bool:
+    """总表里还没投、挂在程序投不了的网站上的。同一个岗位在投得了的网站上又找到时，不算“已经有了”。"""
+    return r["status"] in (board.NEW, board.MANUAL) and r["ats"] not in manager.CAN_REHEARSE
+
+
 class Wants:
     """本人要什么、已经有了什么：一个岗位是不是新的、方向对的，都在这里问（boards.py 和 more_boards.py 共用）。take() 收下一个，同一个就不会再收第二次。"""
     def __init__(self, b: board.Board):
@@ -209,7 +214,7 @@ class Wants:
         # 判定过的不再要；只因为榜单上发布太久、名称看不出方向没要的，这里按公司页面上的日期和名称再看一次（find_jobs.load_jobs 也是这样）
         self.seen = {i for _, _, i, why in listed if "发布超过" not in (why or "") and not (why or "").startswith("岗位名称不在你的方向")} | {r["id"] for r in self.rows}
         self.seen |= {rules.job_id(w["url"]) for w in find_jobs.read_json(find_jobs.WEB_JOBS, [])}
-        self.names = {rules.same_job_key(r["company"], r["title"]) for r in self.rows}
+        self.names = {rules.same_job_key(r["company"], r["title"]) for r in self.rows if not shut(r)}
         self.most, self.sent = manager.most_per_company(manager.load_plan()), manager.applied(b)
 
     def why_not(self, company: str, j: dict) -> str:

@@ -400,3 +400,19 @@ def test_a_job_already_found_at_another_address_still_gets_on_the_board(monkeypa
     monkeypatch.setattr(m.find_jobs, "fill", lambda cands, *a: ([j for v in cands.values() for j in v], 0)), monkeypatch.setattr(m.find_jobs, "add_sites", lambda jobs: [])
     m.to_board(B(), [{"company": "Acme", "title": "Data Intern", "url": "https://acme.fa.us2.oraclecloud.com/x/sites/CX_1/job/1"}])
     assert put == ["old"]
+
+
+def test_a_link_the_program_can_use_is_no_duplicate_of_one_it_cannot(b, home, monkeypatch):  # noqa: F811
+    """洛克希德·马丁：总表里只有 eightfold 那个投不了的链接，SuccessFactors 上的同一个岗位要放得进来；投过的、投得了的照旧算已经有了。"""
+    add = lambda jid, title, ats, status: (b.add({"id": jid, "company": "Acme", "title": title, "url": f"https://x.example/{jid}", "ats": ats, "location": "Boston, MA", "stage": "web", "jd": JD}), b.move(jid, status, "测试"))  # noqa: E731
+    add("a", "Data Intern", "eightfold", boards.board.MANUAL), add("b", "Data Science Intern", "icims", boards.board.NEW)
+    add("c", "Data Intern West", "eightfold", boards.board.DONE), add("d", "Data Intern East", "greenhouse", boards.board.NEW), add("e", "Data Intern North", "eightfold", boards.board.DROPPED)
+    w = boards.Wants(b)
+    j = lambda n, title: {"ats": "successfactors", "company": "Acme", "title": title, "url": f"https://jobs.acme.example/job/Boston-X-MA/123456780{n}/?ats=successfactors", "location": "Boston, MA, US", "us": True, "from": "测试", "posted": ""}  # noqa: E731
+    new, _, why = m.sift([j(1, "Data Intern"), j(2, "Data Science Intern"), j(3, "Data Intern West"), j(4, "Data Intern East"), j(5, "Data Intern North")], w, PLAN, reader=lambda j, get: {**j, "jd": JD})
+    assert [x["title"] for x in new] == ["Data Intern", "Data Science Intern"] and why["已经有了"] == 3
+    (home / "分类.yaml").write_text("分类: [{名称: 数据, 岗位名关键词: [data]}]\n", encoding="utf-8")
+    monkeypatch.setattr(m.find_jobs, "CONFIG", home / "分类.yaml"), monkeypatch.setattr(m.find_jobs, "load_jobs", list), monkeypatch.setattr(m.find_jobs, "pick", lambda *a: {})
+    assert m.to_board(b, new) == 2 and m.to_board(b, new) == 0
+    got = [dict(r) for r in b.rows(boards.board.NEW) if r["ats"] == "successfactors"]
+    assert len(got) == 2 and all(r["jd"] and r["category"] and r["location"] == "Boston, MA, US" for r in got) and b.get("a")["status"] == boards.board.MANUAL
