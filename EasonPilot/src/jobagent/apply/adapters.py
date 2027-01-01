@@ -1984,6 +1984,7 @@ _SMS_JS = """(want) => {
 }"""
 _FOR_ADS = re.compile(r"(?i)marketing|promotion|newsletter|job (alert|recommendation)s?|other (job|opportunit)")
 _POLICY = '[test-id="client-privacy-policy-modal'
+_DAYFORCE_POSTING = re.compile(r"/jobs/\d+/?$")  # the posting itself; the form is at …/apply/…, and what was sent ends at …/apply/success
 
 
 class Dayforce(Adapter):
@@ -1996,6 +1997,11 @@ class Dayforce(Adapter):
         """Security Benefit and ten others want a Dayforce account first, one for every employer there: a page with only
         "Sign In" and "Create one now.", then a site of its own whose buttons are drawn where no page program looks."""
         from . import accounts
+        if self._on_posting(page.url) and not getattr(ctx, "submit_clicked", False) and self._begun(ctx):
+            page.wait_for_timeout(3000)
+            if not self._on_posting(page.url):
+                return True  # the next step was only slow to come: read that page, not the posting
+            raise Failed("表填到一半，网站退回了岗位介绍页；没有点过 Submit，没有交上去")
         here = accounts.Site("Dayforce", "dayforce", ("dayforcehcm.com",), create_link=re.compile(r"(?i)^\W*create one now\W*$"), accept_terms=self._account_terms,
                              kept_later=True)  # its button says "Next": whether that made the account is known when the way back to the job is open
         if (urlsplit(page.url).hostname or "") == "dfid.dayforcehcm.com":
@@ -2018,6 +2024,16 @@ class Dayforce(Adapter):
         if accounts._state(ctx, here).created:
             accounts.remember(here, ctx.credentials[0], "程序注册")
         return super().handle_auth(page, snap, ctx)
+
+    @staticmethod
+    def _begun(ctx) -> bool:
+        """This job's form was open already: "Next" was pressed, or something in it is filled. LWCC's last page, Submit, was open and its box
+        ticked when the site went back to the posting; "turned" is forgotten by then. An account's terms come before the form."""
+        return bool(getattr(ctx, "turned", "")) or any(q.get("basis") != "account" for q in getattr(ctx, "qa", None) or [])
+
+    def _on_posting(self, url: str) -> bool:
+        at = urlsplit(url or "")
+        return at.hostname == self.HOST and bool(_DAYFORCE_POSTING.search(at.path))
 
     def _account_only(self, snap: Snapshot) -> dict | None:
         """The "Sign In" button of a page that leaves nothing but an account. Where the same page also lets one apply without, that is the way."""
@@ -2047,8 +2063,10 @@ class Dayforce(Adapter):
         return [f"Dayforce: {said[:200]}"]
 
     def is_success(self, snap: Snapshot) -> bool:
-        """Oil-Dri prints "Thank you for your application!" under every page of its questions: not while the form's own buttons stand there."""
-        return super().is_success(snap) and not any(re.match(r"(?i)^(submit|next|previous)$", (b.get("text") or "").strip()) for b in snap.buttons)
+        """Oil-Dri prints "Thank you for your application!" under every page of its questions: not while the form's own buttons stand there.
+        Never on the posting: LWCC's says "Thank you for your interest … a member of our team will review your application", and the site went back
+        there before Submit was pressed. All 25 that were taken ended at /apply/success."""
+        return not self._on_posting(snap.url) and super().is_success(snap) and not any(re.match(r"(?i)^(submit|next|previous)$", (b.get("text") or "").strip()) for b in snap.buttons)
 
     def prepare(self, page: Page, ctx) -> bool:
         changed = self._agree_to_policy(page, ctx)
