@@ -385,6 +385,15 @@ def employer(name: str) -> str:
     return _FOR_WHOM.sub("", name) or name
 
 
+_A_PAGE = re.compile(r"(?i)^([\w-]+)\.(?:taleo\.net|wd\d+\.myworkdayjobs\.com)(?:/|$)")  # 搜索里没有公司名的，写的是招聘页：textron.taleo.net/textron_ur
+
+
+def called(company: str, url: str, known: dict[str, str]) -> str:
+    """公司名那里写着招聘页的，用这个网站以前写过的公司名；没写过的用网址里的那个词。"""
+    m = _A_PAGE.match(company)
+    return (known.get(urlsplit(url).hostname or "") or m[1].capitalize()) if m else company
+
+
 def _site(url: str) -> str:
     p = urlsplit(url)
     parts = [x for x in p.path.split("/job/", 1)[0].split("/") if x and x != "recruiting" and not re.fullmatch(r"[a-z]{2}-[A-Z]{2}", x)]
@@ -414,10 +423,11 @@ def sift(found, wants: boards.Wants, plan: dict, get=ask, reader=None) -> tuple[
     had = {one_job(u) for u, _ in wants.pages} - {""}
     on_board = {twins.by_number(r["url"]) for r in wants.rows} - {None}  # 照编号拼的网址和总表里存的常常差一截（有没有标题、&lang=en、isolvedhire），公司名两边也各写各的：投过的会当成新的再进来一次
     names = {urlsplit(u).hostname: c for u, c in reversed(wants.pages) if posting(u)}  # 这个招聘网站以前写的是哪家公司
+    known = {urlsplit(u).hostname: c for u, c in reversed(wants.pages) if re.search(r"\.(taleo\.net|myworkdayjobs\.com)/", u) and not _A_PAGE.match(c)}
     for j in found:
         if not (j.get("intern") or sponsor.intern(j["title"])) or board_list._NOT_OPEN.search(j["company"]) or (j["ats"] == "workday" and not worth_finding(j["url"], plan)):
             continue
-        j["company"] = employer(j["company"])
+        j["company"] = called(employer(j["company"]), j["url"], known)
         if j["ats"] in NO_LIST and (no := twins.by_number(j["url"])):
             if no in on_board:
                 why["已经有了"] += 1

@@ -397,6 +397,8 @@ def test_one_careers_page_is_one_company(b):  # noqa: F811
     assert manager.employer({"company": "X", "ats": "successfactors", "url": "https://careers.x.com/job/1/"}) == {"x", "网站 careers.x.com"}
     assert manager.employer({"company": "X", "ats": "icims", "url": "https://x.icims.com/jobs/1/job"}) == {"x"}
     assert manager.employer({"company": "X", "ats": "clearcompany", "url": "https://apply.clearcompany.com/x?jobId=1"}) == {"x"}
+    assert manager.employer({"company": "X", "ats": "taleo", "url": "https://x.taleo.net/careersection/2/jobdetail.ftl?job=1"}) == {"x", "招聘页 x.taleo.net"}
+    assert manager.employer({"company": "X", "ats": "taleobe", "url": "https://phf.tbe.taleo.net/phf02/ats/careers/v2/viewRequisition?org=X"}) == {"x"}  # 好几家合用的网站
 
 
 def test_one_employer_under_two_names_counts_once(b):  # noqa: F811

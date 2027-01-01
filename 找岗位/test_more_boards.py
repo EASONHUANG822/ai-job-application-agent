@@ -418,3 +418,14 @@ def test_a_link_the_program_can_use_is_no_duplicate_of_one_it_cannot(b, home, mo
     assert m.to_board(b, new) == 2 and m.to_board(b, new) == 0
     got = [dict(r) for r in b.rows(boards.board.NEW) if r["ats"] == "successfactors"]
     assert len(got) == 2 and all(r["jd"] and r["category"] and r["location"] == "Boston, MA, US" for r in got) and b.get("a")["status"] == boards.board.MANUAL
+
+
+def test_a_page_in_place_of_the_employers_name(wants):
+    """公开搜索里 Taleo 的公司名是 “textron.taleo.net/textron_ur”：总表里因此有三个 Textron，每家最多几份会数错。"""
+    assert m.called("textron.taleo.net/textron_ur", "https://textron.taleo.net/careersection/textron_ur/jobdetail.ftl?job=1", {"textron.taleo.net": "Textron Inc."}) == "Textron Inc."
+    assert m.called("textron.taleo.net/private", "https://textron.taleo.net/careersection/private/jobdetail.ftl?job=1", {}) == "Textron"
+    assert m.called("zoetis.wd5.myworkdayjobs.com/zoetis_intern", "https://zoetis.wd5.myworkdayjobs.com/zoetis_intern/job/1", {}) == "Zoetis" and m.called("Iron.io", "https://x.example/1", {}) == "Iron.io"
+    wants.pages.append(("https://acme.taleo.net/careersection/2/jobdetail.ftl?job=5", "Acme Corp"))
+    j = {"ats": "taleo", "company": "acme.taleo.net/2", "title": "Data Intern", "url": "https://acme.taleo.net/careersection/2/jobdetail.ftl?job=6&lang=en", "location": "Boston, MA", "us": True, "from": "测试", "posted": ""}
+    new, _, _ = m.sift([j], wants, PLAN, reader=lambda j, get: {**j, "jd": JD})
+    assert [x["company"] for x in new] == ["Acme Corp"]

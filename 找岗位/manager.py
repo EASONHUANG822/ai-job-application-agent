@@ -305,7 +305,7 @@ def applied(b: board.Board) -> Sent:
     return sent
 
 
-_OWN_CORNER = re.compile(r"^([\w-]+)\.(?:eightfold\.ai|avature\.net|csod\.com|breezy\.hr|pinpointhq\.com|teamtailor\.com|bamboohr\.com|applytojob\.com|applicantpro\.com)$")  # 每家一个自己的子网址
+_OWN_CORNER = re.compile(r"^([\w-]+)\.(?:eightfold\.ai|avature\.net|csod\.com|breezy\.hr|pinpointhq\.com|teamtailor\.com|bamboohr\.com|applytojob\.com|applicantpro\.com|taleo\.net)$")  # 每家一个自己的子网址；Textron 在 Taleo 上有三个写法，差点数成三家
 
 
 def employer(r: dict) -> set[str]:
