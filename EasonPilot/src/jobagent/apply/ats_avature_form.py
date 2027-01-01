@@ -46,7 +46,6 @@ _MORE_PAGES = re.compile(r"(?i)^(AdditionalQuestions|Questionnaire|ApplicationFo
 _SAME_SKILL = {"structured query language": "sql", "pandas library": "pandas", "hadoop distributed file system": "hdfs", "amazon web services": "aws",
                "microsoft excel": "excel", "microsoft powerpoint": "powerpoint", "bourne again shell": "bash", "numerical python": "numpy"}
 ENOUGH_SKILLS = 5
-_JOB_NOW = re.compile(r"(?i)^\W*(current|present) (employer|company|organi[sz]ation|position|job|((job|position) )?title|role)\W*$")
 _MIDDLE = re.compile(r"\bdo you have an? (legal )?middle name\b", re.I)  # also given to the browser, which knows no (?i)
 
 # the skills box the site filled from the resume: a hidden list with every tag as a chosen option. Koch and an employer have one
@@ -121,12 +120,9 @@ class AvatureForm(Adapter):
     def _no_job_now(self, page: Page, ctx) -> bool:
         """The site puts the newest job of the resume into "Current Employer" and "Current Position", also one that has ended
 . Only its own reading is taken out, once: not what is answered there."""
-        jobs = (structured(dict(ctx.row).get("resume")) or {}).get("experience") or []
-        still = lambda end: end.strip().lower() in ("", "present", "current") or end[:7] >= f"{answers.today():%Y-%m}"  # noqa: E731
-        if not jobs or any(still(str(j.get("end") or "")) for j in jobs):
+        if not (ended := answers.ended_jobs((structured(dict(ctx.row).get("resume")) or {}).get("experience") or [])):
             return False
-        ended = {forms.norm(str(j.get(k) or "")) for j in jobs for k in ("company", "title")} - {""}
-        boxes = [f for f in forms.snapshot(page, self.root).fields if f["kind"] == "text" and _JOB_NOW.match(f["label"])
+        boxes = [f for f in forms.snapshot(page, self.root).fields if f["kind"] == "text" and answers.JOB_NOW.match(f["label"])
                  and forms.norm(str(f.get("value") or "")) in ended and f["label"] not in self.emptied]
         for f in boxes:
             page.locator(f'[data-ja-id="{f["id"]}"]').first.fill("", timeout=5000)

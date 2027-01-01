@@ -134,6 +134,9 @@ _AUTHORIZED = re.compile(r"(?i)(authori[sz]ed|eligible|permitted|legally able) t
                          r"(?:legally|lawfully) qualified to work (?:with)?in (?:the )?(?:U\.?\s?S\b|united states|this country|america)")
 # "Only U.S. Citizens or individuals who have a legal right to work in the U.S. are …" isn't about citizenship
 _RIGHT_TO_WORK = re.compile(r"(?i)\b(legal |lawful )?right to (live and |reside and )?work\b")
+# an earlier contract that stands in the way, no work permit: "… party to any employment, consulting or personal services agreement that … restricts
+# your right to work for Sandisk immediately upon hire?"
+_CONTRACT_STOPS_ME = re.compile(r"(?i)\b(agreements?|contracts?|covenants?)\b(?:(?!right to work)[^?]){0,140}\b(restrict|limit|prevent|prohibit|impair)(s|ed|ing)? (your|my) (right|ability) to work (for|at|with)\b(?![^?]{0,40}\b(in|within) (the )?(U\.?\s?S\b|united states))")
 # "Do you have the right to live and work in the UK / Canada?": No is the truth there
 _WORK_ELSEWHERE = re.compile(r"(?i)^(?!.*(?:(?-i:\bU\.?S\b)|\bunited states\b)).*\bwork (?:\w+ ){0,2}?in (?:the )?(?:UK|U\.K|united kingdom|great britain|canada|EU|european union|europe|EEA|ireland|germany|france|netherlands|switzerland|spain|italy|poland|"
                              r"israel|india|china|hong kong|singapore|japan|australia|new zealand|mexico|brazil)\b")
@@ -2660,6 +2663,14 @@ def _keep_quiet(out: Plan, profile: dict) -> None:
             out.items.append(Item(it.field, none, "clear"))
 
 
+def _asks_right_to_work(label: str) -> bool:
+    """Apart from a contract in the way of it: "Do you have the legal right to work in the U.S.? Does any agreement restrict your right to work for
+    Acme?" still asks. "Any agreement or visa condition that limits …" isn't about contracts alone."""
+    if re.search(r"(?i)\bvisas?\b|immigration|\bpermits?\b|\bresiden(ce|cy|t)\b", label):
+        return bool(_RIGHT_TO_WORK.search(label))
+    return bool(_RIGHT_TO_WORK.search(_CONTRACT_STOPS_ME.sub(" ", label)))
+
+
 def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | None:
     p = profile or config.profile()
     label = f.get("label", "")
@@ -2714,7 +2725,7 @@ def _sensitive_conflict(f: dict, value, profile: dict | None = None) -> str | No
     rest = label if _NARROWER.search(label) else _CITIZEN_OR_RIGHT.sub(" ", label)  # "Are you a citizen? (… proof of U.S. citizenship or visa status)": the question before it counts
     matched = [(pat, _yn(_needs_sponsorship(label, wa)) if pat is _SPONSOR else want)
                for pat, want in _sensitive_rules(p) if pat.search(rest if pat is _CITIZEN_OR_PR and not re.search(r"(?i)\bcitizen", rest) else label)]  # "Are you a U.S. citizen? Proof of citizenship or right to work …" still asks it
-    if _RIGHT_TO_WORK.search(label) and not matched:  # beside a question about citizenship or sponsorship, that one decides
+    if _asks_right_to_work(label) and not matched:  # beside a question about citizenship or sponsorship, that one decides
         matched = [(_AUTHORIZED, _yn(wa["authorized_to_work_in_us"]))]
     if [pat for pat, _ in matched] == [_AUTHORIZED] and not wa.get("holds_work_permit") and f.get("kind") in CHOICE_KINDS:
         yes = [o for o in f.get("options") or [] if norm(o).split(" ")[0] == "yes"]
@@ -2835,6 +2846,23 @@ def _shared_put(key: str, answer: dict) -> None:
 
 
 _GPA = re.compile(r"(?i)\bgpa\b|grade point|overall result")
+# asks about the present only; "Current/Most Recent Employer" takes the last one
+JOB_NOW = re.compile(r"(?i)^\W*(current|present) (employer|company|organi[sz]ation|position|job|((job|position) )?title|role)\W*$")
+
+
+def ended_jobs(jobs: list[dict]) -> set[str]:
+    """Employers and titles of the resume when every job on it has ended: none of them is the present one."""
+    still = lambda end: end.strip().lower() in ("", "present", "current") or end[:7] >= f"{today():%Y-%m}"  # noqa: E731
+    if any(still(str(j.get("end") or "")) for j in jobs):
+        return set()
+    return {norm(str(j.get(k) or "")) for j in jobs for k in ("company", "title")} - {""}
+
+
+def _not_there_any_more(f: dict, value, kind: str | None) -> bool:
+    """An internship that has ended, given as the "Current Employer" or "Current Position"."""
+    if f["kind"] != "text" or not isinstance(value, str) or not JOB_NOW.match(f.get("label") or "") or re.search(r"(?i)\b(recent|last|latest|previous|former|past)\b", f.get("note") or ""):
+        return False
+    return any(f" {past} " in f" {norm(value)} " for past in ended_jobs((structured_resume(kind) or {}).get("experience") or []))
 
 
 def _gpa_if_required(profile: dict) -> str:
@@ -3190,6 +3218,8 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                 value = figure
             if f.get("maxlength") and isinstance(value, str) and value not in (UNKNOWN, OPEN_ENDED):
                 value = _fits(_short_title(f, value), int(f["maxlength"]))
+            if _not_there_any_more(f, value, kind):
+                value = "N/A" if f.get("required") else ""  # as at CBRE, where the planner said so itself
             if checked is not None and f["id"] not in known:
                 checked.answered(f, value)
             if value in (UNKNOWN, "", None) and f.get("required") and f["kind"] in ("text", "textarea") \

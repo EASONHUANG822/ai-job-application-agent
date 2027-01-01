@@ -742,6 +742,18 @@ def test_what_is_not_a_question_about_citizenship_or_sponsorship():
     assert _sensitive_conflict({"label": "Do you have the right to live and work in the United States or Canada?"}, "No")
 
 
+def test_a_contract_that_stands_in_the_way_is_no_work_permit():
+    """"No" to this was stopped as if the applicant weren't allowed to work in the U.S."""
+    asks = ("Are you currently party to any employment, consulting or personal services agreement that (i) restricts your right to terminate such agreements "
+            "or (ii) restricts your right to work for Sandisk immediately upon hire?")
+    assert _sensitive_conflict({"label": asks}, "No") is None
+    for permit in ("Do you have the right to work for Acme in the United States?", "Do you have the legal right to work in the United States?", "Do you have the right to work for Acme?",
+                   "Under the agreement, does anything limit your right to work for Acme in the U.S.?"):
+        assert _sensitive_conflict({"label": permit}, "No"), permit  # still compared with the profile
+    both = "Are you authorized to work in the U.S., and does any agreement restrict your right to work for Acme?"
+    assert _sensitive_conflict({"label": both}, "No")
+
+
 def test_a_stopped_legal_question_is_shown_whole():
     label = "Are you a U.S. citizen or permanent resident? " + "This position requires access to export controlled technology. " * 4
     assert label[:300] in _sensitive_conflict({"label": label}, "Yes")

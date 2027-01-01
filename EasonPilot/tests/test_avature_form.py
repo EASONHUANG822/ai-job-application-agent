@@ -289,6 +289,91 @@ def test_the_tags_already_chosen_are_not_the_choices(site):
     assert "Hardwood Flooring" not in page.evaluate(forms._OPTIONS_JS)
 
 
+# Under the skills box stand seven buttons that call themselves options, all the time
+PILLS = ("<div id=9_semanticSuggestions class=SemanticSuggestions role=region><div class=SemanticSuggestionsContainer role=listbox>"
+         + "".join(f"<span aria-label='{t}'><button id=9_{i} type=button role=option class=tc_formButton onclick='document.title = this.id'>{t}</button></span>"
+                   for i, t in enumerate(("Advertising", "Algorithms", "Canada", "Apache"))) + "</div></div>")
+
+
+def test_the_suggestions_under_the_skills_are_no_choices(site):
+    """Country offered "Advertising" and "Algorithms" in front of its first ten names, and State, still empty, those alone."""
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(PILLS + SEARCHED % (", ".join(f"'{n}'" for n in [*COUNTRIES, "Canada"]), 10))})
+    assert page.evaluate(forms._OPTIONS_JS) == []  # nothing is open
+    f, = [f for f in forms.snapshot(page, None).fields if f["kind"] == "combobox"]
+    forms.load_dropdown_options(page, [f])
+    assert f["searches"] and not f["options"]  # a list to be searched, as without the buttons
+    page.click("#sel")
+    page.wait_for_timeout(100)
+    assert page.evaluate(forms._OPTIONS_JS)[:2] == ["Afghanistan", "Åland Islands"]
+    page.keyboard.press("Escape")
+    assert forms._fill_combobox(page, f, "Canada") is None  # a button is called so as well
+    assert page.locator("#sel").inner_text() == "Canada" and not page.title().startswith("9_")
+    assert page.evaluate(forms._OPTIONS_JS) == []
+
+
+def test_a_list_of_buttons_elsewhere_is_still_a_list(site):
+    """Only Avature's own box of suggestions is left out: options may be buttons in a listbox at another site."""
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(PILLS.replace("SemanticSuggestions", "choices"))})
+    assert page.evaluate(forms._OPTIONS_JS) == ["Advertising", "Algorithms", "Canada", "Apache"]
+
+
+def untitled(n, words, *options, hidden=True, desc=True):
+    """A question whose own title is empty but for its star, under a block of text of its own."""
+    told = f"<div class='fieldSpec TextField' id=t{n}><div class='{'description WizardFieldDescription' if desc else 'x'}'>{words} <font>*</font></div><div class=tc_formField></div></div>" if words else ""
+    return (f"{told}<div class='fieldSpec {'fieldSpec--label--hidden' if hidden else ''} RadioButtonListFormField isRequired'><fieldset role=presentation>"
+            f"<legend class='requiredField WizardEmptyLabel' id=q{n}-label><span aria-hidden=true> *</span></legend><div id=q{n} role=radiogroup aria-required=true aria-labelledby=q{n}-label>"
+            + "".join(f"<div class=cb><input type=radio name=q{n} id=q{n}_{i}><label for=q{n}_{i}>{o}</label></div>" for i, o in enumerate(options)) + "</div></fieldset></div>")
+
+
+def test_the_words_of_a_question_can_stand_in_a_block_above_it(site):
+    """Sandisk's "match score" consent and its privacy notice: both were read as questions without words, which stop the job."""
+    consent = "I have read the <a href=/x>Notice</a> and I provide consent for my profile to be used in a match score. Opting out will still allow me to apply."
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard("<fieldset><div class='fieldSpec TextField'><div class=WizardFieldDescription>Consent Form</div></div>"
+                                            + untitled(1, consent, "Yes", "No") + "<div></div>" + untitled(2, "I acknowledge that I have read the Privacy Notice.", "I Acknowledge") + "</fieldset>")})
+    one, two = [f for f in forms.snapshot(page, None).fields if f["kind"] == "radio"]
+    assert one["label"] == "I have read the Notice and I provide consent for my profile to be used in a match score. Opting out will still allow me to apply."
+    assert one["required"] and one["options"] == ["Yes", "No"] and two["required"]
+    assert (two["label"], two["options"]) == ("I acknowledge that I have read the Privacy Notice.", ["I Acknowledge"])
+
+
+def test_a_question_without_words_near_it_still_has_none(site):
+    """Another question's box, a title that isn't hidden, a block that isn't the site's own text: nothing is taken from there."""
+    first = untitled(1, "Do you like tea?", "Yes", "No")
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard("<fieldset>" + first + untitled(2, "", "Yes", "No") + untitled(3, "Seen?", "Yes", "No", hidden=False)
+                                            + untitled(4, "Seen?", "Yes", "No", desc=False) + "</fieldset>")})
+    assert [f["label"] for f in forms.snapshot(page, None).fields if f["kind"] == "radio"] == ["Do you like tea?", "", "", ""]
+
+
+def planned(site, monkeypatch, body, said, end="2026-07"):
+    """What answers.plan puts into the boxes of `body` when the planner says `said` to each of them."""
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(body)})
+    jobs = [{"company": "Acme Robots", "title": "Data Intern", "start": "2026-04", "end": end}, {"company": "Beta", "title": "Clerk", "start": "2025-06", "end": "2025-08"}]
+    monkeypatch.setattr(answers, "structured_resume", lambda kind: {"experience": jobs, "education": []})
+    monkeypatch.setattr(answers, "_shared_get", lambda key: None)
+    monkeypatch.setattr(answers, "_shared_put", lambda key, a: None)
+    monkeypatch.setattr(answers, "_resume_for_llm", lambda *a: "")
+    fields = [f for f in forms.snapshot(page, None).fields if a.relevant(f)]
+    llm = SimpleNamespace(json_chat=lambda system, user, max_tokens=0: {"answers": {f["id"]: {"value": said[f["label"]], "basis": "resume"} for f in fields}})
+    done = answers.plan(fields, llm, ctx.profile, {"id": "1", "resume": "SDE", "company": "Acme", "title": "Data Intern", "url": JOB}, None)
+    return {it.field["label"]: it.value for it in done.items}
+
+
+@pytest.mark.parametrize("end, employer, position", [("2026-07", "N/A", "N/A"), ("present", "Acme Robots", "Data Intern")])
+def test_a_required_box_for_the_present_job_gets_none_when_there_is_none(site, monkeypatch, end, employer, position):
+    """Sandisk insists on both boxes: once cleared, the planner filled the ended internship in again."""
+    body = "<label>Current Employer *<input required></label><label>Current Position *<input required></label><label>Current/Most Recent Employer *<input required></label>"
+    got = planned(site, monkeypatch, body, {"Current Employer": "ACME ROBOTS", "Current Position": "Data Intern", "Current/Most Recent Employer": "Acme Robots"}, end)
+    assert forms.norm(got["Current Employer"]) == forms.norm(employer) and got["Current Position"] == position
+    assert got["Current/Most Recent Employer"] == "Acme Robots"  # asks for the last one as well
+
+
+def test_what_else_is_said_about_the_present_job_stays(site, monkeypatch):
+    body = "<label>Current Employer<input></label><label>Current Title *<input required></label>"
+    assert planned(site, monkeypatch, body, {"Current Employer": "Acme Robots", "Current Title": "Graduate Student"}) == {"Current Title": "Graduate Student"}
+    body = "<fieldset><label for=e id=e-label>Current Employer *</label><input id=e required aria-describedby=h><p id=h>If none, give your most recent employer</p></fieldset>"
+    assert planned(site, monkeypatch, body, {"Current Employer": "Acme Robots"}) == {"Current Employer": "Acme Robots"}
+
+
 @pytest.mark.parametrize("label, stays, becomes", [
     ("Annual Gross Salary Expectation", "38", "79040"), ("Hourly pay expectation", "38", "38"), ("Annual salary expectation", "80000", "80000")])
 def test_the_hourly_figure_is_not_a_years_pay(site, monkeypatch, label, stays, becomes):

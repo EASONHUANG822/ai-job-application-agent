@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from jobagent import config
-from jobagent.apply import answers, forms, runner
+from jobagent.apply import answers, forms, resume_fill, runner
 
 
 def profile(posted=None, own=None, **wa):
@@ -401,3 +401,47 @@ def test_read_speak_and_write_are_levels():
         assert answers._level(unsure, "highest") is None, unsure
     # words that only begin like them
     assert not any(answers._LEVEL_BOX.match(x) for x in ("written warning", "write your name", "speaker", "read and agree", "understanding of excel"))
+
+
+FIRMS = ["Select an option", "Other", "Apple", "Box", "Micron", "Western Digital"]
+
+
+def entry(options, kind="select", **more):
+    return [{"id": "c", "kind": kind, "label": "Company", "value": "", "options": options, "required": True, "nth": 0, **more},
+            {"id": "t", "kind": "text", "label": "Job Title", "value": "", "nth": 0}]
+
+
+@pytest.mark.parametrize("company, options, more, want", [
+    ("Robo Inc", FIRMS, {}, "Other"), ("Micron", FIRMS, {}, "Micron"), ("Robo Inc", ["Apple", "My employer", "Not listed"], {}, "Not listed"),
+    ("Robo Inc", ["Apple", "Box"], {}, "Robo Inc"),  # nothing there to say so: stops, as before
+    ("Robo Inc", ["Apple", "Other Apple company"], {}, "Robo Inc"),
+    ("Robo Inc", FIRMS, {"kind": "combobox", "searches": True}, "Robo Inc"),  # perhaps read in part only: looked for first
+    ("Robo Inc", [], {"kind": "text"}, "Robo Inc")])
+def test_an_employer_the_list_lacks_is_other(company, options, more, want):
+    """Sandisk: sixty firms of its trade, and "If your current or previous employer isn't listed, please select 'Other'"."""
+    data = {"experience": [{"company": company, "title": "Intern", "start": "2026-04", "end": "2026-07"}]}
+    assert resume_fill.resolve(entry(options, **more), data) == {"c": want, "t": "Intern"}
+
+
+STEPS = ["Select an option", "Less than 2.0", "2.1-2.5", "2.6-2.9", "3.0-3.4", "3.5 and above"]
+
+
+@pytest.mark.parametrize("mark, options, want", [
+    ("3.82", STEPS, "3.5 and above"), ("3.5", STEPS, "3.5 and above"), ("3.20", STEPS, "3.0-3.4"), ("1.9", STEPS, "Less than 2.0"),
+    ("3.45", STEPS, None), ("2.0", STEPS, None),  # between two ranges: not the program's to round
+    ("3.5", ["3.0 to 3.5", "3.5 to 4.0"], None), ("3.5", ["3.0 \u2013 3.5", "Above 3.5"], "3.0 \u2013 3.5"), ("3.82", ["Below 3.0", "3.0+"], "3.0+"),
+    ("3.82", ["Below 60", "60 - 80", "80 and above"], None),  # in percent
+    ("3.82", ["First class", "Second class"], None), ("3.82", ["3.5/4.0", "3.9/4.0"], None), ("91", STEPS, None)])
+def test_a_gpa_is_put_into_its_range(mark, options, want):
+    """Sandisk has no "3.82" in its list, and the form was given up over it."""
+    assert resume_fill.gpa_range(mark, options) == want
+
+
+def test_a_schools_gpa_from_a_list():
+    page = lambda kind, options: [{"id": "s", "kind": "text", "label": "Institution", "value": "", "nth": 0},  # noqa: E731
+                                  {"id": "g", "kind": kind, "label": "GPA", "value": "", "options": options, "required": True, "nth": 0}]
+    data = {"education": [{"school": "Riverton University", "gpa": "3.82/4.00"}]}
+    got = lambda kind, options: resume_fill.resolve(page(kind, options), data).get("g")  # noqa: E731
+    assert got("select", STEPS) == "3.5 and above" and got("select", ["3.90", "3.82", "3.92"]) == "3.82" and got("text", []) == "3.82"
+    assert got("select", ["First class", "Second class"]) is None  # the planner's
+    assert resume_fill.resolve(page("select", STEPS), {"education": [{"school": "Riverton University"}]}) == {"s": "Riverton University"}  # none given: not made up

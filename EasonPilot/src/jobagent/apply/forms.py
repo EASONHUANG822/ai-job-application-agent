@@ -48,6 +48,7 @@ def work_section(text: str) -> str:
 
 # Marks the currently open dropdown's options with data-ja-opt=<index> and returns their texts.
 # Selected "pills" of other Workday widgets also use promptOption, so anything inside a selected-items list is skipped.
+# Avature's "Suggestions" under the skills box are buttons that stand on the page all the time and call themselves options too: they stood in front of every list's own entries, and made the ones that were closed or still empty look open.
 _OPTIONS_JS = """() => {
   const sel = '[role="option"], [id*="-option-"], [data-automation-id="promptOption"], [id*="-select-row-"], .VirtualizedSelectOption, .cx-select__list [role="gridcell"], .sugInput-sug-span';
   const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
@@ -55,7 +56,7 @@ _OPTIONS_JS = """() => {
   document.querySelectorAll('[data-ja-opt]').forEach((e) => e.removeAttribute('data-ja-opt'));
   const picked = [];
   for (const e of document.querySelectorAll(sel)) {
-    if (!vis(e) || e.closest('[data-automation-id="selectedItemList"], .Select-value, .select2-selection__choice')) continue;
+    if (!vis(e) || e.closest('[data-automation-id="selectedItemList"], .Select-value, .select2-selection__choice, .SemanticSuggestions')) continue;
     if (picked.some((p) => p.contains(e) || e.contains(p))) continue;
     const t = (e.innerText || '').replace(/\\s+/g, ' ').trim();
     if (!t || t === 'No Selection') continue;  // SuccessFactors' empty answer, listed first

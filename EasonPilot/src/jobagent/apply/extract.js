@@ -437,6 +437,11 @@
         if (ids) label = clean(ids.split(/\s+/).map((i) => text(byId(i))).join(' '));
       }
       if (!label) label = containerLabel(anc);
+      // Avature, where the employer left the question's own title empty (only its star): the words are a block of text of their own
+      // right above it. After every other place a title can have
+      const told = stripMarks(label) ? null : anc.closest('.fieldSpec--label--hidden')?.previousElementSibling;
+      if (told && told.matches('.fieldSpec.TextField') && told.querySelector('.WizardFieldDescription') && !told.querySelector(CONTROL) && visible(told)
+          && text(told).length < 1500 && !/^\W*(please )?(choose|select|pick|check|mark)\b.{0,60}$/i.test(text(told))) label = text(told);
       const names = optionTexts(members);
       const opts = members.map((m, i) => ({ id: tagId(m), text: names[i], checked: m.checked })).filter((o) => !/^no selection$/i.test(o.text));
       fields.push({

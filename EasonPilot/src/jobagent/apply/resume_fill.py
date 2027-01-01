@@ -160,6 +160,54 @@ def _choice(f: dict, candidates: list[str]) -> str | None:
     return candidates[0] if candidates else None
 
 
+_OTHER_EMPLOYER = re.compile(r"^(others?( (company|employer|organi[sz]ation))?( (please )?(specify|not listed))?|((company|employer) )?not listed)$")
+
+
+def _in_part(f: dict) -> bool:
+    """There may be more on the list than was read: a box that is typed into, or a hundred and more drawn as one scrolls."""
+    opts = f.get("options") or []
+    return f["kind"] == "combobox" and bool(f.get("prompt") or f.get("searches") or max(f.get("option_count") or 0, len(opts)) >= 100)
+
+
+def _unlisted_employer(f: dict, company: str) -> str | None:
+    """The list's own entry for an employer it doesn't have: Sandisk offers sixty firms of its trade and says "If your current or previous
+    employer isn't listed, please select 'Other'". Only of a list that was read whole."""
+    opts = f.get("options") or []
+    if not company or f["kind"] not in CHOICE_KINDS or _in_part(f) or any(f.get(k) for k in ("prompt", "editable", "searches")) or best_option(company, opts):
+        return None
+    return next((o for o in opts if _OTHER_EMPLOYER.match(norm(o))), None)
+
+
+def gpa_range(mark: str, options: list[str]) -> str | None:
+    """The one range of a list that this GPA falls in. None when the list isn't plainly about that, or the figure stands between two ranges or in both: the planner decides."""
+    if not re.fullmatch(r"\d(\.\d+)?", mark):
+        return None
+    gpa, fits = float(mark), []
+    for o in options:
+        n = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", str(o))]
+        if not n:
+            continue  # "Select an option", "Not applicable"
+        t = str(o).lower()
+        low, high = n[0], n[-1]
+        if max(n) > 5 or re.search(r"\b(not?|never|without|cannot)\b|n['\u2019]t\b", t):
+            return None  # "Below 60": in percent. "Not less than 3.0", "I do not have 3.0 or above": the other way round
+        if len(n) == 2 and low < high and re.search(r"\d\s*(-|\u2013|\u2014|to)\s*\d", t):
+            fit = low <= gpa <= high
+        elif len(n) == 1 and re.search(r"\b(and|or) (above|higher|over|up|more|greater|better)\b|\d\s*\+|\bat least\b", t):
+            fit = gpa >= low
+        elif len(n) == 1 and re.search(r"\b(and|or) (below|lower|under|less)\b|\bup to\b", t):
+            fit = gpa <= low
+        elif len(n) == 1 and re.search(r"\b(less than|below|under|lower than)\b|<", t):
+            fit = gpa < low
+        elif len(n) == 1 and re.search(r"\b(more than|above|over|greater than|higher than)\b|>", t):
+            fit = gpa > low
+        else:
+            return None
+        if fit:
+            fits.append(o)
+    return fits[0] if len(fits) == 1 else None
+
+
 def top_skills(data: dict, n: int = 5) -> list[str]:
     groups = list((data.get("skills") or {}).items())
     groups.sort(key=lambda kv: "language" not in kv[0].lower())  # programming languages first
@@ -367,7 +415,7 @@ def _work_value(f: dict, base: str, job: dict):
     if _WORK["title"].match(base):
         return job_title(job, f.get("maxlength")) or None
     if _WORK["company"].match(base):
-        return job.get("company")
+        return _unlisted_employer(f, job.get("company") or "") or job.get("company")
     if _WORK["location"].match(base):
         return job.get("location") or None
     if _WORK["city"].match(base):
@@ -444,6 +492,8 @@ def _edu_value(f: dict, base: str, school: dict):
         return yes if f["kind"] == "checkbox_single" else _choice(f, ["Yes" if yes else "No", *named])
     if _EDU["gpa"].match(base):
         if (mark := re.sub(r"\s*/.*$", "", school.get("gpa") or "")):  # "3.70/4.00" → "3.70"
+            if f["kind"] in CHOICE_KINDS and (opts := f.get("options")):
+                return next((o for o in opts if norm(o) == norm(mark)), None) or gpa_range(mark, opts) or (mark if _in_part(f) else None)  # fill_field looks for it further down
             return mark
         # none is given for this school: another's, left there by the site's reading of the resume, goes now. Going back from the
         # last page to clear it cost Workday's draft the other school
