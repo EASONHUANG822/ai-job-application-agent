@@ -130,6 +130,25 @@ def test_past_applications_are_checked_from_their_record(b, capsys):  # noqa: F8
     adb.close()
 
 
+def test_a_statement_sent_along_is_read_again_from_its_file(b, tmp_path, monkeypatch):  # noqa: F811
+    """启事要的短文：回头核对时也看得到全文；文件没了就说读不到，不当成没传。"""
+    from jobagent.apply import statement
+    jid, adb = job(b, "co", board.DONE), DB(config.DB_PATH)
+    qa = [{"label": "Import Resume", "kind": "file", "value": "resume", "basis": "fact", "error": None, "nth": 0},
+          {"label": "Additional Documents", "kind": "file", "value": "statement", "basis": "启事要求另附的短文", "error": None, "nth": 0}]
+    adb.add_attempt(jid, "submit", "submitted", "", qa, [], "u")
+    adb.commit()
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    path = tmp_path / "cover_letters" / jid / "Alex_Rivera_Statement.docx"
+    path.parent.mkdir(parents=True)
+    statement.save_docx(path, ["Alex Rivera"], ["I hope to learn how camper feedback is reviewed."])
+    llm = LLM({"stop": [], "notes": []})
+    assert final_check.past(b, adb, llm=llm) == 0 and "I hope to learn how camper feedback is reviewed." in llm.asked[0][1] and path.name in llm.asked[0][1]
+    path.unlink()
+    assert final_check.past(b, adb, llm=llm) == 1 and "读不到它的正文" in b.get(jid)["final_check"] and len(llm.asked) == 1
+    adb.close()
+
+
 def test_companies_already_sent_to_are_not_picked_again(b):  # noqa: F811
     put(b, "sent", status=board.DONE), put(b, "maybe", status=board.UNSURE)
     again, maybe, other = put(b, "s2"), put(b, "m2"), put(b, "other")

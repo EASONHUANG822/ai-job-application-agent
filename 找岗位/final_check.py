@@ -25,7 +25,7 @@ from pypdf.errors import PyPdfError
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "EasonPilot" / "src"))
 from jobagent import config  # noqa: E402
-from jobagent.apply import answers, audit, cover_letter, runner  # noqa: E402
+from jobagent.apply import answers, audit, cover_letter, runner, statement  # noqa: E402
 from jobagent.db import DB  # noqa: E402
 from jobagent.llm import LLM  # noqa: E402
 from jobagent.resume import knowledge  # noqa: E402
@@ -104,13 +104,16 @@ def _lines(fields: list[dict]) -> str:
     return "\n".join(out)
 
 
+PAPERS = {"cover_letter": "求职信", "statement": "启事要的短文"}  # 程序写的，总核对要逐句看
+
+
 def check_files(files: list[dict], expected: str) -> list[str]:
     """不用问模型的：简历传了没有，是不是配好的那份；传了求职信的，正文读不读得到。"""
     sent = [f["file"] for f in files if f["what"] == "resume"]
     if not sent:
         return ["没有看到上传了简历"]
     return [f"上传的简历是 {n}，应该是 {expected}" for n in dict.fromkeys(sent) if Path(n).stem != Path(expected).stem] + [
-        f"传了求职信（{f['label']}），但读不到它的正文，没法核对" for f in files if f["what"] == "cover_letter" and not (f.get("text") or "").strip()] + [
+        f"传了{PAPERS[f['what']]}（{f['label']}），但读不到它的正文，没法核对" for f in files if f["what"] in PAPERS and not (f.get("text") or "").strip()] + [
         # 按文件名留着的求职信是以前传的，可能写给别的岗位；以前这里是空的，总核对会拦，现在它看得到名字了
         f"「{f['label']}」里留着以前传的求职信（{f['file']}），读不到它的正文，没法核对" for f in files
         if f["what"] not in ("resume", "cover_letter") and f["file"] and re.search(r"(?i)cover[\W_]*letter|motivation[\W_]*letter|求职信",
@@ -126,6 +129,21 @@ facts, the resumes or the notes; one that says more than they do is a definite m
 <cover_letter>
 {f['text']}
 </cover_letter>""" for f in files if f["what"] == "cover_letter")
+
+
+def statements(files: list[dict]) -> str:
+    """启事要每个申请人另附的短文，正文是从传上去的那个 Word 文件里读出来的。没有就是空的。
+    招聘方在问兴趣和想学什么，写了不算编；编的经历、个人故事照样停。"""
+    return "\n\n".join(
+        f"""Short statement uploaded at "{f['label']}" as {f['file']} (read from the file itself): the separate document the posting asks every applicant to
+attach. It is a written answer: rule 4 applies to every sentence of it. It must be about the job named above, and every number and every claim
+about what the applicant did, knows or can do must be found in the facts, the resumes or the notes; one that says more than they do is a
+definite mistake, and so is a personal story (childhood, family, a sport or a team he follows) found in none of them. The employer asks why the
+applicant is interested and what he hopes to learn: saying so about a duty the posting names is an answer, not an invented claim. In "fields"
+call it "{f['label']}":
+<statement>
+{f['text']}
+</statement>""" for f in files if f["what"] == "statement")
 
 
 def resume_texts(profile: dict) -> str:
@@ -273,6 +291,7 @@ def check(job: dict, row, sheet: dict, llm=None) -> tuple[list[str], list[str]]:
              f"Page: {sheet['page_title']} — {sheet['url']}" if sheet.get("url") else "",
              "Files: " + ", ".join(f"{f['label']}: {f['file']}" for f in sheet["files"]),
              letters(sheet["files"]),
+             statements(sheet["files"]),
              "Answers:\n" + _lines(sheet["fields"]),
              f"<page>\n{sheet['text']}\n</page>" if sheet.get("text") else ""]
     llm = llm or LLM(model=(config.settings().get("llm") or {}).get("review_model"))  # 和填表的不是同一个模型
@@ -315,6 +334,8 @@ def past(b: board.Board, adb: DB, only: str | None = None, llm=None) -> int:
         for f in files:
             if f["what"] == "cover_letter":
                 f["text"] = cover_letter.text(p) if (p := cover_letter.on_file(r["id"])) else ""
+            elif f["what"] == "statement":
+                f["text"] = statement.text(p) if (p := statement.on_file(r["id"])) else ""
         last = {(q["label"], q.get("nth", 0)): q for q in qa if q["kind"] != "file"}  # 填过两次的以最后一次为准
         stop, notes = check(dict(r), row, {"fields": list(last.values()), "files": files}, llm)
         bad += bool(stop)

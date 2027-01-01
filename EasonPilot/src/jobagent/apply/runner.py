@@ -33,7 +33,7 @@ from ..llm import LLM, Throttled
 from openai import RateLimitError
 from ..resume import default_kind
 from ..rules import blocked_company, csv_category, too_old
-from . import accounts, answers, audit, cover_letter, forms, pause, person, reuse, timing
+from . import accounts, answers, audit, cover_letter, forms, pause, person, reuse, statement, timing
 from .adapters import (EDU_SCHOOL, OTHER_SCHOOL, Adapter, Blocked, Failed, Skip, Stalled, Unconfirmed, Walled, adapter_for, already_applied_reason, caption, click_button,
                        close_cookie_window, home_page, looks_like_application, name_unlisted_school, page_lines, press_through, settle, site_down)
 from .adapters import refused as _refused
@@ -105,6 +105,8 @@ class ApplyContext:
     letter_inside: bool = False                # the resume that was uploaded has the cover letter behind it, in the same PDF
     letter_sent: bool = False                  # the cover letter the posting wants stands beside the resume in the box for all files
     letter: Future | None = None               # ... being written
+    paper: Future | None = None                # the short statement the posting wants from everybody, being written (statement.py)
+    paper_sent: str = ""                       # ... and the name under which the site has taken it
     insists: set = field(default_factory=set)  # questions without a star that the site called empty
     unlisted: set = field(default_factory=set) # schools of the resume this form has no way to enter: their entries were taken off
     workday_auth_attempts: int = 0
@@ -167,6 +169,8 @@ def resolve_file(profile: dict, row, what: str, accept: str) -> Path | None:
         return config.ROOT / path if path else None
     if what == RESUME_AND_LETTER:
         return cover_letter.behind(row["id"], resolve_file(profile, row, "resume", ""))
+    if what == "statement":
+        return statement.on_file(row["id"])
     return cover_letter.on_file(row["id"]) if what == "cover_letter" else None
 
 
@@ -297,6 +301,23 @@ def _letter_beside_resume(page: Page, adapter: Adapter, ctx: ApplyContext, qa: l
         qa.append({"label": WITH_RESUME, "kind": "file", "value": "cover_letter", "basis": "求职信", "error": None, "nth": 0})
 
 
+def _add_statement(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> None:
+    """The short statement goes up before Next. Without it the last check stops the application, so what is in the way of it is said here, as it is:
+    it can't be written, the person has to write it, the site didn't take it."""
+    timing.mark("大模型想答案")
+    try:
+        path = ctx.paper.result()
+    except cover_letter.NoLetter as e:
+        raise (Blocked if "要你自己写" in str(e) else Skip)(f"招聘启事要每个申请人另附一篇短文：{e}") from None
+    timing.mark("上传简历")
+    if ctx.paper_sent != path.name or not adapter.has_paper(page, path):
+        ctx.paper_sent = ""
+        adapter.add_paper(page, path)
+        ctx.paper_sent = path.name
+    if not any(q["kind"] == "file" and q["value"] == "statement" for q in qa):
+        qa.append({"label": adapter.PAPERS, "kind": "file", "value": "statement", "basis": "启事要求另附的短文", "error": None, "nth": 0})
+
+
 def _box_for_both(page: Page, adapter: Adapter, snap: forms.Snapshot, todo: list[dict], row, ctx: ApplyContext, asked: bool, sent: bool = False) -> dict | None:
     """The upload box that has to take the resume and the letter as one PDF: its own words say so, or the posting wants a letter from everybody
     and the form has no other place for one (Artis on Breezy, Beyond Holding on BambooHR went out without it, December 2026).
@@ -402,6 +423,10 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
     beside = asked and ctx.letter_sent is False and adapter.more_files(page) is not None
     if beside and ctx.letter is None:
         ctx.letter = _beside(lambda: _letter_for([], row, ctx, resume_pdf))
+    paper = statement.asked_for(ctx.posting) if cover_letter.wanted(ctx.profile) and adapter.paper_box(page) is not None else None
+    if paper and ctx.paper is None:
+        says = snap.text
+        ctx.paper = _beside(lambda: statement.prepare(ctx.llm, ctx.profile, row, resume_pdf, ctx.posting, paper, says))
     # Later passes pick up conditional questions revealed by earlier answers. After the third only questions nobody has answered yet: Melotech's
     # form asks for one school and one company after the other
     for pass_no in range(8):
@@ -653,10 +678,14 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         forms.remove_workday_file(page, "_Cover_Letter.pdf")
         if beside:
             _letter_beside_resume(page, adapter, ctx, qa)
+    if paper:
+        _add_statement(page, adapter, ctx, qa)
     _note_letter_inside(ctx, qa)
     _refill_emptied(page, adapter, ctx, typed, qa, stood)
     _note_switched_off(page, typed, qa)
     _match_education_to_schools(page, adapter, row, ctx, qa)
+    if paper and adapter.paper_box(page) is not None and not adapter.has_paper(page, ctx.paper.result()):
+        raise Failed("启事要的短文传上去以后，页面上又不见了")  # the last check would be told that it is there
     return False
 
 
@@ -971,8 +1000,8 @@ def _sheet(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list) -> dict:
         if q["kind"] == "file" and not q.get("error"):
             path = resolve_file(ctx.profile, ctx.row, q["value"], "")
             files.append({"label": q["label"], "what": q["value"], "file": path.name if path else shown_file(q["value"])})
-            if q["value"] == "cover_letter":
-                files[-1]["text"] = cover_letter.text(path) if path else ""
+            if q["value"] in ("cover_letter", "statement"):
+                files[-1]["text"] = (cover_letter if q["value"] == "cover_letter" else statement).text(path) if path else ""
     # still attached from an earlier visit, in a box the page drew after it was read: the transcript was there to see, and the reviewer was told of the
     # resume alone. A box that is in `qa` is told of already, with its error if it has one. So is one whose words
     # changed with the upload ("Replace Cover Letter", the file's name in the label): the letter of this very visit was taken for an old one. Of
@@ -1017,6 +1046,9 @@ def _review(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, shot, ahe
         letters = {f["label"] for f in sheet.get("files") or [] if f["what"] == "cover_letter"}
         if letters and (about := [p for p, labels in zip(problems, named) if letters & set(labels or []) or re.search(r"(?i)求职信|cover letter", p)]):
             cover_letter.reject(ctx.row["id"], about)
+        papers = {f["label"] for f in sheet.get("files") or [] if f["what"] == "statement"}
+        if papers and (about := [p for p, labels in zip(problems, named) if papers & set(labels or []) or any(x in p for x in papers) or re.search(r"(?i)短文|附加文[件档]|\bstatement\b|\.docx|word ?文[档件]", p)]):
+            statement.reject(ctx.row["id"], about)
         raise Blocked("总核对 agent 发现问题，没有提交：" + "；".join(problems[:5]))
     log.info("   🔎 总核对 agent 通过")
     reuse.save(page, adapter, ctx, qa)
@@ -2260,6 +2292,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
     resume_pdf = ctx.resume_pdf = resolve_file(ctx.profile, row, "resume", "")
     ctx.dialog_upload, ctx.resume_step, ctx.posting, ctx.person_checks, ctx.started = False, False, "", 0, time.time()
     ctx.letter_sent, ctx.letter_inside, ctx.letter, ctx.unlisted, ctx.insists = False, False, None, set(), set()
+    ctx.paper, ctx.paper_sent = None, ""
     ctx.checked, ctx.visited, ctx.binds, ctx.printed = reuse.load(ctx), [], [], {}
 
     def shot(tag: str) -> None:

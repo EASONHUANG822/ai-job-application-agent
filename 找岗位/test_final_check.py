@@ -1,4 +1,6 @@
 """总核对说清楚是哪道题有问题，下次只重新作答那几道。"""
+import pytest
+
 import board  # noqa: F401  先把 EasonPilot 放进路径
 import final_check
 from jobagent.apply import answers, runner
@@ -210,6 +212,40 @@ def test_a_letter_that_cannot_be_read_stops_and_never_stands_in_for_the_resume()
     assert final_check.check_files([resume, LETTER], "r.pdf") == [] == final_check.check_files([resume], "r.pdf")
     assert "读不到它的正文" in final_check.check_files([resume, {**LETTER, "text": ""}], "r.pdf")[0]
     assert final_check.check_files([LETTER], "r.pdf") == ["没有看到上传了简历"]
+
+
+PAPER = {"label": "Additional Documents", "what": "statement", "file": "Alex_Rivera_Statement.docx", "text": "I hope to learn how camper feedback is reviewed."}
+
+
+def test_the_checker_reads_the_statement_a_posting_asks_everybody_for():
+    """某公司：短文没进 Files，总核对说“缺这份文档”。现在看得到文件名和全文；招聘方自己在问兴趣，写兴趣不算编。"""
+    resume = {"label": "Import Resume", "what": "resume", "file": "r.pdf"}
+    assert final_check.check_files([resume, PAPER], "r.pdf") == []
+    assert "启事要的短文（Additional Documents），但读不到它的正文" in final_check.check_files([resume, {**PAPER, "text": " "}], "r.pdf")[0]
+    assert final_check.check_files([PAPER], "r.pdf") == ["没有看到上传了简历"]
+    told = final_check.statements([resume, LETTER, PAPER])
+    assert "<statement>\nI hope to learn how camper feedback is reviewed.\n</statement>" in told and "Alex_Rivera_Statement.docx" in told and "personal story" in told
+    assert "14,005" not in told and "camper" not in final_check.letters([resume, LETTER, PAPER]) and final_check.statements([resume, LETTER]) == ""
+
+
+@pytest.mark.parametrize("papers", [[PAPER], []])
+def test_the_statement_stands_beside_the_list_of_files(monkeypatch, papers):
+    for name, value in (("profile", {}), ("settings", {})):
+        monkeypatch.setattr(final_check.config, name, lambda value=value: value)
+    monkeypatch.setattr(final_check, "knowledge", lambda p: "")
+    monkeypatch.setattr(answers, "job_profile", lambda p, row: p)
+    monkeypatch.setattr(answers, "facts_text", lambda p: "")
+    monkeypatch.setattr(final_check.audit, "_resume_summary", lambda row: "")
+    monkeypatch.setattr(runner, "resolve_file", lambda *a: final_check.Path("r.pdf"))
+    asked = []
+
+    class Reads(LLM):
+        def json_chat(self, system, user, max_tokens):
+            asked.append(user)
+            return {"stop": [], "notes": []}
+    job = {"company": "Acme", "title": "Intern", "location": "", "url": "", "jd": ""}
+    final_check.check(job, {}, {"files": [{"label": "Import Resume", "what": "resume", "file": "r.pdf"}, *papers], "fields": []}, Reads(""))
+    assert ("Additional Documents: Alex_Rivera_Statement.docx" in asked[0]) is bool(papers) is ("<statement>" in asked[0])  # 没有短文，和以前一字不差
 
 
 def test_a_waiver_answered_not_applicable_was_not_signed():

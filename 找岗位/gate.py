@@ -106,7 +106,9 @@ UNDERGRAD = re.compile(r"(?i)\b(pursuing|pursuit|enrolled|enrollment|working tow
                        r"|responsibilit\w+|work|tasks?|skills?|coursework|courses?|classes)\b)")  # “向 senior level managers 汇报”说的是主管，不是大四
 GRADUATE = re.compile(r"(?i)\bmaster|\bgraduate[- ](student|degree|program|school|level|or)|\b(or|and|/) ?graduate\b|\bgraduate\s*[,/]|(or|have) completed a degree|years? of (undergrad|college)|\bpost-?\s?(grad|bachelor)|\bM\.?S\.?c?\b|\bMBA\b|\bph\.?\s?d|\bdoctora"
                       r"|(pursuing|working towards?) \(?(at (a )?minimum|at least|minimum)\)?,? (of )?an? bachelor"  # “至少在读本科”就是本科或以上
-                      r"|advanced degree|degree or (higher|above)|or (higher|above)\b|(bachelor['’]?s?( degree)?|undergrad(uate)?( degree)?) or beyond\b|(?<!under )(?<!under-)\bgrad students?\b|recent(ly)? (college )?grad|recently (completed|obtained|earned)|all levels|any level")
+                      r"|advanced degree|degree or (higher|above)|or (higher|above)\b|(bachelor['’]?s?( degree)?|undergrad(uate)?( degree)?) or beyond\b|(?<!under )(?<!under-)\bgrad students?\b|recent(ly)? (college )?grad|recently (completed|obtained|earned)|all levels|any level"
+                      # 研究生写在前面的：“enrolled in graduate and undergraduate programs”。只认说他在读什么的，“和 graduate and undergraduate students 一起做”不算
+                      r"|\b(enrolled|enrollment|pursuing) (?:(?!offer|provid|with\b|that\b|which\b|ha[sd]\b|having\b|where\b|whose\b)[\w-]+ ){0,4}?graduate (and|&) undergraduate (programs?|degrees?|stud(y|ies)|schools?|courses?|coursework)\b")
 
 
 ONLY_ONE_LINE = "有一句只提到本科生，没提硕士"
@@ -424,7 +426,10 @@ _MUST_DRIVE = re.compile(rf"(?i)\b(?:must|required to|need to)\b[^.;•*]{{0,80}
 _MIGHT_DRIVE = re.compile(r"(?i)prefer|\bplus\b|\bmay\b|recommend|bonus|desir|ideal|\bif\b|depend|licen[cs]e number|licen[cs]e[^.;•*]{0,40}(?<!and/)\bor\b|\bobtain|\bsecure\b|\bbeneficial\b|\bhelpful\b|\basset\b|\bcop(?:y|ies) of\b|vehicle code|passport|social security|\bnot (?:be )?required"
                           rf"|\b(?:no|not|never|such as|identification)\b[^.;•*]{{0,30}}?{_DRIVER}|\bor (?:(?:an?|the|your|valid|current|state)\W+)*{_DRIVER}|{_DRIVER} (?:is |are )?not\b"
                           r"|\b(?:when|while|who) (?:operat|driv|travel)\w*|\brequired (?:to (?:operate|drive)|for (?:those|employees|staff|some|certain))\b"
-                          r"|\b(?:driver|driving|field(?:-based)?) (?:positions?|roles?|jobs?)\b|\bpositions? that\b|\b(?:as|where) applicable")
+                          r"|\b(?:driver|driving|field(?:-based)?) (?:positions?|roles?|jobs?)\b|\bpositions? that\b|\b(?:as|where) applicable"
+                          # “For internship positions requiring operation of a motor vehicle …, applicants must possess …”说的是要开车的那些；
+                          # “For this position”“For these positions”说的就是这个岗位，照旧算
+                          r"|\bfor (?!these\b|both\b|the following\b)(?:[\w-]+ ){0,3}(?:positions|roles|jobs) (?:requiring|that require)\b[^.;•*]{0,60}\b(?:driv(?:e|ing)|vehicles?|travel\w*)\b")
 
 
 def must_drive(jd: str) -> str:

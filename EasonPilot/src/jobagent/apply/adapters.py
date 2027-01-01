@@ -10,7 +10,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from urllib.parse import parse_qsl, urlsplit
 
 import requests
@@ -868,6 +868,21 @@ class Adapter:
     def more_files(self, page: Page):
         """The box that takes other files beside the resume, on this page, or None."""
         return None
+
+    PAPERS = "Additional Documents"
+
+    def paper_box(self, page: Page):
+        """Where a paper the posting asks for goes (statement.py), on this page, or None: only where this system says whether it took the file.
+        Elsewhere the last check decides about what the posting wants, as before."""
+        return None
+
+    def add_paper(self, page: Page, path: Path) -> None:
+        """Upload it there. Failed unless the site has taken it and lists it."""
+        raise Failed("这个系统还没有上传附加文件的办法")
+
+    def has_paper(self, page: Page, path: Path) -> bool:
+        """The site has taken a file of this name, and it is still in the list."""
+        return False
 
     def resume_read(self, page: Page, first: int = 0) -> None:
         """Wait until the site has finished reading the uploaded resume: it types over the form when it is done. Lever still
@@ -1984,6 +1999,15 @@ _POLICY = '[test-id="client-privacy-policy-modal'
 _DAYFORCE_POSTING = re.compile(r"/jobs/\d+/?$")  # the posting itself; the form is at …/apply/…, and what was sent ends at …/apply/success
 
 
+PAPER_SECONDS = 40  # as long as the resume gets
+# the files under an upload button of Ant Design, as the page lists them: the name is cut short on the screen only, its title has all of it
+_LISTED_JS = """e => [...(e.closest('.ant-upload-wrapper') || e.closest('section') || e.parentElement).querySelectorAll('.ant-upload-list-item')].map((i) => {
+  const n = i.querySelector('.ant-upload-list-item-name'), c = ' ' + i.className + ' ';
+  return {name: ((n && (n.getAttribute('title') || n.textContent)) || '').trim(), state: c.includes('-item-error ') ? 'error' : c.includes('-item-uploading ') ? 'uploading' : 'done'}; })"""
+_UNLIST_JS = """(e, n) => { const i = (e.closest('.ant-upload-wrapper') || e.closest('section') || e.parentElement).querySelectorAll('.ant-upload-list-item')[n];
+  const b = i && i.querySelector('.ant-upload-list-item-actions button, [test-id$="delete-icon-button"]'); if (b) b.click(); }"""
+
+
 class Dayforce(Adapter):
     """jobs.dayforcehcm.com. One page of sections, each its own form with
     Update / Cancel; Next refuses while a section is open and unsaved. References open as an empty form with required
@@ -2111,6 +2135,55 @@ class Dayforce(Adapter):
         ctx.qa.append({"label": "Import Resume", "kind": "file", "value": "resume", "basis": "fact", "error": None, "nth": 0})
         log.info("   先传了简历，网站按它填了一遍，再逐格改对")
         return True
+
+    def paper_box(self, page: Page):
+        """An employer's form has three places for files, each with its own button: resume, cover letter, additional documents."""
+        box = page.locator('input[type="file"][id$="files_additionalDocument"]')
+        return box if box.count() == 1 else None
+
+    def add_paper(self, page: Page, path: Path) -> None:
+        """The page lists a file while it is still going up, and one the server refused too, in red. The number the server gives it is what goes out
+        with the application: the site's own program leaves out a file without one. So only both count, that number and a place in the list.
+        A file of this name that is there already comes from an earlier visit (the page keeps its form in the browser), and the name doesn't say
+        which text is in it: it makes way, so that exactly the one the last check reads is there."""
+        box, name = self.paper_box(page), path.name
+        for _ in range(5):
+            old = [i for i, f in enumerate(box.evaluate(_LISTED_JS)) if f["name"] == name]
+            if not old:
+                break
+            box.evaluate(_UNLIST_JS, old[0])
+            page.wait_for_timeout(600)
+        else:
+            raise Failed(f"以前传的 {name} 删不掉，不知道里面是哪一篇，停下")
+        answers: list = []
+        note = lambda r: answers.append(r) if "uploadadditionaldocument" in r.url.lower() else None  # noqa: E731
+        page.on("response", note)
+        try:
+            box.set_input_files(str(path), timeout=15000)
+            end = time.time() + PAPER_SECONDS
+            while not answers and time.time() < end:
+                page.wait_for_timeout(200)
+        finally:
+            page.remove_listener("response", note)
+        if not answers:
+            raise Failed(f"启事要的短文没传上去：{PAPER_SECONDS} 秒没等到网站回应")
+        if (status := answers[-1].status) in (403, 429):
+            raise Blocked("网站拒绝访问（不会尝试绕过），请手动投")
+        try:
+            number = answers[-1].json().get("fileId") if answers[-1].ok else None
+        except (PlaywrightError, ValueError, AttributeError):  # not the answer its own program expects
+            number = None
+        if not number:
+            raise Failed(f"启事要的短文没传上去：网站没收下文件（HTTP {status}）")
+        for _ in range(50):
+            if [f["state"] for f in box.evaluate(_LISTED_JS) if f["name"] == name] == ["done"]:
+                log.info("   传了启事要的短文：%s", name)
+                return
+            page.wait_for_timeout(200)
+        raise Failed(f"启事要的短文没传上去：网站回了话，页面上却没列出 {name}")
+
+    def has_paper(self, page: Page, path: Path) -> bool:
+        return any(f["name"] == path.name and f["state"] == "done" for f in self.paper_box(page).evaluate(_LISTED_JS))
 
     def _own_records(self, page: Page, ctx) -> bool:
         """Schools and jobs as the site read them: one invented from a course list, others with a wrong major or no start

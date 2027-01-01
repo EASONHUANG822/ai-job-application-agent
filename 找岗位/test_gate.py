@@ -63,6 +63,16 @@ def test_postings_open_to_masters_students_pass(who):
     assert says(who) == gate.PASS
 
 
+@pytest.mark.parametrize("who, open_", [
+    ("Must be currently enrolled in graduate and undergraduate programs at an accredited university", True),
+    ("Internships are for students enrolled full-time in graduate & undergraduate degree programs", True),
+    ("Currently enrolled in an undergraduate program. You will work with graduate and undergraduate students across campus", False),  # 说的是和谁一起做
+    ("Currently enrolled in an undergraduate program. Supports the office of graduate and undergraduate programs", False)])
+def test_graduate_named_before_undergraduate_counts_too(who, open_):
+    """“graduate and undergraduate programs”收研究生；研究生写在前面的以前认不出来。"""
+    assert (gate.undergrad_line(who) == "") == open_
+
+
 def test_soft_or_unproven_problems_are_never_dropped():
     assert says("Currently pursuing a Bachelor's degree, or equivalent experience") == gate.ASK
     assert says("Candidates pursuing a Bachelor's Degree in Finance are preferred") == gate.ASK
@@ -365,6 +375,19 @@ def test_a_posting_that_needs_a_driving_licence_is_found(line):
                                   "For positions that require driving, must have a valid driver's license", "Driver Positions: must have a valid driver's license", "We consider people holding a driver's license issued under Vehicle Code Section 12801.9"])
 def test_anything_short_of_a_must_is_left_for_the_final_check(line):
     assert gate.must_drive(f"{line}. Pay is $25 an hour.") == ""
+
+
+@pytest.mark.parametrize("line, must", [
+    ("For internship positions requiring operation of a motor vehicle to complete their duties, applicants must possess a valid driver's license", False),  # Tanimura & Antle
+    ("For roles that require driving a company car, interns must have a valid driver's license", False),
+    ("For this position, applicants must possess a valid driver's license", True),
+    ("For this position requiring operation of a motor vehicle, applicants must possess a valid driver's license", True),
+    ("For these positions requiring operation of a motor vehicle, applicants must possess a valid driver's license", True),
+    ("For internship positions requiring a background check, applicants must possess a valid driver's license", True),  # 和开车无关的条件不算
+    ("This role is one of our positions requiring travel; applicants must possess a valid driver's license", True)])
+def test_a_licence_only_some_positions_need_is_no_must(line, must):
+    """“For … positions requiring …”说的是要开车的那些岗位；说的就是本岗位的照旧算。"""
+    assert bool(gate.must_drive(f"Travel may come up. {line}. Pay is $25 an hour.")) == must
 
 
 @pytest.mark.parametrize("said", ["No", "Yes", None])
