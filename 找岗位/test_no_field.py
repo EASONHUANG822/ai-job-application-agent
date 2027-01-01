@@ -19,6 +19,9 @@ def take(title, company, place="New York, NY"):
     ("2027 The Oglethorpe Group General Summer Internship", "Oglethorpe", "New York, NY"),
     ("Oglethorpe’s Summer Internship", "Oglethorpe", "New York, NY"),
     ("LISC Indianapolis Intern", "LISC", "Indianapolis, IN"),
+    ("2027 Graham Capital Summer Internship – CT / NYC", "Graham Capital Management", "Rowayton, Connecticut; New York"),  # 地点写全称
+    ("2027 Summer Intern - Mt Pleasant, PA", "Acme", "Mt Pleasant, Pennsylvania"),
+    ("New York City Internship - Summer 2027", "Acme", "New York"),
     ("Summer 2027 Internship", "Acme Capital", "Dallas, TX"),  # 本来就要的照旧要
 ])
 def test_a_programme_named_only_after_the_company(title, company, place):

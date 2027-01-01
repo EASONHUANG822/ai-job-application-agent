@@ -155,13 +155,16 @@ _A_FIELD = re.compile(r"(?i)engineer|construct|build|legal|\blaw|attorney|design
 _NOT_HIS = re.compile(r"(?i)\bchurch|ministr|chapel|diocese|baptist|lutheran|physical therapy|performing arts|immunolog|human services|prevention council|landscap")  # 这些机构没写方向的实习，多半就是传教、护理、演出、园艺
 
 
+_STATE_CODES = frozenset("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())  # 地点写全称、岗位名写缩写的
+
+
 def plain(title: str, company: str, place: str = "") -> str:
     """岗位名去掉公司名和地名。“2027 Graham Capital Summer Internship – CT / NYC”只剩“2027 Summer Internship”：没写方向，方向看正文。
     以前只认光写“Summer 2027 Internship”的，Graham Capital、Rothera、Foundation Risk Partners 这样的全当成方向不对。"""
     names = [w for w in re.findall(r"[^\W_]+", company) if len(w) > 1]
     short = "".join(w[0] for w in names)
-    drop = {w.lower() for w in [*names, *re.findall(r"[^\W_]+", place), *([short] if len(short) > 1 else []), *(("nyc",) if "new york" in place.lower() else ())] if not _A_FIELD.search(w)}
-    return " ".join(re.sub(r"[^\W_]+", lambda m: "" if m[0].lower() in drop else m[0], re.sub(r"(?<=\w)['’]s\b", "", title)).split())
+    drop = {w.lower() for w in [*names, *re.findall(r"[^\W_]+", place), *([short] if len(short) > 1 else []), *(("nyc", "city") if "new york" in place.lower() else ())] if not _A_FIELD.search(w)}
+    return " ".join(re.sub(r"[^\W_]+", lambda m: "" if m[0].lower() in drop or m[0] in _STATE_CODES else m[0], re.sub(r"(?<=\w)['’]s\b", "", title)).split())
 
 
 def wanted(j: dict, focus: dict | None, exclude, max_age: int | None, who: dict | None = None, company: str = "") -> bool:
