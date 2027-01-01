@@ -94,27 +94,35 @@ class Paycor(TidyAdapter):
       // "College" above "Graduate School": the resume begins with the newest school, the form doesn't. Named by their level, not by number
       const GRADUATE = (t) => t.length < 60 && /^\W*(post[ -]?)?graduate\b/i.test(t);
       const byLevel = [...root.querySelectorAll('#gnewtonForm .gnewtonSectionTitleClass, #gnewtonForm input[id$="_desclaimerText"]')].some((e) => GRADUATE(words(e.matches('input') ? e.parentElement : e)));
-      const about = (t) => ASIDE.test(t) || DECLARES.test(t) ? '' : /\b(references?|referees?)\b/i.test(t) ? 'Reference' : /\bmilitary\b/i.test(t) ? 'Military Service'
+      // "Referral Details", First Name, Last Name, Email, Phone, Employer Name, Title (Priority Tax Relief, 2027-01-01): whoever sent the applicant
+      const REFERRED = /\b(referrals?|referrers?|referred by)\b/i;
+      const about = (t) => ASIDE.test(t) || DECLARES.test(t) ? '' : /\b(references?|referees?)\b/i.test(t) ? 'Reference' : REFERRED.test(t) && t.length < 60 ? 'Referral' : /\bmilitary\b/i.test(t) ? 'Military Service'
         : /\bhigh school\b/i.test(t) && !/college|universit|highest/i.test(t) ? 'High School'
         : GRADUATE(t) ? 'Graduate School' : byLevel && /college|universit|under-?graduate/i.test(t) ? 'College'
         : /\beducation|\bschool|\bcollege|\buniversit/i.test(t) ? (byLevel ? 'Other School' : 'Education')
         : /\bemployers?\b|\b(employment|work|job) (history|experience|record)\b|^\W*employment\W*$/i.test(t) ? 'Work Experience' : '';
       const SCHOOL = /^(school|institution|college|university)( name)?$|^name of (the )?(school|institution|college|university)|^(city|country|address|location)$|^(city and )?state( (or|and|\/) province)?$|^qualification (type|status)$|^(major|minor|area of study|field of study|degree)|^years? (completed|attended)$|^last grade completed$|^(start|end|graduation) date$|^currently attend|^(did you graduate|graduated)|^gpa$/i;
+      const PERSON = /^(?!(are|do|does|did|have|has|is|will|would|can|could|may|were|was|what|which|why|when|where|if|how did)\b)(?=.{1,80}$).*\b(name|phone|telephone|tel|cell|mobile|fax|e-?mail|contact|employer|company|organi[sz]ation|business|title|position|occupation|profession|association|relationship|known|acquainted|address|city|state|province|country|zip|postal)\b/i;
       const ASKED = { Education: SCHOOL, 'High School': SCHOOL, College: SCHOOL, 'Graduate School': SCHOOL, 'Other School': SCHOOL,
         // by a word in it: each employer has its own, "Contact Name", "Phone #", "Name and Phone Number", and one left out gets the applicant's
-        Reference: /^(?!(are|do|does|did|have|has|is|will|would|can|could|may|were|was|what|which|why|when|where|if|how did)\b)(?=.{1,80}$).*\b(name|phone|telephone|tel|cell|mobile|fax|e-?mail|contact|employer|company|organi[sz]ation|business|title|position|occupation|profession|association|relationship|known|acquainted|address|city|state|province|country|zip|postal)\b/i,
+        Reference: PERSON, Referral: PERSON,
         'Military Service': /^(branch|rank|start date|end date|type of|job-related|discharge)/i,
         'Work Experience': /^((job|position) )?title$|^position( held)?$|^(employer|company)( name)?$|^(city|country|address|location)$|^(city and )?state( (or|and|\/) province)?$|^currently employed|^(start|end) date$|^(company|employer) (phone|address)|^((direct|immediate) )?supervisor|^(duties|responsibilities|description)|^reason for leaving|^explanation$|^((starting|ending|final) )?(rate of )?(pay|salary|wage)$/i };
       // a line of text heads the boxes under it only when one of them opens such an entry; else the section's title does
-      const OPENS = { Education: /school|institution|college|universit/i, Reference: /name|contact|relationship|known/i, 'Military Service': /branch|rank|service/i, 'Work Experience': /title|position|employer|company/i };
+      const OPENS = { Education: /school|institution|college|universit/i, Reference: /name|contact|relationship|known/i, Referral: /^((first|last|full|contact|their|referr\w*|employee)(\W?s)?\W*)*name\b(?! of)|^(full )?name of .*(person|employee|referr)/i, 'Military Service': /branch|rank|service/i, 'Work Experience': /title|position|employer|company/i };
       const seen = {};
       let kind = '', section = '', said = null, boxes = [], marks = 0;
       const nameThem = () => {
-        const opens = OPENS[kind] || OPENS.Education, own = kind === section || boxes.some(([, l]) => opens.test(l) && ASKED[kind].test(l)) ? kind : section, asked = boxes.filter(([, l]) => own && ASKED[own].test(l));
+        const opens = OPENS[kind] || OPENS.Education, opened = boxes.some(([, l]) => opens.test(l) && kind && ASKED[kind].test(l))
+          // "Who referred you?", "Referred By": that box keeps its words, the e-mail and the phone beside it are that person's
+          || kind === 'Referral' && boxes.some(([, l]) => /^who\b.*\breferred\b|^referred by\b|^if (yes|so)\b.*\bname\b/i.test(l)) && boxes.some(([, l]) => /\b(e-?mail|phone)\b/i.test(l));
+        // "Referral Source" with no name asked for is about how he heard of the job
+        const own = opened || kind === section && kind !== 'Referral' ? kind : section === 'Referral' ? '' : section, who = own === 'Referral' ? 'Reference' : own,
+           asked = boxes.filter(([, l]) => own && ASKED[own].test(l));
         boxes = [];
         for (const [e, l, shown] of asked) {
-          if (l === asked[0][1]) seen[own] = (seen[own] || 0) + 1;  // the first box again: another entry begins
-          const name = `${own}${/^(High|College|Graduate|Other|Military)/.test(own) ? '' : ' ' + seen[own]} — ${shown}`;
+          if (l === asked[0][1]) seen[who] = (seen[who] || 0) + 1;  // the first box again: another entry begins
+          const name = `${who}${/^(High|College|Graduate|Other|Military)/.test(who) ? '' : ' ' + seen[who]} — ${shown}`;
           for (const box of e.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), select, textarea')) did = set(box, 'aria-label', name) || did;
           if (own === 'Work Experience') for (const box of e.querySelectorAll('input, select, textarea')) set(box, 'data-ja-own-row', '1');
           if (!e.querySelector('input[type="checkbox"]')) continue;
@@ -129,7 +137,7 @@ class Paycor(TidyAdapter):
       for (const e of root.querySelectorAll('#gnewtonForm .gnewtonSectionTitleClass, #gnewtonForm input[id$="_desclaimerText"], #gnewtonForm .gnewtonFieldClass, #gnewtonForm .gnewtonQuestionInputClass')) {
         if (!e.matches('.gnewtonQuestionInputClass')) {
           const title = e.matches('.gnewtonSectionTitleClass'), block = e.matches('input') ? e.parentElement : e, line = words(block);
-          const now = line.length < 200 ? about(line) : '', over = title || DECLARES.test(line);
+          const says = line.length < 200 ? about(line) : '', now = says === 'Referral' && !title ? '' : says, over = title || DECLARES.test(line);
           if (over || now) { nameThem(); kind = now; if (over) section = now; }
           if (title) said = null;
           else if (line.length >= 150 && !block.querySelector('.gnewtonQuestionInputClass')) said = block;

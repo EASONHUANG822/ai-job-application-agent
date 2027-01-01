@@ -175,6 +175,30 @@ def test_paycor_boxes_of_a_reference_by_any_name(page, title):
     assert [f["label"] for f in snap.fields if f["id"] not in people] == ["First Name", "Email", "May we contact your current employer?"]
 
 
+def test_paycor_whoever_referred_him_is_somebody_else(page):
+    """"Referral Details" got the applicant's own name, mail and employer. The last check stopped it."""
+    from jobagent.apply.answers import of_a_reference
+    asked = ["First Name", "Last Name", "Email", "Phone", "Employer Name", "Title", "Relationship"]
+    own = _section("Personal Information", _cell("First Name", required=True), _cell("Email", "email", required=True))
+    after = _section("Contact Information", _cell("Address"), _cell("City"))
+    snap = at(page, Paycor(), PAYCOR_URL, _paycor(own, _section("Referral Details", *map(_cell, asked)), after))
+    people = of_a_reference(snap.fields)
+    assert [f["label"] for f in snap.fields if f["id"] in people] == [f"Reference 1 — {x}" for x in asked]
+    assert [f["label"] for f in snap.fields if f["id"] not in people] == ["First Name", "Email", "Address", "City"]
+    assert not Paycor().prepare(page, SimpleNamespace(profile={}, row={"company": "Acme"}))
+
+
+@pytest.mark.parametrize("title,boxes", [("Referral Source", ["How did you hear about us?", "Website or company", "Other"]), ("Referral Information", ["Were you referred by an employee?", "Name of website"])])
+def test_paycor_a_source_is_not_a_person(page, title, boxes):
+    snap = at(page, Paycor(), PAYCOR_URL, _paycor(_section(title, *map(_cell, boxes))))
+    assert [f["label"] for f in snap.fields] == boxes
+
+
+def test_paycor_a_line_about_referrals_heads_nothing(page):
+    snap = at(page, Paycor(), PAYCOR_URL, _paycor(_section("Personal Information", "We pay a referral bonus.", _cell("First Name", required=True), _cell("City"))))
+    assert [f["label"] for f in snap.fields] == ["First Name", "City"]
+
+
 @pytest.mark.parametrize("line", [
     "Acme is an equal opportunity employer.", "Federal law requires all employers to verify the identity of all persons hired.",
     "Your reference number will be sent to the address below.", "I authorize Acme to contact my former employers, schools and references."])
