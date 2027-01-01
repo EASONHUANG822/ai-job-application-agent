@@ -437,6 +437,40 @@ def must_drive(jd: str) -> str:
     return ""
 
 
+_TONGUE = r"(?:Spanish|Portuguese|French|German|Italian|Dutch|Japanese|Korean|Cantonese|Vietnamese|Tagalog|Russian|Ukrainian|Polish|Arabic|Hebrew|Hindi|Turkish|Thai|Swedish)"
+_SPEAKS = r"(?:fluen(?:t|cy)|proficien(?:t|cy)|bilingual|multilingual|native|business[- ]level)"
+# 语言后面跟着这些词，说的是客户、同事、公司、课程，不是要他会（“native Spanish speakers on our team”“Korean-owned”）
+_NOT_HIS = (r"(?!:|[ -](?i:compan|firm|brand|market|group|parent|own|based|car|food|restaurant|speak(?:er|ing)|communit|customer|client|patient|resident|famil|colleague|team|office|headquarter"
+            r"|call\b|pay\b|class|course|lesson|training|basic|nice)\w*)")
+_TO = r"(?:\W+(?i:language|speaking|reading|writing|written|verbal|spoken|oral|communication|skills?|ability|abilities|and|both|English|is|are|a|at|an?|native|business|professional|working|high|full|strong|level|absolute(?:ly)?|strictly))"
+_MUST_SPEAK = re.compile(rf"(?i:\b{_SPEAKS}\b)(?:(?!(?i:\bwith our\b|\bwork(?:ing)? with\b))[^.;•*:?]){{0,60}}?\b({_TONGUE})\b{_NOT_HIS}|\b({_TONGUE})\b{_TO}{{0,7}}\W+(?i:{_SPEAKS}|required|mandatory|must)\b")
+_MIGHT_SPEAK = re.compile(r"(?i)prefer|\bplus\b|\badvantage|\basset\b|\bhelpful|\bbonus|\bdesir|\bideal|nice to have|beneficial|encourag|\bsuch as\b|\be\.?g\b|\bif\b|\bmay\b|\bnot\b|\bno\b"
+                          r"|\bvalued|welcome|opportunit|\bmandarin\b|\bchinese\b|\benglish,? or\b|\bor (?:another|other|any|english)\b|interpret|translat|accommodat"
+                          r"|\b(?:one|any|either|some) of\b|\bone or more\b|\beither\b|\bother than\b|\b(?:second|another|additional|foreign) languages?\b|\boptional\b|\bconsidered\b|\bgreat\b|good to have|set you apart|\bextra\b|\bdifferential\b"
+                          r"|\bonly\b|\bapplicants\b|\bapplying (?:in|to)\b|\boffices\b|\b(?:required|mandatory|must) for\b(?! (?:this|the) (?:role|position|job|internship|program))|\b(?:required|mandatory) (?:to|when|where)\b"
+                          r"|\b(?:clients?|customers?|patients?|residents?|families|communit\w+|members|colleagues|speakers) (?:who |that |whose |often |mostly )*(?:speaks?|are|is)\b"
+                          rf"|\b(?:major(?:ing)?|minor(?:ing)?|degree|bachelor\W?s) (?:in|of) (?:[\w,]+ ){{0,4}}?{_TONGUE}\b"
+                          r"|\b(?:positions?|roles?|jobs?|those|candidates) (?:in|based|located)\b|\((?:bilingual|must)")  # 一份里列好几个方向、只有一个要西语的（PALIG）
+
+
+# 这一条上面最近的小标题：“Preferred Qualifications • Fluency in Spanish”是最好会
+_WISHES = re.compile(r"(?i)\b(not required|prefer(?:red|able|ences?)|desir(?:ed|able)|nice[- ]to[- ]haves?|bonus|pluses|optional|assets?|ideal(?:ly)?)\b"
+                     r"|\b(?:required|requirements?|minimum|must[- ]haves?|essential|mandatory|basic qualifications?)\b")
+
+
+def must_speak(jd: str) -> str:
+    """JD 说死了要会的外语，而资料的 language_levels 里没有的那一句；没有就是空的。Hartford 一份要西语，排进待投才发现。"""
+    mine, text = {k.lower() for k in config.profile().get("language_levels") or {}}, re.sub(r"\bU\.\s?S\.", "US", " ".join((jd or "").split()))
+    for m in _MUST_SPEAK.finditer(text):
+        a, z = max(text.rfind(c, 0, m.start()) for c in ".;•*") + 1, min([i for c in ".;•*" if (i := text.find(c, m.end())) >= 0] or [len(text)])
+        if (m[1] or m[2]).lower() in mine or _MIGHT_SPEAK.search(line := text[max(a, m.start() - 120):min(z, m.end() + 90)].strip()):
+            continue
+        above = [h[1] for h in _WISHES.finditer(text, max(0, a - 900), a)]
+        if not (above and above[-1]):
+            return line
+    return ""
+
+
 def no_licence() -> bool:
     """本人答过没有驾照（answers.yaml）。"""
     return next((said == "No" for match, said in answers.extra_answers() if "driver" in match), False)
@@ -468,6 +502,9 @@ def drop(b: board.Board) -> list[dict]:
                 out.append(r)
         elif walks and r["id"] not in keep and (line := must_drive(r["jd"])) and not put_back(b, r["id"]):
             if b.move(r["id"], board.DROPPED, WHO, f"条件不满足：要有驾照，你没有（原文：{line[:200]}）", only_from=(r["status"],)):
+                out.append(r)
+        elif r["id"] not in keep and (line := must_speak(r["jd"])) and not put_back(b, r["id"]):
+            if b.move(r["id"], board.DROPPED, WHO, f"条件不满足：要会的语言你没有（原文：{line[:200]}）", only_from=(r["status"],)):
                 out.append(r)
     return out
 

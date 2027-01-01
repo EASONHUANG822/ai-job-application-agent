@@ -132,6 +132,17 @@ class TaleoForm(TidyAdapter):
           last = '';
         }
       }
+      // A box that suggests names as one types, with a "Select" link beside it: some employers take the typed words (HDR, Lockton), Textron (2027-01-01)
+      // sent the page back, "The value you have entered in the field "School or University" is not valid. Please click "Select"". From then on it is
+      // one to pick from; the site keeps what was picked in a hidden box of its own, and words without that are none. Only school and major: an employer
+      // the list doesn't have would become its nearest neighbour there
+      const bad = [...words(root.body || root).matchAll(/value you have entered in the field ["“]([^"”]{1,80})["”] is not valid\. Please click ["“]Select["”]/gi)].map((m) => m[1].trim().toLowerCase());
+      if (bad.length) for (const e of root.querySelectorAll('input.sugInput-input:is([id$="education_Institution"], [id$="education_Program"])')) {
+        const kept = document.getElementById(e.id + '-hidden'), l = [...document.querySelectorAll('label')].find((x) => x.htmlFor === e.id);
+        if (!kept || kept.value || !bad.includes(words(l).replace(/[\s.]*(required)?[\s.]*$/i, '').trim().toLowerCase())) continue;
+        did = set(e, 'role', 'combobox') || did;
+        if (e.value) { e.value = ''; did = true; }
+      }
       return did;"""
 
     def __init__(self) -> None:

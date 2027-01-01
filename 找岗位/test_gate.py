@@ -382,6 +382,31 @@ def test_jobs_that_need_a_licence_go_only_when_he_has_none(b, monkeypatch, said)
     assert said != "No" or "驾照" in b.get(drive)["reason"]
 
 
+@pytest.mark.parametrize("line", ["Bilingual English and Spanish is required", "Fluency in English and Spanish is mandatory", "Proficient in both English and Korean", "Fluency in Spanish",
+                                  "Language – you speak native-level German and fluent English", "Spanish Language Fluency (Fluent or Native Speaker proficiency)", "Japanese fluency"])
+def test_a_language_he_does_not_speak_is_found(line):
+    assert gate.must_speak(f"Travel may come up. {line}. Pay is $25 an hour.") == line
+
+
+@pytest.mark.parametrize("line", ["Fluency in Spanish preferred", "Bilingual English/Spanish skills are strongly encouraged", "Fluent in English or Spanish", "Spanish proficiency is a plus", "Fluency in Mandarin or Japanese required",
+                                  "An adequate knowledge of French is required for positions in Quebec", "Must be fluent in English", "Fluent in Mandarin Chinese", "Native German company with offices in Ohio? Proficient in Excel", "",
+                                  "We design for French and Italian brands", "Marketing - Corporate, International (bilingual: English/Spanish required)", "Our founders met at a Spanish restaurant", "Proficient in Python and SQL"])
+def test_a_language_that_is_only_wished_for_stays(line):
+    assert gate.must_speak(f"{line}. Pay is $25 an hour.") == ""
+
+
+def test_jobs_in_a_language_he_does_not_speak_go_and_what_he_put_back_stays(b, monkeypatch):  # noqa: F811
+    must = "Fluency in English and Spanish is mandatory."
+    spanish, back, wish = new(b, "spanish", must), new(b, "back", must), new(b, "wish", "Spanish is a plus.")
+    b.move(back, board.DROPPED, "test"), b.move(back, board.NEW, "本人")
+    gate.update(b, LLM())
+    assert b.get(spanish)["status"] == board.DROPPED and "语言" in b.get(spanish)["reason"]
+    assert {b.get(j)["status"] for j in (back, wish)} == {board.NEW}
+    profile = config.profile()
+    monkeypatch.setattr(config, "profile", lambda: {**profile, "language_levels": {"English": "advanced", "Spanish": "highest"}})
+    assert gate.must_speak(must) == ""
+
+
 def test_the_degree_is_given_as_the_reason_before_the_licence(b, monkeypatch):  # noqa: F811
     """只写驾照的话，他以后考到驾照放回来，就没人记得学历也不符。"""
     monkeypatch.setattr(gate.answers, "extra_answers", lambda: (("driver'?s licen[cs]e", "No"),))

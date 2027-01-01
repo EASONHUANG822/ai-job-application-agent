@@ -391,3 +391,46 @@ def test_an_explanation_the_site_insists_on_is_asked_for(page):
 def test_no_explanation_is_asked_for_otherwise(page, answer, message, said):
     _, snap = at(page, explained(answer, message, said))
     assert not [f for f in snap.fields if f["kind"] == "textarea" and (f["required"] or "explain" in f["label"])]
+
+
+SUGGESTS = """%s<table><tr><td><label id="lab" for="x-efi-0-frm-dv_cs_education_Institution"><img class="mandatory-img" alt="">School or University<span class="hidden-audible">. Required</span></label>
+  <input type="text" class="input-text sugInput-input" id="x-efi-0-frm-dv_cs_education_Institution" title="A drop-down list suggests values matching the text entered" value="%s">
+  <input type="hidden" id="x-efi-0-frm-dv_cs_education_Institution-hidden" value="%s"><a href="#" title='Open the selector "School or University"'>Select</a></td></tr>
+  <tr><td><label for="x-efi-0-frm-dv_cs_education_Program">Degree Program (if applicable)</label>
+  <input type="text" class="input-text sugInput-input" id="x-efi-0-frm-dv_cs_education_Program" value="%s"><input type="hidden" id="x-efi-0-frm-dv_cs_education_Program-hidden" value=""></td></tr></table>
+  <select id="x-efi-0-frm-dv_cs_education_StudyLevel"><option>Masters Degree</option></select>
+  <script>const ALL = {Institution: ["Central Lincoln University (CWU)", "George Lincoln University", "Lincoln University in St. Louis (Wash U)", "Nanjing University (SZU) 南京大学"],
+    Program: ["Aviation Business Administration", "Business", "Business Administration", "Medical Analytics"]};
+  for (const e of document.querySelectorAll('.sugInput-input')) e.addEventListener('input', () => { document.querySelectorAll('.sugs').forEach((x) => x.remove()); document.getElementById(e.id + '-hidden').value = '';
+    const hits = e.value ? ALL[e.id.split('_').pop()].filter((n) => n.toLowerCase().includes(e.value.toLowerCase())) : []; if (!hits.length) return;
+    const d = document.createElement('div'); d.className = 'sugs';
+    hits.forEach((n, i) => { const s = document.createElement('div'); s.innerHTML = `<span class="sugInput-sug-span" id="${e.id}-suggestion${i}">${n}</span>`;
+      s.onclick = () => { e.value = n; document.getElementById(e.id + '-hidden').value = 'id-' + n; d.remove(); }; d.append(s); });
+    setTimeout(() => e.after(d), 300); });</script>"""
+REFUSED = """<div>The value you have entered in the field "School or University" is not valid. Please click "Select" and specify the appropriate value.</div>
+  <div>The value you have entered in the field "Degree Program (if applicable)" is not valid. Please click "Select" and specify the appropriate value.</div>"""
+
+
+def test_typed_words_stay_where_the_site_takes_them(page):
+    """HDR and Lockton have the same boxes and never complained."""
+    _, snap = at(page, SUGGESTS % ("", "Lincoln University in St. Louis", "", "Business Analytics"))
+    f = named(snap, "School or University")
+    assert f["kind"] == "text" and f["value"] == "Lincoln University in St. Louis"
+
+
+def test_a_refused_school_is_picked_from_the_list(page):
+    """Two applications stopped at a school that stood there, typed and not picked."""
+    a, snap = at(page, SUGGESTS % (REFUSED, "Lincoln University in St. Louis", "", "Business Analytics"))
+    school, major = named(snap, "School or University"), named(snap, "Field of Study")
+    assert (school["kind"], major["kind"]) == ("combobox", "combobox") and not school["value"] and not major["value"] and school["required"]
+    assert forms.fill_field(page, school, "Lincoln University in St. Louis", lambda _: None) is None
+    assert page.evaluate("document.getElementById('x-efi-0-frm-dv_cs_education_Institution-hidden').value") == "id-Lincoln University in St. Louis (Wash U)"
+    a.tidy(page)  # the complaint still stands on the page: what was picked stays
+    assert named(forms.snapshot(page, a.root), "School or University")["value"] == "Lincoln University in St. Louis (Wash U)"
+
+
+def test_a_box_the_site_did_not_refuse_is_left_alone(page):
+    _, snap = at(page, SUGGESTS % (REFUSED.split("</div>")[0] + "</div>", "Lincoln University in St. Louis", "", "Business Analytics"))
+    assert named(snap, "School or University")["kind"] == "combobox" and named(snap, "Field of Study")["kind"] == "text"
+    _, snap = at(page, SUGGESTS % (REFUSED, "Lincoln University in St. Louis (Wash U)", "id-1", ""))  # one that was picked is good
+    assert named(snap, "School or University")["value"] == "Lincoln University in St. Louis (Wash U)"

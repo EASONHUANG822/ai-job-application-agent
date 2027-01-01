@@ -478,6 +478,7 @@ def _fill_step(page: Page, adapter: Adapter, snap: forms.Snapshot, row, ctx: App
         if plan.unknown:
             above = _source_above(plan.unknown, on_page, ctx)
             note_choices(plan.unknown + [f["label"] for f in above], todo + above)
+            _keep_words(page, ctx, adapter, plan.unknown)
             raise Blocked("有必填题答不了：" + "；".join(plan.unknown[:12]) + "（可在 config/answers.yaml 补充答案后重新排队）")
         if boxes:  # asked for last: a form that stops at another question says so
             timing.mark("大模型想答案")
@@ -891,6 +892,26 @@ def _final_audit(page: Page, adapter: Adapter, ctx: ApplyContext, qa: list, shot
         ctx.filled_again.add(job)
         raise Stalled(why)
     raise Failed(why)
+
+
+_A_CONSENT = re.compile(r"(?i)\b(agree(ment)?s?|consents?|acknowledge\w*|certify|terms|conditions|waive\w*|arbitrat\w+|signature|authori[sz]e)\b")
+
+
+def _keep_words(page: Page, ctx: ApplyContext, adapter: Adapter, unknown: list[str]) -> None:
+    """A box to agree to that only he can answer: its words stand around it, and he is asked with the whole text at hand.
+    Of CRC Group's nothing was left but screenshots: the last check, which keeps such texts, was never reached."""
+    job = dict(ctx.row or {}).get("id")
+    if not job or not any(_A_CONSENT.search(q) for q in unknown):
+        return
+    try:
+        folder = config.DATA_DIR / "debug"
+        folder.mkdir(parents=True, exist_ok=True)
+        kept, mine = folder / f"terms-{job}.txt", "停在这一页，等你回答："
+        if kept.is_file() and not kept.read_text(encoding="utf-8").startswith(mine):
+            kept = folder / f"terms-{job}-page.txt"  # the last check wrote the other one on an earlier visit, with every page that binds
+        kept.write_text("\n\n".join([mine, *unknown, "——这一页的文字：", adapter.printed(page)]), encoding="utf-8")
+    except (OSError, ValueError, PlaywrightError):  # not kept: it stops all the same
+        pass
 
 
 def _binding_text(page: Page, snap, ctx, adapter: Adapter) -> list[str]:

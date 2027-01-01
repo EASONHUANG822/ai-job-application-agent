@@ -49,7 +49,7 @@ def work_section(text: str) -> str:
 # Marks the currently open dropdown's options with data-ja-opt=<index> and returns their texts.
 # Selected "pills" of other Workday widgets also use promptOption, so anything inside a selected-items list is skipped.
 _OPTIONS_JS = """() => {
-  const sel = '[role="option"], [id*="-option-"], [data-automation-id="promptOption"], [id*="-select-row-"], .VirtualizedSelectOption, .cx-select__list [role="gridcell"]';
+  const sel = '[role="option"], [id*="-option-"], [data-automation-id="promptOption"], [id*="-select-row-"], .VirtualizedSelectOption, .cx-select__list [role="gridcell"], .sugInput-sug-span';
   const vis = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
                        return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'; };
   document.querySelectorAll('[data-ja-opt]').forEach((e) => e.removeAttribute('data-ja-opt'));
