@@ -653,3 +653,34 @@ def test_a_test_site_becomes_the_real_one(b):
     for _ in range(2):
         b.add({"id": "ora1", "company": "Acme", "title": "Intern", "url": at.format("-dev5")})
         assert b.get("ora1")["url"] == at.format("")
+
+
+def test_a_login_page_never_replaces_a_jd_that_was_read(b):
+    """复查时 SuccessFactors 给的是登录页：盖掉正文以后认不出是投过的岗位，旧结论“符合”还在，几秒内就又去投了。"""
+    jd = "You will prepare monthly reports for the finance team. Requirements: a master degree, strong skills in Excel and some experience with SQL databases. " * 4
+    login = "We use cookies to offer you the best possible website experience. Modify Cookie Preferences. Employee Login. Email Address. Password. Forgot your password? Create an account. " * 4
+    jid = job(b, "munich", board.NEW)
+    b.conn.execute("UPDATE jobs SET jd = ?, hard = ? WHERE id = ?", (jd, PASSED, jid))
+    b.add({**dict(b.get(jid)), "jd": login})
+    assert b.get(jid)["jd"] == jd and b.get(jid)["hard"] == PASSED
+    b.add({**dict(b.get(jid)), "jd": jd + " Apply by March 1."})  # 改了一句：换上新的，结论留着，tag.py 会再看
+    assert b.get(jid)["jd"].endswith("March 1.") and b.get(jid)["hard"] == PASSED
+    b.add({**dict(b.get(jid)), "jd": "We need undergraduates only. Requirements: bachelor degree, experience, skills, qualifications and responsibility for the whole shop floor. " * 4})
+    assert "undergraduates" in b.get(jid)["jd"] and not b.get(jid)["hard"]  # 整篇换了：核对完新的才会被挑去投
+
+
+@pytest.mark.parametrize("page", [
+    "Language English (US) View Profile " * 60 + "You can't view this job because it's not available at this time. Imprint",
+    "Sign in Create Profile Back to Search This job is not available.",
+    "Jobs " * 500 + "Summer 2027 - Accounting Intern Date: Dec 18, 2026 Thank you for your interest. This job is currently unposted. Careers Home",
+    "Careers Sign In We Couldn’t Find This Job Return to Job Listings",
+    "Current Openings\nThanks for checking out our job openings. See something that interests you?",
+    "Sign in Ooops... We're sorry. We couldn't find the page you're looking for."])
+def test_more_ways_to_say_a_job_is_gone(page):
+    import find_jobs
+    assert find_jobs.closed(page)
+
+
+def test_a_jd_that_speaks_of_openings_is_still_open():
+    import find_jobs
+    assert not find_jobs.closed("Summer Intern. This job is available in Austin. You will keep our list of current openings up to date. " * 5)

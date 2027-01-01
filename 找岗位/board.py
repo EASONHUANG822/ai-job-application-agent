@@ -51,6 +51,23 @@ USER_MOVES = {
 BY_HAND_SOURCE = "本人的 Google 投递表"  # sheet.py 从那里加进来的岗位：没有 JD，只有本人记的内容
 SCREEN = {"eligible": "符合要求", "unsure": "要求需确认", "skip": "要求不符", "pending": "要求未核对", "web": "要求未核对"}
 
+JD_WORDS = re.compile(r"(?i)responsib|qualific|requirement|experience|skills|degree|bachelor|master")
+
+
+def shared(old: str, new: str) -> float:
+    """原来的正文有多少还在新读到的里面，0 到 1（按连着的五个词数）。"""
+    a, b = ({" ".join(w[i:i + 5]) for i in range(max(1, len(w) - 4))} for w in (re.findall(r"\w+", t.lower()) for t in (old, new)))
+    return len(a & b) / len(a)
+
+
+def lost(r, new: str) -> bool:
+    """复查时读到的不是正文，是登录页、填表页、菜单页：原来核对过的正文几乎一句都不在了，写职责和要求的字也更少。
+ 盖掉了三十几份；没了正文，认不出 ERGO | 某公司 | MEAG 的两个就是投过的那两个，又去投了一次。"""
+    kinds = lambda t: len({w.lower() for w in JD_WORDS.findall(t)})  # noqa: E731
+    read = r["jd"] and r["hard"] and json.loads(r["hard"])["verdict"] != "没读到正文"  # gate.NOJD；这个文件也单独当网页跑，不读 gate
+    return bool(read) and kinds(new) < kinds(r["jd"]) and shared(r["jd"], new) < 0.3
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY, category TEXT NOT NULL, company TEXT NOT NULL, title TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
@@ -121,9 +138,12 @@ class Board:
         info = {k: j.get(k) or "" for k in ("category", "company", "title", "location", "url", "ats", "site", "source", "stage", "note", "problem")}
         info["url"] = real_site(info["url"])  # 甲骨文的测试网站换成正式的：投到那里公司收不到
         info |= {"posted": j.get("posted") or 0, "fit": j.get("fit"), "applied_before": int(bool(j.get("applied"))), "checked_at": t}
-        if j.get("jd"):
+        old = self.get(j["id"])
+        if j.get("jd") and not (old and lost(old, j["jd"])):
             info["jd"] = j["jd"]  # 这次没读到，就留着以前读到的
-        if self.get(j["id"]):
+            if old and old["status"] == NEW and old["hard"] and old["jd"] != j["jd"] and shared(old["jd"], j["jd"]) < 0.8:
+                info["hard"] = ""  # 正文换了，旧结论不算数：tag.py 重新核对完才会被挑去投
+        if old:
             self.conn.execute(f"UPDATE jobs SET {', '.join(f'{k} = :{k}' for k in info)} WHERE id = :id", {**info, "id": j["id"]})
             return False
         info |= {"id": j["id"], "found_at": t, "status": NEW, "status_at": t}
