@@ -28,7 +28,7 @@ def same(x, y):
     return which(x) == which(y)
 
 
-HALF = " ".join(TEXT.split()[:170]) + " " + OTHER  # 一多半和 TEXT 一样
+HALF, MOSTLY = (" ".join(TEXT.split()[:n]) + " " + OTHER for n in (140, 200))  # 一多半、八成和 TEXT 一样
 
 
 def test_a_portal_rewrote_the_posting():
@@ -43,6 +43,10 @@ def test_a_portal_rewrote_the_posting():
     assert same(one("x", **its | plain_title), one("y", **portal | plain_title | {"jd": f"Acme builds. {HALF} Join ACME today"}))
     assert not same(one("x", **its | plain_title), one("y", **portal | plain_title))  # 正文里没有这家公司
     assert not same(one("x", **its | plain_title), one("y", **portal | plain_title | {"jd": f"We sell to Acme. {HALF}"}))  # 只提了一次：可能是客户
+    its, portal = its | plain_title, portal | plain_title | {"jd": MOSTLY}  # 八成一样：公司名写成什么都算（GDIT 在总表里是全称）
+    assert same(one("x", **its), one("y", **portal))
+    assert not same(one("x", **its), one("y", **portal | {"title": "Marketing Internship II"}))
+    assert not same(one("x", **its), one("y", **portal | {"location": "Boston, MA"}))
 
 
 @pytest.mark.parametrize(("x", "y"), [
