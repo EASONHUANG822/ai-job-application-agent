@@ -249,11 +249,22 @@ def held_back(wants: boards.Wants, plan: dict) -> list[dict]:
 
 _SUMMER = re.compile(r"(?i)summer\s*(of\s*)?'?(20)?27|(may|june)[^.]{0,30}2027|2027 summer")
 _OTHER = re.compile(r"(?i)\b(spring|winter|fall|autumn)\s*(/\s*\w+\s*)?(semester\s*)?'?20(26|27)|summer (of )?2026|\b2026 (summer|fall)")
+_STUDIES = re.compile(r"(?i)graduat|enrol|matriculat|return|degree|diploma|class of|stand?ing\b|sophomore|junior|senior|coursework|\bstudies\b|\bGPA\b")  # 季节说的是哪时候毕业、在读，不是哪时候实习
 _DOCTOR = re.compile(r"(?i)(currently|must be|be)\b[^.;]{0,40}\b(pursuing|enrolled|working towards?)\b[^.;]{0,30}\bph\.?\s?d\b(?![^.;]{0,60}\b(master|m\.?s\b))")
 _MASTER = re.compile(r"(?i)\bmaster|\bM\.?S\b|\bbachelor|\bB\.?S\b|undergrad|\bMBA\b")
 
 
 _SCHOOL = re.compile(r"\((?:U[A-Z][a-z]+|UT [A-Z]\w+|UC [A-Z]\w+|[A-Z][\w&. ]* (?:University|College|State))\)|\b(?:SUNY|CUNY)\b")  # “Summer Analyst (UMiami)”“SUNY Summer Intern”：只招那所学校的
+
+
+def _other_term(t: str) -> str:
+    """正文写的是别的时间的实习：“Our Spring 2027 internship”。同一句里说毕业、在读的不算（“graduating between Fall 2027 and Spring 2028”“returning to school in Fall 2027”）：
+ 一律当成别的季节，公开搜索里标题没写年份的、连标题写着 Summer 2027 的都丢过。放过来的还有 gate.py 读全文。"""
+    for m in _OTHER.finditer(t):
+        before = re.split(r"[.;:!?•]\s", t[max(0, m.start() - 160):m.start()])[-1]
+        if not _STUDIES.search(before) and not re.match(r"(?i)[^.;]{0,40}\b(graduat|enrol)", t[m.end():]):
+            return m[0]
+    return ""
 
 
 def body_no(text: str, title: str = "", place: str = "") -> str:
@@ -266,8 +277,8 @@ def body_no(text: str, title: str = "", place: str = "") -> str:
     here = season.local(f"{place} {title}")  # 圣路易斯的日常实习也要
     if not here and (m := re.search(r"(?i)year[- ]?rou[n]?d|off[- ]cycle|academic year", title)):
         return f"不是暑期的（{m[0]}）"
-    if not here and (m := _OTHER.search(t)) and not _SUMMER.search(t):
-        return f"正文写的是 {m[0]}"
+    if not here and not _SUMMER.search(f"{title} . {t}") and (other := _other_term(t)):
+        return f"正文写的是 {other}"
     if gate.undergrad_line(t):
         return "正文只提本科生"
     return "只收博士" if _DOCTOR.search(t) and not _MASTER.search(t) else ""

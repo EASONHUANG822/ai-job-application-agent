@@ -157,6 +157,17 @@ def test_what_the_text_alone_rules_out(text, no):
     assert m.body_no(text) == no
 
 
+@pytest.mark.parametrize("text, title, no", [
+    ("Expected graduation date between Fall 2027 and Spring 2028.", "Data Analyst Intern", ""), ("Currently pursuing a degree and returning to school in Fall 2027", "Account Intern", ""),
+    ("Must be enrolled in a degree-granting program during the Spring 2027 semester.", "Finance Intern", ""), ("Open to students with an expected Spring 2027 graduation date.", "Analytics Intern", ""),
+    ("Students who have completed their first year of graduate studies by Spring 2027", "Risk Intern", ""), ("For Summer 2026, we are seeking interns", "Security Intern Summer 2027", ""),
+    ("You are pursuing a degree. We are hiring for the Spring 2027 session.", "Marketing Intern", "正文写的是 Spring 2027"), ("seeking an intern for the Spring 2027 semester", "Legislative Intern", "正文写的是 Spring 2027"),
+    ("Graduating in Fall 2027 is fine. Duration: Spring 2027 (January – May)", "A&R Intern", "正文写的是 Spring 2027")])
+def test_when_somebody_graduates_is_not_when_the_internship_is(text, title, no):
+    """“graduating between Fall 2027 and Spring 2028” 被当成秋季实习，公开搜索里丢过一批。"""
+    assert m.body_no(text, title) == no
+
+
 def test_the_list_grows_and_nothing_on_it_is_lost(home):  # noqa: F811
     boards.MORE.write_text(json.dumps([{"ats": "greenhouse", "board": "acme", "company": "Acme", "focus": False}]), encoding="utf-8")
     n = m.grow({("greenhouse", "Acme"): {"company": "ACME Careers", "focus": True}, ("ashby", "New"): {"company": "New", "focus": False}, ("workday", "w.wd12.myworkdayjobs.com/C"): {"company": "W", "focus": True}}, "试")
