@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import json
 import re
 import time
 from collections import Counter
@@ -177,12 +178,11 @@ def main(get=fetch) -> None:
         state["no"] = {h: t for h, t in state["no"].items() if t > time.time()}
         more_boards.add(new)
         n = more_boards.to_board(b, new) if new else 0
-        boards.write(SEEN, state) if hasattr(boards, "write") else _save(state)
+        save(state)
         print(f"总表多了 {n} 个。接着运行 tag.py 过硬性条件、配简历")
 
 
-def _save(state: dict) -> None:
-    import json
+def save(state: dict) -> None:
     part = SEEN.with_suffix(".tmp")
     part.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     part.replace(SEEN)

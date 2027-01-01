@@ -597,6 +597,7 @@ def brief(b: board.Board, plan: dict) -> str:
 
 DATASET = Path(__file__).with_name("上次读数据集.txt")  # 公开职位数据集每天更新一次，读一次就够
 MANIFEST = "https://storage.stapply.ai/jobs/v1/manifest.json"  # 写着这份数据是几点做出来的
+SITEMAPS, SITEMAPS_EVERY = Path(__file__).with_name("上次读官网目录.txt"), 20 * 3600  # 八百多家公司官网公开的岗位目录，一天看一遍
 WHOLE, WHOLE_EVERY = Path(__file__).with_name("上次全找.txt"), 4 * 3600  # 马上能投的不够时，隔这么久把公开搜索整个翻一遍，不只看最近两天的
 
 
@@ -631,6 +632,10 @@ def _refill() -> int:
     if new_data():
         DATASET.touch()  # 先记下：读不成也等下一份，不每小时下载一遍 1.6 GB
         subprocess.run([sys.executable, "-B", str(HERE / "dataset.py")])
+    if not SITEMAPS.exists() or time.time() - SITEMAPS.stat().st_mtime >= SITEMAPS_EVERY:
+        SITEMAPS.touch()
+        with contextlib.suppress(subprocess.TimeoutExpired):  # 平常一分半钟
+            subprocess.run([sys.executable, "-B", str(HERE / "sitemaps.py")], timeout=900)
     subprocess.run([sys.executable, "-B", str(HERE / "more_boards.py"), *(["--sites", "0"] if whole else ["--fresh"])])  # 名单以外的公司、没有整页接口的系统（Paylocity、SuccessFactors、Breezy）：公开职位搜索里最近两天新出的，约一分钟
     with contextlib.suppress(subprocess.TimeoutExpired):  # 它自己最多十分钟，再加放进总表；网站不出声的时候不等
         subprocess.run([sys.executable, "-B", str(HERE / "fronts.py"), *(["--whole"] if whole else [])], timeout=1500)  # 大公司官网外壳后面的
