@@ -28,6 +28,7 @@ MAIN = ("greenhouse,ashby,oracle,successfactors,paylocity,breezy,paycor,avature,
 AFTER = 60  # 重置后多等几秒
 RETRY = 30 * 60  # 问不到重置时间时，过多久再试
 SAME = 5 * 60  # 能投的还是同样那几个时，多久再叫一次投递程序
+TOP = 60  # 几路都开着时，多久看一次有没有新的能排上（挑一遍约 2 秒）
 LETTERS = 5 * 60  # 多久收一次投递确认信
 LOOK = 60 * 60  # 两轮之间，多久找一次新岗位
 SHORT = 30 * 60  # 马上能投的不到“低于多少个就去找”（200）时，隔这么久又找一遍，找到够为止
@@ -148,7 +149,14 @@ def between(now: float) -> str:
     with closing(board.Board()) as b:
         manager.after_maintenance(b)
         plan = manager.load_plan()
-        if all(map(manager.busy, apply_jobs.PLACES["投递"])) or manager.auto_block(b, plan) or b.submitted_today() >= plan["每天投几个"]:
+        if manager.auto_block(b, plan) or b.submitted_today() >= plan["每天投几个"]:
+            return ""
+        if all(map(manager.busy, apply_jobs.PLACES["投递"])):
+            # 几路都开着，可能只是在等 Dayforce 歇完：这时候放回来、找来的没人去排，一等就是一刻钟。先排上，等着的那几路两秒内就会拿走
+            if now - load().get("topped_at", 0) >= TOP:
+                save(topped_at=now)
+                if n := manager.top_up(b, plan, only=tuple(systems)):
+                    say(f"几路都开着，又排上 {n} 个")
             return ""
         ready = [r for r in b.rows(board.QUEUED) if r["ats"] in systems and not waiting(r)]
         ready += [r for r in manager.pick(b, plan, manager.room(b, plan), trial="go") if r["ats"] in systems]

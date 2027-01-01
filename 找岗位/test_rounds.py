@@ -187,7 +187,7 @@ def test_jobs_found_between_rounds_go_out_right_away(r, monkeypatch):
     monkeypatch.setattr(board, "Board", B), monkeypatch.setattr(manager, "load_plan", lambda: {"每天投几个": 100}), monkeypatch.setattr(manager, "room", lambda b, p: 9)
     monkeypatch.setattr(manager, "busy", lambda name: state["busy"]), monkeypatch.setattr(manager, "auto_block", lambda b, p: state["block"])
     monkeypatch.setattr(manager, "pick", lambda b, p, n, trial: state["new"]), monkeypatch.setattr(rounds, "waiting", lambda r: r.get("why", ""))
-    monkeypatch.setattr(manager, "after_maintenance", lambda b: 0)
+    monkeypatch.setattr(manager, "after_maintenance", lambda b: 0), monkeypatch.setattr(manager, "top_up", lambda b, p, only: 0)
     look, go = ["refill"], ["auto", "--only-ats", rounds.MAIN[0], "--chrome", "ashby", "dayforce"]
     rounds.save(workday_after=9e12)  # Workday 那一路单独测
     assert r.between(10_000) == "接着投" and [c[1:] for c in r] == [look, go]
@@ -213,10 +213,31 @@ def test_a_free_lane_is_filled_while_the_others_are_busy(r, monkeypatch):
     monkeypatch.setattr(board, "Board", B), monkeypatch.setattr(manager, "load_plan", lambda: {"每天投几个": 700}), monkeypatch.setattr(manager, "room", lambda b, p: 9)
     monkeypatch.setattr(manager, "busy", lambda name: name in busy), monkeypatch.setattr(manager, "auto_block", lambda b, p: "")
     monkeypatch.setattr(manager, "pick", lambda b, p, n, trial: [{"id": "o", "ats": "oracle", "company": "O"}])
+    monkeypatch.setattr(manager, "top_up", lambda b, p, only: 0)
     rounds.save(looked=10_000)
     assert r.between(10_000) == "接着投" and [c[1] for c in r] == ["workday", "auto"]
     busy.update(("投递-3", "投递-4"))
     assert r.between(10_400) == "" and len(r) == 2
+
+
+def test_new_jobs_are_queued_while_every_lane_waits_for_a_resting_site(r, monkeypatch):
+    """三路都在等 Dayforce 歇完，新放回来的岗位没人去排，要等它们空出来。"""
+    state, asked = {"queued": [{"id": "d", "ats": "dayforce", "company": "D", "why": ""}], "block": "", "sent": 0}, []
+
+    class B:
+        def close(self): pass
+        def submitted_today(self): return state["sent"]
+        def rows(self, *a): return state["queued"]
+    monkeypatch.setattr(board, "Board", B), monkeypatch.setattr(manager, "load_plan", lambda: {"每天投几个": 700}), monkeypatch.setattr(manager, "after_maintenance", lambda b: 0)
+    monkeypatch.setattr(manager, "busy", lambda name: True), monkeypatch.setattr(manager, "auto_block", lambda b, p: state["block"])
+    monkeypatch.setattr(rounds, "waiting", lambda r: r.get("why", "")), monkeypatch.setattr(manager, "top_up", lambda b, p, only: asked.append(only) or 1)
+    rounds.save(looked=10_000, workday_after=9e12)
+    assert r.between(10_000) == "" and len(asked) == 1 and set(asked[0]) == set(rounds.MAIN[0].split(",")) and "又排上 1 个" in rounds.LOG.read_text()
+    assert r.between(10_020) == "" and len(asked) == 1  # 一分钟看一次
+    for change in ({"block": "连着没投成"}, {"block": "", "sent": 700}):  # 该停的照停
+        state.update(change)
+        assert r.between(10_200) == "" and len(asked) == 1, change
+    assert len(r) == 0  # 不多开一路
 
 
 def test_every_system_that_has_worked_goes_out_by_itself():
