@@ -152,6 +152,7 @@ def other_time(title: str) -> bool:
 # 说得出是哪一行的词：公司名里有也留着，不然“Langan Engineering Intern”去掉公司名就看不出是工程的了
 _A_FIELD = re.compile(r"(?i)engineer|construct|build|legal|\blaw|attorney|design|scien|research|\blabs?\b|architect|survey|medic|health|clinic|hospital|nurs|dental|veterinar|"
                       r"therap|pharma|school|academy|church|ministr|sport|athlet|theat|film|museum|farm|energy|power|electric|mechanic|robot|semicon|aero|space|environment|manufactur")
+_NOT_HIS = re.compile(r"(?i)\bchurch|ministr|chapel|diocese|baptist|lutheran|physical therapy|performing arts|immunolog|human services|prevention council|landscap")  # 这些机构没写方向的实习，多半就是传教、护理、演出、园艺
 
 
 def plain(title: str, company: str, place: str = "") -> str:
@@ -180,6 +181,8 @@ def wanted(j: dict, focus: dict | None, exclude, max_age: int | None, who: dict 
 
 def _no_field(title: str, company: str, place: str, focus: dict | None) -> bool:
     """去掉公司名和地名，剩下的是没写方向的暑期项目。要排除的词照旧看整个岗位名（“Acme Tax Internship”）。"""
+    if _NOT_HIS.search(company):
+        return False
     bare = plain(title, company, place) if company else title
     return bare != title and rules.in_focus(bare, focus) and not rules.in_focus(title, {"titles": (focus or {}).get("exclude")})
 

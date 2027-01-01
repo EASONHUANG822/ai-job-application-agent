@@ -47,3 +47,16 @@ def test_without_a_company_nothing_changes():
 def test_the_place_goes_too_but_not_a_word_that_only_looks_like_one():
     assert boards.plain("2027 Graham Summer Internship – CT / NYC", "Graham Capital Management", "Rowayton, CT; New York, NY").split() == ["2027", "Summer", "Internship", "–", "/"]
     assert boards.plain("Data Intern", "Database Inc", "Austin, TX") == "Data Intern"
+
+
+@pytest.mark.parametrize("title, company", [
+    ("Willow Summer Intern 2027", "Willow Creek Community Church Inc"),
+    ("BJC Internship", "Baptist Joint Committee"),
+    ("Body Balance Internship Opportunities", "Body Balance Physical Therapy"),
+    ("Performing Arts Intern", "Your Performing Arts Center"),
+    ("Immunology Intern", "La Jolla Institute for Immunology"),
+    ("Human Services Intern", "Northwest Human Services, Inc."),
+])
+def test_a_church_or_a_clinic_that_names_no_field(title, company):
+    assert not take(title, company)
+    assert take("Data Intern", company)  # 写了方向的照旧
