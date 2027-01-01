@@ -10,7 +10,7 @@ from collections.abc import Callable
 from itertools import combinations
 from urllib.parse import parse_qsl, urlsplit
 
-from find_jobs import name_key
+from find_jobs import name_key, rules
 
 SEASON, YEAR = re.compile(r"\b(?:summer|fall|autumn|spring|winter)\b"), re.compile(r"\b20\d\d\b")
 FILLER = re.compile(r"\b(?:intern(?:ship)?s?|co op|program(?:me)?|the|and|for|of|in|a|start|date)\b")  # 标题里有没有都一样的字
@@ -88,7 +88,8 @@ def cannot_be(a: dict, b: dict) -> bool:
 def groups(rows: list[dict]) -> Callable[[dict], str]:
     """给每个岗位一个代号，代号一样的就是同一个岗位；返回查代号用的函数。算同一个的：
     ① 同公司同标题，除非是 Workday 上两个编号、正文也不像；② 编号一样，公司、网站或标题也对得上；
-    ③ 标题去掉季节、地名后一样，城市对得上，正文几乎一样（公司名可以不同）；有一条没正文的，就要公司也一样。"""
+    ③ 标题去掉季节、地名后一样，城市对得上，正文几乎一样（公司名可以不同）；有一条没正文的，就要公司也一样；
+    ④ 挂在两个招聘系统上，照 more_boards.other_door 的认法（rules.same_job_key）是同一个，城市、季节也对得上：正文两边写得不一样也算，不然两条都会投出去。"""
     head = {r["id"]: r["id"] for r in rows}
 
     def top(jid: str) -> str:
@@ -126,12 +127,15 @@ def groups(rows: list[dict]) -> Callable[[dict], str]:
             return False
         return n >= NEARLY_ALL if (n := overlap(a, b)) is not None else bool(core(a)) and name_key(a["company"]) == name_key(b["company"])
 
-    named, numbered, alike = defaultdict(list), defaultdict(list), defaultdict(list)
+    def one_key(a: dict, b: dict) -> bool:
+        return rules.detect_ats(a["url"]) != rules.detect_ats(b["url"]) and not cannot_be(a, b)
+
+    named, numbered, alike, keyed = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
     for r in rows:
-        named[by_name(r)].append(r), alike[core(r)].append(r)
+        named[by_name(r)].append(r), alike[core(r)].append(r), keyed[rules.same_job_key(r["company"], r["title"])].append(r)
         if no := by_number(r["url"]):
             numbered[no[1]].append(r)
-    for some, one in ((named, one_name), (numbered, one_number), (alike, one_text)):
+    for some, one in ((named, one_name), (numbered, one_number), (alike, one_text), (keyed, one_key)):
         for a, b in (pair for those in some.values() for pair in combinations(those, 2)):
             if top(a["id"]) != top(b["id"]) and one(a, b):
                 head[top(a["id"])] = top(b["id"])

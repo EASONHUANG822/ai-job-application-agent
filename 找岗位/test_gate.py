@@ -388,6 +388,14 @@ def test_a_language_he_does_not_speak_is_found(line):
     assert gate.must_speak(f"Travel may come up. {line}. Pay is $25 an hour.") == line
 
 
+def test_the_equal_opportunity_line_behind_it_is_no_wish():
+    """Sony Music 迈阿密：“… English and Spanish required Sony Music is committed to providing equal employment opportunity …”，中间没有句号，“opportunity”被当成“有机会用到”。"""
+    line = "Fluent in both spoken and written English and Spanish required"
+    for end in ("Acme is committed to providing equal employment opportunity for all persons", "Acme is an equal opportunity employer", "Equal Opportunities for all"):
+        assert gate.must_speak(f"Be here. {line} {end} regardless of age.").startswith(line)
+    assert gate.must_speak("Fluent in Spanish? This is a great opportunity to use it. Pay is $25.") == "" == gate.must_speak("Opportunity to become fluent in Spanish. Pay is $25.")
+
+
 @pytest.mark.parametrize("line", ["Fluency in Spanish preferred", "Bilingual English/Spanish skills are strongly encouraged", "Fluent in English or Spanish", "Spanish proficiency is a plus", "Fluency in Mandarin or Japanese required",
                                   "An adequate knowledge of French is required for positions in Quebec", "Must be fluent in English", "Fluent in Mandarin Chinese", "Native German company with offices in Ohio? Proficient in Excel", "",
                                   "We design for French and Italian brands", "Marketing - Corporate, International (bilingual: English/Spanish required)", "Our founders met at a Spanish restaurant", "Proficient in Python and SQL"])

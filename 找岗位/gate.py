@@ -445,12 +445,14 @@ _NOT_HIS = (r"(?!:|[ -](?i:compan|firm|brand|market|group|parent|own|based|car|f
 _TO = r"(?:\W+(?i:language|speaking|reading|writing|written|verbal|spoken|oral|communication|skills?|ability|abilities|and|both|English|is|are|a|at|an?|native|business|professional|working|high|full|strong|level|absolute(?:ly)?|strictly))"
 _MUST_SPEAK = re.compile(rf"(?i:\b{_SPEAKS}\b)(?:(?!(?i:\bwith our\b|\bwork(?:ing)? with\b))[^.;•*:?]){{0,60}}?\b({_TONGUE})\b{_NOT_HIS}|\b({_TONGUE})\b{_TO}{{0,7}}\W+(?i:{_SPEAKS}|required|mandatory|must)\b")
 _MIGHT_SPEAK = re.compile(r"(?i)prefer|\bplus\b|\badvantage|\basset\b|\bhelpful|\bbonus|\bdesir|\bideal|nice to have|beneficial|encourag|\bsuch as\b|\be\.?g\b|\bif\b|\bmay\b|\bnot\b|\bno\b"
-                          r"|\bvalued|welcome|opportunit|\bmandarin\b|\bchinese\b|\benglish,? or\b|\bor (?:another|other|any|english)\b|interpret|translat|accommodat"
+                          r"|\bvalued|welcome|(?<!equal )(?<!equal-)(?<!equal employment )opportunit|\bmandarin\b|\bchinese\b|\benglish,? or\b|\bor (?:another|other|any|english)\b|interpret|translat|accommodat"
                           r"|\b(?:one|any|either|some) of\b|\bone or more\b|\beither\b|\bother than\b|\b(?:second|another|additional|foreign) languages?\b|\boptional\b|\bconsidered\b|\bgreat\b|good to have|set you apart|\bextra\b|\bdifferential\b"
                           r"|\bonly\b|\bapplicants\b|\bapplying (?:in|to)\b|\boffices\b|\b(?:required|mandatory|must) for\b(?! (?:this|the) (?:role|position|job|internship|program))|\b(?:required|mandatory) (?:to|when|where)\b"
                           r"|\b(?:clients?|customers?|patients?|residents?|families|communit\w+|members|colleagues|speakers) (?:who |that |whose |often |mostly )*(?:speaks?|are|is)\b"
                           rf"|\b(?:major(?:ing)?|minor(?:ing)?|degree|bachelor\W?s) (?:in|of) (?:[\w,]+ ){{0,4}}?{_TONGUE}\b"
                           r"|\b(?:positions?|roles?|jobs?|those|candidates) (?:in|based|located)\b|\((?:bilingual|must)")  # 一份里列好几个方向、只有一个要西语的（PALIG）
+
+_EQUAL = re.compile(r"(?i)\bequal[ -](?:employment )?opportunit")  # 中间没有句号、直接接着公司声明的：从这里起都不是在说这一条（“… to all applicants”）
 
 
 # 这一条上面最近的小标题：“Preferred Qualifications • Fluency in Spanish”是最好会
@@ -463,6 +465,7 @@ def must_speak(jd: str) -> str:
     mine, text = {k.lower() for k in config.profile().get("language_levels") or {}}, re.sub(r"\bU\.\s?S\.", "US", " ".join((jd or "").split()))
     for m in _MUST_SPEAK.finditer(text):
         a, z = max(text.rfind(c, 0, m.start()) for c in ".;•*") + 1, min([i for c in ".;•*" if (i := text.find(c, m.end())) >= 0] or [len(text)])
+        z = said.start() if (said := _EQUAL.search(text, m.end(), z)) else z
         if (m[1] or m[2]).lower() in mine or _MIGHT_SPEAK.search(line := text[max(a, m.start() - 120):min(z, m.end() + 90)].strip()):
             continue
         above = [h[1] for h in _WISHES.finditer(text, max(0, a - 900), a)]
