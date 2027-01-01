@@ -276,7 +276,7 @@ def read_in_browser(jobs: list[dict]) -> None:
                 texts = [await f.evaluate("document.body ? document.body.innerText : ''") for f in page.frames]
                 text = "\n".join(ln.strip() for ln in max(texts, key=len).splitlines() if ln.strip())
                 there = same_page(jd_url(j), page.url)
-                if r and r.status in (404, 410) or CLOSED.search(text[:1500]) or there is False:
+                if r and r.status in (404, 410) or closed(text) or there is False:
                     j["open"], j["problem"] = False, ""
                     save(j["id"], "", False)
                 elif r and r.status in (401, 403, 429) or BOT_CHECK.search(text[:600]):
