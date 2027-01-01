@@ -180,7 +180,7 @@ among its options (e.g. graduation "May/June" when the exact month isn't offered
 blank where the facts say it stays blank (intentional), or a required one holding the facts' placeholder; a phone type
 meaning a mobile phone ("Home Cellular", "Cell", "Personal Cell") for the applicant's mobile; "I have a preferred name"
 left unchecked / No (intentional: the legal name is used); a school shown as "Other" / "Not Found" / "Not Listed" /
-"NOT LISTED / NOT ON THIS LIST" or the like (the employer's list doesn't have it); skills lists (not checked); an
+"NOT LISTED / NOT ON THIS LIST" / "Unknown School" or the like (the employer's list doesn't have it); skills lists (not checked); an
 empty optional Websites, Languages or Skills section ("No Response"); the wording of essays and free-text answers;
 anything consistent with the facts.{middle}
 When unsure, it is not a problem.

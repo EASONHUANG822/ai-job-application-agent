@@ -652,7 +652,7 @@ def unlisted_school_option(opts: list[str]) -> str | None:
     """A school list's "my school isn't here" option ("Other (School Not Listed)", "Not Found", "Other")."""
     from .forms import is_unlisted_school
     mine = [o for o in opts if is_unlisted_school(o)]
-    return next((o for o in mine if re.search(r"(?i)\bnot\b", o)), None) or (mine[0] if mine else None)
+    return next((o for o in mine if re.search(r"(?i)\bnot\b", o)), None) or min(mine, key=lambda o: "unknown" in o.lower(), default=None)
 
 
 def citizenships(p: dict) -> list[str]:

@@ -1226,6 +1226,7 @@ C3 = "NOT LISTED / NOT ON THIS LIST"
     (C3, True), ("Other (School Not Listed)", True), ("Not in List", True), ("My school is not listed", True), ("Other", True),
     ("0 - Other", True), ("1. My school is not listed", True), ("12 - Other - Angola", False), ("1st Other College", False), ("42", False),  # An employer, VEG
     ("0-Not Available", True), ("0-Not Applicable/None", False), ("Not Available College", False),  # Turner's list: the second is for no school at all
+    ("Unknown School Conv", True), ("Unknown University", True), ("Unknown High School", False), ("University of the Unknown", False),  # Jefferson Health's
     ("University of Other", False), ("Other University College", False), ("University of Toronto", False), ("", False)])
 def test_one_test_says_what_an_unlisted_school_is(option, unlisted):
     """An employer: the fill picked the right option and the check called the school missing."""

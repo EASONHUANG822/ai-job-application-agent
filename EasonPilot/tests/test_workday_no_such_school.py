@@ -76,3 +76,15 @@ def test_an_entry_too_many_or_too_few_is_left_alone(form):
     page.set_content(PAGE % (json.dumps(OTHERS), 50))
     page.evaluate("more()")
     assert a.leave_out_school(page, {key(2): SAID % (2, "City College")}, ctx) == 0 and a._entries(page)["edu"] == 3
+
+
+@pytest.mark.parametrize("listed, picked", [
+    ([*OTHERS, "Unknown School Conv", "Unlisted High School"], "Unknown School Conv"),  # Jefferson Health's only way out
+    ([*OTHERS, "Unknown School Conv", "Other"], "Other"),
+    ([*OTHERS, "University of the Unknown"], "")])
+def test_a_list_with_only_an_unknown_school_gets_that(form, listed, picked):
+    page, ctx, a = form
+    page.set_content(PAGE % (json.dumps(listed), 50))
+    f = next(x for x in forms.snapshot(page).fields if x["label"].startswith("Education 2 — School"))
+    assert (forms._fill_prompt(page, f, "City College") is None) is bool(picked)
+    assert page.locator("#rows .pills").nth(1).inner_text().strip() == picked

@@ -860,11 +860,12 @@ def school_named(a: str, b: str) -> bool:
     return words[0] == words[1]
 
 
-# What a school list calls "my school isn't here": usually "Other"; Eversource asks for "Not Found"
-UNLISTED_SCHOOL = ["Other", "Not Found", "Not Listed", "School Not Listed", "Other - Not Listed"]
-_UNLISTED_RE = re.compile(r"^((the|my|school|university|college)( is)? )?others?\b(?! university college$)|\bnot (listed|found|(on|in) (the |this |our )?list)\b|^not available$")  # Turner's
+# What a school list calls "my school isn't here": usually "Other"; Eversource asks for "Not Found"; Jefferson Health has only "Unknown School Conv"
+UNLISTED_SCHOOL = ["Other", "Not Found", "Not Listed", "School Not Listed", "Other - Not Listed", "Unknown School"]
+_UNLISTED_RE = re.compile(r"^((the|my|school|university|college)( is)? )?others?\b(?! university college$)|\bnot (listed|found|(on|in) (the |this |our )?list)\b|^not available$|"  # Turner's
+                          r"^(school|university|college|institution) unknown$|^unknown (school|university|college|institution)( conv(ersion)?)?$")
 _FILLER = set("other others my your the a an this our school schools university universities univ college colleges institution institutions institute is was not listed found available on in list "
-              "please specify provide enter type write state name its below above next field box manually or and of if here".split())
+              "unknown conv conversion please specify provide enter type write state name its below above next field box manually or and of if here".split())
 _US = {"united states", "united states america", "united states of america", "usa", "us", "u s", "u s a", "america"}
 _ABROAD = {"foreign", "foreign country", "international", "non us", "non u s", "outside us", "outside u s", "outside united states"}
 
@@ -890,7 +891,7 @@ def unlisted_option(f: dict, texts: list[str]) -> str | None:
     same = (_US if home in _US else {home}) - {""}
     return next((t for t in texts if _besides_other(t) in same), None) or \
         (home and home not in _US and next((t for t in texts if _besides_other(t) in _ABROAD), None)) or \
-        next((t for t in texts if is_unlisted_school(t)), None)  # An employer: "Other Foreign School" beside "Other US School"
+        min((t for t in texts if is_unlisted_school(t)), key=lambda t: "unknown" in norm(t), default=None)  # An employer: "Other Foreign School" beside "Other US School"
 
 
 # Majors many discipline lists leave out, and the broader fields they sit in. Earlier picks of the closest field were accepted.
@@ -1054,6 +1055,9 @@ def _fill_combobox(page: Page, f: dict, value: str) -> str | None:
         err = _fill_combobox_once(page, f, twin, False)
     if err and school and not is_unlisted_school(value):
         for fallback in UNLISTED_SCHOOL:
+            close_list(page)
+            if fallback == UNLISTED_SCHOOL[-1] and _fill_combobox_once(page, f, value, school) is None:
+                return None  # as in _fill_prompt
             close_list(page)
             got = []
             pick = lambda texts: got.append(unlisted_option(f, texts)) or got[-1]  # noqa: B023, E731 - "OTHERS" too (Hyundai, 2026-12-27)
@@ -1622,6 +1626,10 @@ def _fill_prompt(page: Page, f: dict, value: str, strict: bool = False) -> str |
         for fallback in [UNLISTED_SCHOOL[0], *abroad, *UNLISTED_SCHOOL[1:]]:
             close_list(page)
             page.wait_for_timeout(400)
+            if fallback == UNLISTED_SCHOOL[-1]:  # one lost answer would make the school the applicant is at "unknown", and no check minds that
+                if (err := _fill_prompt_once(page, f, value, strict, school)) is None:
+                    break
+                page.wait_for_timeout(400)
             if _fill_prompt_once(page, f, fallback, False, True, lambda texts: unlisted_option(f, texts)) is None:
                 f["picked"] = next(iter(_pill_texts(page, f)[-1:]), fallback)
                 log.info("   「%s」的列表里没有「%s」，选了「%s」", (f.get("label") or "")[:50], value[:40], f["picked"])
