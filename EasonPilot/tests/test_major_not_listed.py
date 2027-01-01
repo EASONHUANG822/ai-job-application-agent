@@ -49,6 +49,10 @@ CASES = [
     (["Chemistry and Applied Mathematics"], None), (["Mathematics and Statistics", "Mathematics/Computer Science", "Other"], "Other"),
     (["Math/Science", "Other"], "Math/Science"), (["Mathematical Sciences", "Math Education"], "Mathematical Sciences"),
     (["Math Education", "Not Listed"], "Not Listed"), (["Other Engineering", "Other Languages"], None),
+    # Jefferson Health puts its own code in front
+    (["MATHEDUC - Mathematics Education", "APPLMATH - Applied Management", "APPLDMATH - Applied Mathematics"], "APPLDMATH - Applied Mathematics"),
+    (["APPLDMATH - Applied Mathematics", "MATHEMATIC - Mathematics"], "MATHEMATIC - Mathematics"),
+    (["MATHEDUC - Mathematics Education", "CHEMMATH - Chemistry and Applied Mathematics"], None),
 ]
 
 
@@ -150,3 +154,11 @@ def test_the_judge_is_heard_when_it_sees_the_second_subject():
         llm = SimpleNamespace(json_chat=lambda *a, **k: {"ok": False, "problems": [{"item": None, "field": "Field of Study", "shown": shown, "expected": MATH, "fix": MATH}]})
         return [p.fix for p in audit.judge(llm, forms.config.profile(), ROW, [], "Review", [], [box(shown)])]
     assert judge("Chemistry and Applied Mathematics") == [MATH] and judge("Pure Mathematics and Applied Mathematics") == []
+
+
+@pytest.mark.parametrize("option, bare", [
+    ("APPLDMATH - Applied Mathematics", "Applied Mathematics"), ("ACCT - Accounting", "Accounting"), ("STAT - Mathematics and Statistics", "Mathematics and Statistics"),
+    ("MBA - Finance", None), ("STEM - Mathematics", None), ("MATHED - Mathematics", None), ("APPLMATH - Applied Management", None), ("MS - Mathematics", None),
+    ("ECON - ECONOMICS", None), ("Math - Applied", None), ("", None)])
+def test_only_a_code_that_shortens_the_name_is_left_out(option, bare):
+    assert forms._without_code(option) == (option if bare is None else bare)

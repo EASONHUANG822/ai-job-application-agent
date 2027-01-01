@@ -918,8 +918,20 @@ _OTHER_MAJOR = re.compile(r"(?i)^(\d+ ?[-–.] ?)?(others?( (major|field|field o
                           r"((major|field of study|discipline|my major is) )?not listed)$")
 
 
+_CODE = re.compile(r"^\s*([A-Z][A-Z0-9]{2,11})\s+[-\u2013]\s+(?=.*[a-z])")
+
+
+def _without_code(text: str) -> str:
+    """"APPLDMATH - Applied Mathematics" without the code of the site's own list, when that is the name shortened. "MBA - Finance" says more than "Finance" and stays."""
+    text = str(text or "")
+    if not (m := _CODE.match(text)):
+        return text
+    rest = iter(text[m.end():].lower())
+    return text[m.end():] if all(c in rest for c in m[1].lower()) else text
+
+
 def _major_words(text: str) -> list[str]:
-    return [_SAME_WORD.get(w, w) for w in norm(re.sub(r"['\u2019]s\b", "", str(text or ""))).split()]
+    return [_SAME_WORD.get(w, w) for w in norm(re.sub(r"['\u2019]s\b", "", _without_code(text))).split()]
 
 
 def other_subject(want: str, option: str) -> bool:
@@ -940,8 +952,8 @@ def named_together(name: str, options: list[str]) -> str | None:
     """A replacement that names two subjects, however the list joins them: "Mathematics / Statistics" for "Mathematics and Statistics". Not "Applied
     Mathematics and Statistics", nor "Mathematics - Statistics", which is the second one alone."""
     words = lambda x: sorted(w for w in _major_words(x) if w not in ("and", "or", "the", "general"))  # noqa: E731
-    return next((o for o in options if norm(o) == norm(name)), None) or next(
-        (o for o in options if words(o) == words(name) and not re.search(r"\s[-\u2013\u2014]\s|[:(>]", o)), None)
+    return next((o for o in options if norm(_without_code(o)) == norm(name)), None) or next(
+        (o for o in options if words(o) == words(name) and not re.search(r"\s[-\u2013\u2014]\s|[:(>]", _without_code(o))), None)
 
 
 def major_option(want: str, options: list[str]) -> str | None:
