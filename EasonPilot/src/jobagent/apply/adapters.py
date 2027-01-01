@@ -1801,8 +1801,7 @@ class Workday(Adapter):
             # the account address is what the employer answers to
             raise Blocked("credentials.txt 里的邮箱和资料里的申请邮箱不一样，没有登录或注册：请本人把 credentials.txt 改成现在的邮箱")
         site = self._site(page)
-        if accounts.takes_second(site):
-            password = accounts.backup_password() or password
+        password = accounts.password_at(site, password)
         ctx.workday_auth_attempts += 1
         if ctx.workday_auth_attempts > 6:
             accounts.settled(site, got_in=False)
@@ -1862,13 +1861,11 @@ class Workday(Adapter):
             # The page lists what a password needs. One that can't meet it is refused without an account being made, and the
             # page's own "Already have an account? Sign In" then read as "there is one": six rounds of signing in at an employer,
             # PIMCO, Citi and Blizzard, eight applications given up
-            if said := self._password_refused(page, password):
+            while said := self._password_refused(page, password):
                 # not for good yet: an account from before the rule has the first one, and must not be shut out by one bad day of the site
                 if not accounts.switch_password(site, password):
                     raise Blocked(accounts.bad_password(site, said, password))
-                password = accounts.backup_password()
-                if said := self._password_refused(page, password):
-                    raise Blocked(accounts.bad_password(site, said, password))
+                password = accounts.password_at(site, password)
             fill("password", password)
             fill("verifyPassword", password)
             box = page.locator('[data-automation-id="createAccountCheckbox"]').first

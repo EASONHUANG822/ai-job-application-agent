@@ -1,4 +1,5 @@
 """Avature's application pages (ats_avature_form.py), as small local pages with a made-up applicant. No network."""
+import json
 import os
 from datetime import datetime
 from types import SimpleNamespace
@@ -657,6 +658,84 @@ def test_the_second_password_is_read_and_masked(site, tmp_path):
     assert runner.read_backup_password(f) == ""
     page, a, ctx = site("ApplicationForm", {"ApplicationForm": "<p>one Two-22</p>"})
     assert "Two-22" not in accounts.page_source(page, ("a@b.co", "one"), "Two-22")
+
+
+THIRD = "qv7Wm!2zKp9xTb4Rj"
+
+
+@pytest.fixture
+def third(second, monkeypatch):
+    """An employer and Jacobs refuse both."""
+    monkeypatch.setattr(accounts, "third_password", lambda: THIRD)
+    accounts._third_path().unlink(missing_ok=True)
+    accounts._third_now.clear()
+    yield THIRD
+    accounts._third_now.clear()
+    accounts._third_path().unlink(missing_ok=True)
+
+
+def test_the_third_password_comes_after_the_second(site, second, third):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": wizard(UNDER)})
+    here, typed = a.site(ctx), lambda: page.locator("input[type=password]").evaluate_all("es => es.map(e => e.value)")
+    a.new_account = here, ADDRESS
+    for now in (second, third):
+        assert a._account_made(page, ctx, here) is False
+        a.prepare(page, ctx)
+        assert typed() == [now] * 2 and accounts.login(ctx, here) == (ADDRESS, now)
+    assert accounts.login(ctx, accounts.Site("x", "avature:other")) == (ADDRESS, PASSWORD)
+    assert not accounts._second_path().exists() and not accounts._third_path().exists()
+    with pytest.raises(Blocked, match="密码不符合") as e:
+        a._account_made(page, ctx, here)
+    assert not any(p in str(e.value) for p in (PASSWORD, second, third)) and "password3" not in str(e.value)
+    assert accounts.login(ctx, here) == (ADDRESS, PASSWORD)
+
+
+def test_the_third_password_stays_with_the_account_made_with_it(site, second, third, monkeypatch):
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": ""})
+    here, other = a.site(ctx), accounts.Site("x", "avature:other")
+    assert accounts.switch_password(here, PASSWORD) and accounts.switch_password(here, second)
+    accounts.remember(here, ADDRESS, "程序注册")
+    assert not accounts._second_now and not accounts._third_now  # another run
+    assert accounts.login(ctx, here) == (ADDRESS, third) and not accounts.switch_password(here, third) and accounts.login(ctx, here) == (ADDRESS, third)
+    assert accounts.switch_password(other, PASSWORD)  # one that will do with the second keeps the second
+    accounts.settled(other)
+    assert accounts.login(ctx, other) == (ADDRESS, second) and accounts._listed(accounts._third_path()) == {here.key}
+    assert not any(p in f.read_text() for p in (PASSWORD, second, third) for f in (accounts._second_path(), accounts._third_path()))
+
+
+def test_sites_with_the_second_password_keep_it_when_a_third_is_written_down(site, second, third):
+    """second_password.json as it was before there was a third."""
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": ""})
+    here = a.site(ctx)
+    accounts._second_path().write_text(json.dumps([here.key]))
+    assert accounts.login(ctx, here) == (ADDRESS, second)
+
+
+def test_a_third_password_without_a_second(site, third, monkeypatch):
+    monkeypatch.setattr(accounts, "backup_password", lambda: "")
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": ""})
+    here = a.site(ctx)
+    assert accounts.switch_password(here, PASSWORD) and accounts.login(ctx, here) == (ADDRESS, third) and not accounts.switch_password(here, third)
+    assert accounts.login(ctx, here) == (ADDRESS, PASSWORD)
+
+
+def test_with_two_passwords_refused_the_person_is_told_about_a_third(site, second, monkeypatch):
+    monkeypatch.setattr(accounts, "third_password", lambda: "")
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": ""})
+    said = accounts.bad_password(a.site(ctx), f"{second} is too weak", second)
+    assert "password3" in said and second not in said
+
+
+def test_the_third_password_is_read_and_masked(site, tmp_path, second, third):
+    f = tmp_path / "credentials.txt"
+    f.write_text("email: a@b.co\npassword: one\npassword2: Two-22\npassword3: Three-333\n")
+    assert [runner.read_backup_password(f, n) for n in (2, 3)] == ["Two-22", "Three-333"] and runner.read_credentials(f) == ("a@b.co", "one")
+    f.write_text("email: a@b.co\npassword: one\npassword2: Two-22\npassword3:\nnote: x\n")
+    assert [runner.read_backup_password(f, n) for n in (2, 3)] == ["Two-22", ""]
+    page, a, ctx = site("ApplicationForm", {"ApplicationForm": f"<p>one {second} {third}</p>"})
+    source = accounts.page_source(page, ("a@b.co", PASSWORD), *accounts.spare_passwords())
+    assert second not in source and third not in source
+    assert third not in accounts._quiet(f"password {third} is too weak", PASSWORD)
 
 
 # ------------------------------------------------------------------ what counts as sent

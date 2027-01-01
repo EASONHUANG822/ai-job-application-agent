@@ -141,9 +141,11 @@ def read_credentials(path: Path) -> tuple[str, str] | None:
     return (e.group(1), p.group(1)) if e and p else None
 
 
-def read_backup_password(path: Path) -> str:
-    """A second password the applicant wrote down, for sites that refuse the first as too short."""
-    p = re.search(r"(?im)^\s*(?:password ?2|backup password|备用密码|密码 ?2)[ \t]*[:：=][ \t]*(\S+)", path.read_text(encoding="utf-8")) if path.exists() else None
+def read_backup_password(path: Path, n: int = 2) -> str:
+    """A second password the applicant wrote down, for sites that refuse the first as too short.
+    n=3: a third, for sites that refuse both."""
+    names = rf"password ?{n}|密码 ?{n}" + ("|backup password|备用密码" if n == 2 else "")
+    p = re.search(rf"(?im)^\s*(?:{names})[ \t]*[:：=][ \t]*(\S+)", path.read_text(encoding="utf-8")) if path.exists() else None
     return p.group(1) if p else ""
 
 
@@ -2489,7 +2491,7 @@ def apply_job(session: BrowserSession, row, ctx: ApplyContext) -> Outcome:
         e = _site_was_down(page, adapter, ctx, e)
         if (dump := os.environ.get("JOBAGENT_DEBUG_DIR")) and not ctx.code_active:  # the page we got stuck on, on this computer only
             with contextlib.suppress(PlaywrightError, OSError):
-                Path(dump, f"{row['id']}-end.html").write_text(accounts.page_source(page, ctx.credentials, accounts.backup_password()), encoding="utf-8")
+                Path(dump, f"{row['id']}-end.html").write_text(accounts.page_source(page, ctx.credentials, *accounts.spare_passwords()), encoding="utf-8")
         status = {Skip: "skip", Blocked: "blocked", Walled: "blocked", Stalled: "retry", Failed: "failed", Unconfirmed: "unconfirmed"}[type(e)]
         if ctx.part_sent and status != "unconfirmed":
             status, e = "unconfirmed", f"前面一页的「Submit」已经点过，申请可能已经交了，请查邮箱确认；后面这一页没填完：{e}"

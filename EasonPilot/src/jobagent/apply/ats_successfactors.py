@@ -249,7 +249,7 @@ class SuccessFactors(SuccessFactorsForm):
         site, changed = self.site(page, ctx), False
         address, password = accounts.login(ctx, site)
         if page.locator('input[type="password"]:visible').evaluate_all("es => es.some(e => !e.value)"):
-            if _too_short_or_long(page, password) and accounts.switch_password(site, password, for_good=True):
+            while _too_short_or_long(page, password) and accounts.another_password(password) and accounts.switch_password(site, password, for_good=True):
                 address, password = accounts.login(ctx, site)
             accounts.fill_new_account(page, ctx, site, address, password, every=False)
             log.info("   %s 上还没有账号：投递时会顺带注册", site.name)

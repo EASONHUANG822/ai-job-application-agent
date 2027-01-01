@@ -760,6 +760,28 @@ def test_the_second_password_where_the_page_asks_for_a_longer_one(form, monkeypa
         kept.unlink(missing_ok=True)
 
 
+@pytest.mark.parametrize("third, typed", [("Longer-Horse-Battery-9", "Longer-Horse-Battery-9"), ("", "Horse-9a-Cart"), ("Short-3", "Short-3")])
+def test_the_third_password_where_the_second_is_too_short_too(form, monkeypatch, third, typed):
+    page, ctx, a = form
+    page.set_content(ACCOUNT.replace("<label for=n>", "<ul><li>Password must be at least 16 characters long.</li></ul><label for=n>"))
+    key = "successfactors:acme-third"
+    monkeypatch.setattr(sf.accounts, "backup_password", lambda: "Horse-9a-Cart")
+    monkeypatch.setattr(sf.accounts, "third_password", lambda: third)
+    monkeypatch.setattr(sf.SuccessFactors, "site", lambda self, page, ctx: sf.accounts.Site(name="SF", key=key, domains=("example.test",)))
+    monkeypatch.setattr(sf.accounts, "login", lambda ctx, site: ("alex@example.test", sf.accounts.password_at(site, "Secret-1234")))
+    ctx.profile = {"contact": {"address": {"country": "United States"}}}
+    kept = sf.accounts._second_path(), sf.accounts._third_path()
+    for f in kept:
+        f.unlink(missing_ok=True)
+    try:
+        a.prepare(page, ctx)
+        assert page.evaluate("[w.value, w2.value, sent]") == [typed, typed, 0]
+        assert sf.accounts.password_at(sf.accounts.Site(name="SF", key=key, domains=()), "Secret-1234") == typed  # the next application there
+    finally:
+        for f in kept:
+            f.unlink(missing_ok=True)
+
+
 @pytest.mark.parametrize("url, there", [("https://career8.successfactors.com/sfcareer/jobreqcareer?jobId=94919&company=acme", False), ("https://career8.successfactors.com/career?company=acme", True),
                                         ("https://career4.successfactors.com/portalcareer?_s.crb=x", True), ("https://jobs.acme.com/job/1", False),
                                         ("https://career4.successfactors.com/career?career_ns=job_listing&company=acme&career_job_req_id=7", False),  # State of Indiana

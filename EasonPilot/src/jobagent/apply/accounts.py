@@ -88,9 +88,7 @@ def known(site: Site, address: str) -> bool:
 
 def remember(site: Site, address: str, how: str) -> None:
     if site.key in _second_now:  # which password it was belongs to the account, not to the attempt
-        _second_now.discard(site.key)
-        if how == "程序注册":
-            _keep_second(site.key, True)
+        settled(site, got_in=how == "程序注册")
     with _file_lock:
         have = accounts()
         if site.key in have and have[site.key].get("email", "").lower() == address.lower():
@@ -105,62 +103,101 @@ def backup_password() -> str:
     return read_backup_password(config.ROOT / "credentials.txt")
 
 
+def third_password() -> str:
+    from .runner import read_backup_password
+    return read_backup_password(config.ROOT / "credentials.txt", 3)
+
+
+def spare_passwords() -> list[str]:
+    """The passwords after the first, in the order they are tried."""
+    return [p for p in dict.fromkeys((backup_password(), third_password())) if p]
+
+
 def _second_path():
     return config.DATA_DIR / "second_password.json"
 
 
+def _third_path():  # a site in here is in second_password.json too: "not the first one"
+    return config.DATA_DIR / "third_password.json"
+
+
 _second_now: set[str] = set()  # sites where the second password is being tried: written down once the account is made
+_third_now: set[str] = set()  # those of them where it is the third
 
 
-def _keep_second(key: str, taken: bool) -> None:
+def _listed(path) -> set[str]:
+    try:
+        return set(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return set()
+
+
+def _keep_second(key: str, taken: bool, third: bool = False) -> None:
     with _file_lock:
-        try:
-            have = set(json.loads(_second_path().read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            have = set()
-        _second_path().parent.mkdir(parents=True, exist_ok=True)
-        _second_path().write_text(json.dumps(sorted(have | {key} if taken else have - {key}), ensure_ascii=False, indent=1), encoding="utf-8")
+        for path, on in ((_second_path(), taken), (_third_path(), taken and third)):
+            have = _listed(path)
+            if on == (key in have):
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(sorted(have | {key} if on else have - {key}), ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def takes_second(site: Site) -> bool:
-    if site.key in _second_now:
-        return True
-    try:
-        return site.key in json.loads(_second_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
+    """Not the first password here, but one of the spare ones: password_at() says which."""
+    return site.key in _second_now or site.key in _listed(_second_path())
+
+
+def password_at(site: Site, first: str) -> str:
+    """The one of the applicant's passwords that this site has, or is being tried with."""
+    if not takes_second(site):
+        return first
+    third = site.key in _third_now if site.key in _second_now else site.key in _listed(_third_path())
+    return third and third_password() or backup_password() or first
 
 
 def settled(site: Site, got_in: bool = True) -> None:
-    """For a site that isn't in accounts(): the second password, when that is being tried, got the applicant in and is written down; or it didn't."""
+    """For a site that isn't in accounts(): the spare password, when one is being tried, got the applicant in and is written down; or it didn't."""
     if site.key in _second_now:
+        third = site.key in _third_now
         _second_now.discard(site.key)
+        _third_now.discard(site.key)
         if got_in:
-            _keep_second(site.key, True)
+            _keep_second(site.key, True, third)
+
+
+def another_password(refused: str) -> str:
+    """The applicant's next password after the one that was refused, or "" when there is none left."""
+    spare = spare_passwords()
+    return next(iter(spare[spare.index(refused) + 1:] if refused in spare else spare), "")
 
 
 def switch_password(site: Site, refused: str, for_good: bool = False) -> bool:
-    """The site doesn't take `refused` for a new account. True when the applicant wrote down a second one that hasn't been tried
+    """The site doesn't take `refused` for a new account. True when the applicant wrote down another one that hasn't been tried
     here: login() gives that from now on. The program never makes one up. `for_good`: the page states a rule `refused` can't meet,
-    so whatever account there is or will be has the second one."""
+    so whatever account there is or will be has the other one."""
     if site.key in accounts():
         return False  # there is an account already, with the password it was made with
-    if not (second := backup_password()) or second == refused:
-        if second and takes_second(site):  # neither will do: once the person has written better ones, start with the first again
+    if not (other := another_password(refused)):
+        if spare_passwords() and takes_second(site):  # none will do: once the person has written better ones, start with the first again
             _second_now.discard(site.key)
+            _third_now.discard(site.key)
             _keep_second(site.key, False)
         return False
+    third = other != backup_password()
     if for_good:
-        _keep_second(site.key, True)
+        _second_now.discard(site.key)  # left by a sign-up that was given up: password_at() would go on giving that one, and the caller asking, without end
+        _third_now.discard(site.key)
+        _keep_second(site.key, True, third)
     else:
         _second_now.add(site.key)
-    log.info("   %s 不收第一个密码，改用 credentials.txt 里的备用密码", site.name)
+        (_third_now.add if third else _third_now.discard)(site.key)
+    log.info("   %s 不收第%s个密码，改用 credentials.txt 里的%s", site.name, "二" if refused == backup_password() else "一", "第三个密码" if third else "备用密码")
     return True
 
 
 def bad_password(site: Site, said: str, password: str) -> str:
     return (f"credentials.txt 的密码不符合 {site.name} 的要求，没有注册，程序不自己换密码"
-            f"{'' if backup_password() else '（可以在 credentials.txt 加一行 password2: 备用密码）'}：{_quiet(said, password)}")
+            f"{'（可以在 credentials.txt 加一行 password2: 备用密码）' if not backup_password() else '' if third_password() else '（可以在 credentials.txt 加一行 password3: 更长、不含单词的密码）'}：{_quiet(said, password)}")
 
 
 # ------------------------------------------------------------------ reading the page
@@ -251,17 +288,19 @@ _CODE_REFUSED = re.compile(rf"(?i)\b{_CODE_WORDS}\b[^.]{{0,40}}\b{_BAD}|\b{_BAD}
 PASSWORD_BOXES = 'input[type="password"], input[autocomplete*="password" i], input[name*="passw" i], input[id*="passw" i]'
 
 
-def page_source(page: Page, credentials: tuple[str, str] | None, second: str = "") -> str:
+def page_source(page: Page, credentials: tuple[str, str] | None, *spare: str) -> str:
     """The page as html, to look at later, without the password. An employer's own script writes what is typed into the html, so
     `page.content()` had it. The page itself is left as it is."""
     source = page.evaluate("""(boxes) => { const copy = document.documentElement.cloneNode(true);
       copy.querySelectorAll(boxes).forEach((e) => e.removeAttribute('value')); return '<!doctype html>\\n' + copy.outerHTML; }""", PASSWORD_BOXES)
-    return _hidden(source, credentials[1] if credentials else "", second)
+    return _hidden(source, credentials[1] if credentials else "", *spare)
 
 
 def _hidden(text: str, *passwords: str) -> str:
     """Without the passwords. The longest first: one may be the start of the other."""
-    for secret in sorted({s for p in passwords if p for s in (p, htmllib.escape(p), json.dumps(p)[1:-1])}, key=len, reverse=True):
+    amp = lambda p: p.replace("&", "&amp;")  # noqa: E731 - as the browser writes it: quotes stay in a text, "'", "<" and ">" in an attribute
+    for secret in sorted({s for p in passwords if p for s in (p, htmllib.escape(p), htmllib.escape(p, quote=False), amp(p).replace('"', "&quot;"),
+                                                              htmllib.escape(p, quote=False).replace('"', "&quot;"), json.dumps(p)[1:-1])}, key=len, reverse=True):
         text = text.replace(secret, "……")
     return text
 
@@ -409,7 +448,7 @@ def login(ctx, site: Site) -> tuple[str, str]:
     address, password = ctx.credentials
     if address.strip().lower() != str(ctx.profile["contact"]["email"]).strip().lower():
         raise Blocked("credentials.txt 里的邮箱和资料里的申请邮箱不一样，没有登录或注册：请本人把 credentials.txt 改成现在的邮箱")
-    return address.strip(), backup_password() or password if takes_second(site) else password
+    return address.strip(), password_at(site, password)
 
 
 def _puzzled(page: Page, site: Site) -> bool:
@@ -712,7 +751,7 @@ def _register(page: Page, ctx, site: Site, st: _State, address: str, password: s
 
 
 def _quiet(text: str, password: str) -> str:
-    return _hidden(" ".join(text.split()), password, backup_password())[:200]
+    return _hidden(" ".join(text.split()), password, *spare_passwords())[:200]
 
 
 # ------------------------------------------------------------------ proving the address is the applicant's

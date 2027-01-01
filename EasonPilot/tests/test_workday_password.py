@@ -104,6 +104,23 @@ def test_no_password_that_will_do_stops_at_once_and_makes_none_up(visit, second)
     assert end == "form" and given[-1] == ["make", SECOND]
 
 
+def test_a_third_password_where_the_second_is_too_short(visit, monkeypatch):
+    """International Mission Board: a minimum of 15 characters."""
+    third = "x" * len(SECOND) + "-Long3nough"
+    monkeypatch.setattr(accounts, "third_password", lambda: third)
+    accounts._third_path().unlink(missing_ok=True)
+    accounts._third_now.clear()
+    try:
+        end, given = visit(least=len(SECOND) + 1)
+        assert end == "form" and given == [["in", FIRST], ["make", third]]
+        end, given = visit(least=len(SECOND) + 1, old=third)
+        assert end == "form" and given == [["in", third]]
+        assert visit(SHARED.format("beta"))[1] == [["in", FIRST], ["make", SECOND]]  # elsewhere the second will do
+    finally:
+        accounts._third_now.clear()
+        accounts._third_path().unlink(missing_ok=True)
+
+
 def test_employers_that_share_an_address_are_kept_apart(visit):
     assert visit(SHARED.format("beta"))[0] == "form"
     assert json.loads((config.DATA_DIR / "second_password.json").read_text()) == ["workday:wd12.myworkdaysite.com/beta"]
