@@ -149,7 +149,21 @@ def other_time(title: str) -> bool:
     return bool(sponsor.OTHER_TIME.search(title) and (_NEVER.search(title) or not _THIS_SUMMER.search(title)))
 
 
-def wanted(j: dict, focus: dict | None, exclude, max_age: int | None, who: dict | None = None) -> bool:
+# 说得出是哪一行的词：公司名里有也留着，不然“Langan Engineering Intern”去掉公司名就看不出是工程的了
+_A_FIELD = re.compile(r"(?i)engineer|construct|build|legal|\blaw|attorney|design|scien|research|\blabs?\b|architect|survey|medic|health|clinic|hospital|nurs|dental|veterinar|"
+                      r"therap|pharma|school|academy|church|ministr|sport|athlet|theat|film|museum|farm|energy|power|electric|mechanic|robot|semicon|aero|space|environment|manufactur")
+
+
+def plain(title: str, company: str, place: str = "") -> str:
+    """岗位名去掉公司名和地名。“2027 Graham Capital Summer Internship – CT / NYC”只剩“2027 Summer Internship”：没写方向，方向看正文。
+    以前只认光写“Summer 2027 Internship”的，Graham Capital、Rothera、Foundation Risk Partners 这样的全当成方向不对。"""
+    names = [w for w in re.findall(r"[^\W_]+", company) if len(w) > 1]
+    short = "".join(w[0] for w in names)
+    drop = {w.lower() for w in [*names, *re.findall(r"[^\W_]+", place), *([short] if len(short) > 1 else []), *(("nyc",) if "new york" in place.lower() else ())] if not _A_FIELD.search(w)}
+    return " ".join(re.sub(r"[^\W_]+", lambda m: "" if m[0].lower() in drop else m[0], re.sub(r"(?<=\w)['’]s\b", "", title)).split())
+
+
+def wanted(j: dict, focus: dict | None, exclude, max_age: int | None, who: dict | None = None, company: str = "") -> bool:
     """who：本人的学位、身份、学校，给 rules.hard_filter 用（co-op、只招某校、只要博士的不要）。"""
     try:
         posted = datetime.fromisoformat(j["posted"].replace("Z", "+00:00")).timestamp() if j["posted"] else 0
@@ -159,9 +173,15 @@ def wanted(j: dict, focus: dict | None, exclude, max_age: int | None, who: dict 
     here = season.local(f"{j['location']} {t}")  # 圣路易斯的，学期中、co-op 也要
     if here:
         t = _DAILY.sub(" ", t)
-    return bool((j.get("intern") or sponsor.intern(j["title"])) and not other_time(t) and sponsor.in_us(str(j["location"]), t) and rules.in_focus(t, focus)
+    return bool((j.get("intern") or sponsor.intern(j["title"])) and not other_time(t) and sponsor.in_us(str(j["location"]), t) and (rules.in_focus(t, focus) or _no_field(t, company, str(j["location"]), focus))
                 and not (exclude and find_jobs.excluded(t, exclude)) and not rules.too_old(posted, max_age, time.time())
                 and not rules.hard_filter(Posting(source="", company="", title=t, url=""), **(who or {})))
+
+
+def _no_field(title: str, company: str, place: str, focus: dict | None) -> bool:
+    """去掉公司名和地名，剩下的是没写方向的暑期项目。要排除的词照旧看整个岗位名（“Acme Tax Internship”）。"""
+    bare = plain(title, company, place) if company else title
+    return bare != title and rules.in_focus(bare, focus) and not rules.in_focus(title, {"titles": (focus or {}).get("exclude")})
 
 
 def applicant() -> dict:
@@ -188,7 +208,7 @@ class Wants:
 
     def why_not(self, company: str, j: dict) -> str:
         """不要的原因；要的是空的。"""
-        if not wanted(j, self.focus, self.exclude, self.max_age, self.who):
+        if not wanted(j, self.focus, self.exclude, self.max_age, self.who, company):
             return "不合要求"
         if rules.job_id(j["url"]) in self.seen or rules.same_job_key(company, j["title"]) in self.names:
             return "已经有了"
