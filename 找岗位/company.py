@@ -327,7 +327,8 @@ def needs(b: board.Board, adb: DB, cases: mentor.Cases, co: Company) -> list[dic
 def _now(name: str) -> dict:
     """督办、书记员那边的最新情况。它们出错，作战室照样要能打开。"""
     try:
-        return importlib.import_module(name).now()
+        m = importlib.import_module(name)
+        return m.now() if getattr(m, "on", lambda: True)() else {}
     except Exception:
         return {}
 
@@ -492,8 +493,27 @@ def room(b: board.Board, adb: DB, cases: mentor.Cases, co: Company) -> dict:
                      for m in reversed(co.rows("SELECT * FROM mail ORDER BY n DESC LIMIT 12"))], "listening": co.listening()}
 
 
+class _Glance(board.Board):
+    """只给页面看的总表：算一页的时候，同一份名单只读一次。岗位到八千个以后，一页要把整张表读四十多遍。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._read: dict[tuple, list] = {}
+        self._ammo: int | None = None
+
+    def rows(self, *statuses: str) -> list[sqlite3.Row]:
+        if statuses not in self._read:
+            self._read[statuses] = super().rows(*statuses)
+        return list(self._read[statuses])
+
+    def ammo(self) -> int:
+        if self._ammo is None:
+            self._ammo = super().ammo()
+        return self._ammo
+
+
 def page_data() -> dict:
-    with closing(board.Board()) as b, closing(DB(config.DB_PATH)) as adb, closing(mentor.Cases()) as cases, closing(Company()) as co:
+    with closing(_Glance()) as b, closing(DB(config.DB_PATH)) as adb, closing(mentor.Cases()) as cases, closing(Company()) as co:
         return room(b, adb, cases, co)
 
 
@@ -521,11 +541,12 @@ _one, _kept = threading.Lock(), {"body": "", "pulse": (), "at": 0.0}
 
 
 def latest() -> str:
-    """实时更新用的页面数据。开着几个页面也只算一遍；没有东西动过就给上次算好的。"""
+    """实时更新用的页面数据。开着几个页面也只算一遍；没有东西动过就给上次算好的。算一次要几秒的时候，隔四倍那么久再算，不然电脑一直在算它。"""
     with _one:
-        age, seen = time.time() - _kept["at"], pulse()
-        if not _kept["body"] or age >= LATEST or (age >= SOON and seen != _kept["pulse"]):
-            _kept.update(body=json.dumps(page_data(), ensure_ascii=False), pulse=seen, at=time.time())
+        age, seen, cost = time.time() - _kept["at"], pulse(), 4 * _kept.get("cost", 0)
+        if not _kept["body"] or age >= max(LATEST, cost) or (age >= max(SOON, cost) and seen != _kept["pulse"]):
+            began = time.time()
+            _kept.update(body=json.dumps(page_data(), ensure_ascii=False), pulse=seen, at=time.time(), cost=time.time() - began)
         return _kept["body"]
 
 

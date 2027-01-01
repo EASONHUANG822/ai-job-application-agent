@@ -1083,6 +1083,15 @@ def watch(notes: Notes, minutes_: float, nap: float = BEAT) -> list[int]:
 _memo: tuple[float, dict] = (0.0, {})
 
 
+def on() -> bool:
+    """督办这会儿开着没有。停用的时候作战室不叫它算：总表到八千个岗位以后，now 要 50 秒，整页打不开。"""
+    try:
+        beat = rows(DB_PATH, "SELECT at FROM beat")
+        return bool(beat) and time.time() - beat[0]["at"] < EVERY + BEAT * 3
+    except Exception:  # noqa: BLE001  没有记录就是没开着
+        return False
+
+
 def now() -> dict:
     """作战室组织图上的督办。不抛错，不叫模型，不写记录；几秒内重复来问就给上次的。"""
     global _memo

@@ -117,3 +117,11 @@ def test_interviews_already_booked_come_first(b, adb):  # noqa: F811
 
 def test_nothing_booked_shows_no_empty_heading(b, adb):  # noqa: F811
     assert mail_report.MEET not in mail_report.as_text(mail_report.report(adb, b, SINCE, NOW))
+
+
+def test_a_name_is_compared_with_each_firm_once(monkeypatch):
+    said = []
+    monkeypatch.setattr(mail_report, "_met", {}), monkeypatch.setattr(mail_report, "same_company", lambda a, b: said.append((a, b)) or b.startswith(a))
+    assert mail_report._same_as("Acme", {"Acme Corp", "Beta"}) == {"Acme Corp"} and len(said) == 2
+    assert mail_report._same_as("Acme", {"Acme Corp", "Beta", "Acme Labs"}) == {"Acme Corp", "Acme Labs"} and len(said) == 3
+    assert mail_report._same_as("Acme", {"Beta"}) == set() and len(said) == 3

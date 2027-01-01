@@ -479,3 +479,24 @@ def test_a_stopped_team_is_shown_as_stopped(monkeypatch):
     monkeypatch.setattr(company.importlib, "import_module", lambda name: fake)
     got = company.crew()["质检一组"]
     assert got["text"].startswith("停了") and not got["busy"] and "旧的一步" not in got["text"]
+
+
+def test_a_watcher_that_is_off_costs_nothing(monkeypatch):
+    """督办停用了一个星期，页面每次还替它算 50 秒，浏览器 12 秒没消息就重连，作战室一直是“正在连”。"""
+    import flow
+    monkeypatch.setattr(flow, "now", lambda: {"doing": "算过了"})
+    monkeypatch.setattr(flow, "on", lambda: False)
+    assert company._now("flow") == {}
+    monkeypatch.setattr(flow, "on", lambda: True)
+    assert company._now("flow") == {"doing": "算过了"}
+
+
+def test_a_page_that_takes_long_is_not_worked_out_all_the_time(monkeypatch):
+    n = []
+    monkeypatch.setattr(company, "pulse", lambda: (len(n),)), monkeypatch.setattr(company, "page_data", lambda: n.append(1) or {"n": len(n)})
+    company.latest()
+    company._kept["cost"] = 5
+    company._kept["at"] -= company.LATEST
+    assert json.loads(company.latest())["n"] == 1
+    company._kept["at"] -= 20
+    assert json.loads(company.latest())["n"] == 2

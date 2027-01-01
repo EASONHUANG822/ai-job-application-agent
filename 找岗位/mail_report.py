@@ -66,6 +66,18 @@ def same_company(a: str, b: str) -> bool:
     return bool(_squash(a)) and (_squash(a) == _squash(b) or _close_name(a, b))
 
 
+_met: dict[str, tuple[set[str], set[str]]] = {}  # 邮件里的公司名 → （比过的公司，是同一家的）
+
+
+def _same_as(name: str, companies: set[str]) -> set[str]:
+    """companies 里哪些和 name 是同一家。比过的不再比：两千封邮件乘两千家，每次重比要 12 秒，作战室就打不开。"""
+    seen, same = _met.setdefault(name, (set(), set()))
+    new = companies - seen
+    same |= {c for c in new if same_company(name, c)}
+    seen |= new
+    return same & companies
+
+
 def since_last(today: date) -> datetime:
     """上一次汇报（今天以前的）是什么时候写的。同一天再跑一次，内容只多不少。"""
     before = [p for p in OUT.glob("????-??-??.md") if p.stem < today.isoformat()]
@@ -74,10 +86,11 @@ def since_last(today: date) -> datetime:
 
 def sent_mails(adb: DB, jobs: list) -> list[dict]:
     """所有申请确认邮件：时间、公司，和总表里对应的岗位（同一家有几个岗位时，标题写了哪个就是哪个）。"""
-    tenants, out = inbox._tenant_companies(adb), []
+    tenants, out, companies = inbox._tenant_companies(adb), [], {r["company"] for r in jobs}
     for t, sender, subject in inbox.applied_mails(adb):
         name = inbox.sender_company(sender, subject, tenants)
-        rows = [r for r in jobs if same_company(name, r["company"])]
+        same = _same_as(name, companies)
+        rows = [r for r in jobs if r["company"] in same] if same else []
         titled = [r for r in rows if _squash(r["title"])[:25] in _squash(subject)]
         out.append({"at": t.replace(tzinfo=None), "company": rows[0]["company"] if rows else name, "subject": subject,
                     "rows": titled or rows, "certain": bool(titled) or len(rows) == 1})
@@ -88,11 +101,15 @@ def mismatches(mails: list[dict], jobs: list, now: datetime) -> list[dict]:
     """总表和邮箱对不上的。只提醒，不改状态：没收到邮件不等于没投上，不能因此重投。"""
     out = []
     reading_from = min((m["at"] for m in mails), default=now)
+    about: dict[str, list[dict]] = {}
+    for m in mails:
+        for x in m["rows"]:
+            about.setdefault(x["id"], []).append(m)
     for r in jobs:
         at = datetime.fromisoformat(r["status_at"]) if len(r["status_at"]) > 10 else None
         if at is None or at < reading_from:
             continue  # 只有日期的是本人自己投的，没有准确时间
-        got = [m for m in mails if any(x["id"] == r["id"] for x in m["rows"]) and m["at"] >= at - timedelta(minutes=30)]
+        got = [m for m in about.get(r["id"], []) if m["at"] >= at - timedelta(minutes=30)]
         if r["status"] == board.DONE and not got and now - at > WAIT:
             out.append({"text": f"{r['company']} — {r['title']}：总表写着投递成功（{at:%m-%d %H:%M}），但没找到确认邮件。不要重投，先看看垃圾邮件"})
         elif r["status"] in (board.UNSURE, board.FAILED, board.MANUAL) and got:
