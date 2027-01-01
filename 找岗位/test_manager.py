@@ -457,7 +457,7 @@ def test_refill_looks_beyond_the_known_boards_first(monkeypatch, tmp_path):
     ran = []
     monkeypatch.setattr(manager.subprocess, "run", lambda cmd, **k: ran.append(cmd[2:]) or type("R", (), {"returncode": 0})())
     monkeypatch.setattr(manager.board.Board, "ammo", lambda self: 10_000), monkeypatch.setattr(manager, "WHOLE", tmp_path / "whole")
-    monkeypatch.setattr(manager, "new_data", lambda: False)
+    monkeypatch.setattr(manager, "new_data", lambda: False), monkeypatch.setattr(manager, "SITEMAPS", tmp_path / "官网目录"), manager.SITEMAPS.touch()
     left = [500]
     monkeypatch.setattr(manager, "ready", lambda b, plan=None: left[0])
     assert manager._refill() == 0
@@ -465,6 +465,10 @@ def test_refill_looks_beyond_the_known_boards_first(monkeypatch, tmp_path):
     assert names == ["boards.py", "more_boards.py", "fronts.py", "find_jobs.py", "tag.py", "big_list.py", "ask_ahead.py"] and ran[1][1:] == ["--fresh"] and ran[2][1:] == []
     left[0] = 5  # 不够 200：整个翻一遍，四小时内只翻一次
     assert manager._refill() == 0 and ran[8][1:] == ["--sites", "0"] and ran[9][1:] == ["--whole"] and manager._refill() == 0 and ran[15][1:] == ["--fresh"]
+    ran.clear(), os.utime(manager.SITEMAPS, (0, 0))  # 公司官网的公开目录一天看一遍，排在配简历前面
+    assert manager._refill() == 0 and manager._refill() == 0
+    names = [Path(c[0]).name for c in ran]
+    assert names.count("sitemaps.py") == 1 and names.index("sitemaps.py") < names.index("tag.py")
 
 
 def test_the_public_data_set_is_read_once_when_a_new_one_is_out(monkeypatch, tmp_path):
@@ -481,7 +485,7 @@ def test_the_public_data_set_is_read_once_when_a_new_one_is_out(monkeypatch, tmp
     monkeypatch.setattr(manager.requests, "get", ask)
     monkeypatch.setattr(manager.subprocess, "run", lambda cmd, **k: ran.append(Path(cmd[2]).name) or type("R", (), {"returncode": int("dataset" in cmd[2])})())
     monkeypatch.setattr(manager.board.Board, "ammo", lambda self: 10_000), monkeypatch.setattr(manager, "WHOLE", tmp_path / "whole")
-    monkeypatch.setattr(manager, "DATASET", read), monkeypatch.setattr(manager, "ready", lambda b, plan=None: 500)
+    monkeypatch.setattr(manager, "DATASET", read), monkeypatch.setattr(manager, "ready", lambda b, plan=None: 500), monkeypatch.setattr(manager, "SITEMAPS", tmp_path / "官网目录")
     assert manager._refill() == 0 and ran.count("dataset.py") == 1 and ran.index("dataset.py") < ran.index("tag.py")
     assert manager._refill() == 0 and ran.count("dataset.py") == 1
     out[0] = time.time() + 60  # 同一天又出了一份
