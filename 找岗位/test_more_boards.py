@@ -411,6 +411,8 @@ def test_a_link_the_program_can_use_is_no_duplicate_of_one_it_cannot(b, home, mo
     j = lambda n, title: {"ats": "successfactors", "company": "Acme", "title": title, "url": f"https://jobs.acme.example/job/Boston-X-MA/123456780{n}/?ats=successfactors", "location": "Boston, MA, US", "us": True, "from": "测试", "posted": ""}  # noqa: E731
     new, _, why = m.sift([j(1, "Data Intern"), j(2, "Data Science Intern"), j(3, "Data Intern West"), j(4, "Data Intern East"), j(5, "Data Intern North")], w, PLAN, reader=lambda j, get: {**j, "jd": JD})
     assert [x["title"] for x in new] == ["Data Intern", "Data Science Intern"] and why["已经有了"] == 3
+    again = {**j(6, "Data Intern"), "ats": "jazzhr", "url": "https://acme.applytojob.com/apply/jobs/details/x"}  # 换个链接还是投不了的
+    assert w.why_not("Acme", j(7, "Data Intern")) == "已经有了" and boards.Wants(b).why_not("Acme", again) == "已经有了" and boards.Wants(b).why_not("Acme", j(7, "Data Intern")) == ""
     (home / "分类.yaml").write_text("分类: [{名称: 数据, 岗位名关键词: [data]}]\n", encoding="utf-8")
     monkeypatch.setattr(m.find_jobs, "CONFIG", home / "分类.yaml"), monkeypatch.setattr(m.find_jobs, "load_jobs", list), monkeypatch.setattr(m.find_jobs, "pick", lambda *a: {})
     assert m.to_board(b, new) == 2 and m.to_board(b, new) == 0

@@ -214,19 +214,22 @@ class Wants:
         # 判定过的不再要；只因为榜单上发布太久、名称看不出方向没要的，这里按公司页面上的日期和名称再看一次（find_jobs.load_jobs 也是这样）
         self.seen = {i for _, _, i, why in listed if "发布超过" not in (why or "") and not (why or "").startswith("岗位名称不在你的方向")} | {r["id"] for r in self.rows}
         self.seen |= {rules.job_id(w["url"]) for w in find_jobs.read_json(find_jobs.WEB_JOBS, [])}
-        self.names = {rules.same_job_key(r["company"], r["title"]) for r in self.rows if not shut(r)}
+        self.names = {rules.same_job_key(r["company"], r["title"]) for r in self.rows}
+        self.shut = self.names - {rules.same_job_key(r["company"], r["title"]) for r in self.rows if not shut(r)}
         self.most, self.sent = manager.most_per_company(manager.load_plan()), manager.applied(b)
 
     def why_not(self, company: str, j: dict) -> str:
         """不要的原因；要的是空的。"""
         if not wanted(j, self.focus, self.exclude, self.max_age, self.who, company):
             return "不合要求"
-        if rules.job_id(j["url"]) in self.seen or rules.same_job_key(company, j["title"]) in self.names:
+        name = rules.same_job_key(company, j["title"])
+        if rules.job_id(j["url"]) in self.seen or name in self.names and not (name in self.shut and j.get("ats") in manager.CAN_REHEARSE):
             return "已经有了"
         return "这家投满了" if manager.already(self.sent, {"company": company, "url": j["url"], "ats": j.get("ats") or "", "applied_before": 0}) >= self.most else ""
 
     def take(self, company: str, j: dict) -> None:
-        self.seen.add(rules.job_id(j["url"])), self.names.add(rules.same_job_key(company, j["title"]))
+        name = rules.same_job_key(company, j["title"])
+        self.seen.add(rules.job_id(j["url"])), self.names.add(name), self.shut.discard(name)
 
 
 @contextmanager
