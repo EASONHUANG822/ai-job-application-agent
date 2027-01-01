@@ -172,4 +172,8 @@ Optional settings added in this version, described in `config/*.example.yaml`:
 - **A deadline that has passed**: such a job is still tried, after all others, because pages often stay open (`manager.pick`); one whose page turns out to be closed doesn't count towards the three failures in a row that make the line pause (`closed_as_written`).
 - **Oracle and SuccessFactors addresses that refused the program once** aren't queued by the program again; one visit to such an employer rests the whole system for an hour. A job the user names goes through.
 
+- **Taleo's school and major can be boxes to pick from**: they look like plain boxes, but words typed there and not picked from the site's own suggestions send the page back ("is not valid. Please click "Select""). Once the site has said so, `ats_taleo_form.TIDY` turns those two boxes, and no others, into lists (an employer the list doesn't have would become its nearest neighbour). HDR and Lockton still take typed words. Sent the same morning.
+- **The page's words are kept when a job stops at a box to agree to**, so that the user can be asked with the whole text at hand.
+- **Lockheed Martin** takes the program's applications on its SuccessFactors site, not on its eightfold one. Its statement says "If terminated, I agree not to hold any Lockheed Martin company … liable", which waits for the user.
+
 When you fix one of these, add a test in `tests/`, and update this list and "Known issues" in both READMEs.
