@@ -28,6 +28,23 @@ def same(x, y):
     return which(x) == which(y)
 
 
+HALF = " ".join(TEXT.split()[:170]) + " " + OTHER  # 一多半和 TEXT 一样
+
+
+def test_a_portal_rewrote_the_posting():
+    """州政府的招聘门户：公司名写的是门户，启事改写过一段。公司名在标题里，或者在正文里出现过两次，才算。"""
+    its = {"company": "ACME", "title": "ACME Summer Program – Enterprise IT Internship", "jd": TEXT}
+    portal = {"company": "State Jobs", "title": "ACME Summer Program – Enterprise IT Internship", "location": "Austin, Texas", "jd": HALF}
+    assert same(one("x", **its), one("y", **portal))
+    assert not same(one("x", **its), one("y", **portal | {"location": "Boston, MA"}))  # 城市对不上
+    assert not same(one("x", **its), one("y", **portal | {"jd": OTHER}))  # 正文是另一回事
+    assert not same(one("x", **its), one("y", **portal | {"title": "ACME Summer Program – Data Internship"}))
+    plain_title = {"title": "Marketing Internship"}
+    assert same(one("x", **its | plain_title), one("y", **portal | plain_title | {"jd": f"Acme builds. {HALF} Join ACME today"}))
+    assert not same(one("x", **its | plain_title), one("y", **portal | plain_title))  # 正文里没有这家公司
+    assert not same(one("x", **its | plain_title), one("y", **portal | plain_title | {"jd": f"We sell to Acme. {HALF}"}))  # 只提了一次：可能是客户
+
+
 @pytest.mark.parametrize(("x", "y"), [
     ({}, {"title": "Data Intern - Austin, TX (Summer 2027)"}),  # 标题多了城市和季节
     ({"company": "Acme"}, {"company": "Acme Travel Stops"}),  # 公司名写法不同

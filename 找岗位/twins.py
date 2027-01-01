@@ -89,6 +89,7 @@ def groups(rows: list[dict]) -> Callable[[dict], str]:
     """给每个岗位一个代号，代号一样的就是同一个岗位；返回查代号用的函数。算同一个的：
     ① 同公司同标题，除非是 Workday 上两个编号、正文也不像；② 编号一样，公司、网站或标题也对得上；
     ③ 标题去掉季节、地名后一样，城市对得上，正文几乎一样（公司名可以不同）；有一条没正文的，就要公司也一样；
+       正文只有一半多一样的，要标题一字不差，而且一边的公司名写在另一边里：路易斯安那州的招聘门户改写过 GDIT 的启事，差点投重；
     ④ 挂在两个招聘系统上，照 more_boards.other_door 的认法（rules.same_job_key）是同一个，城市、季节也对得上：正文两边写得不一样也算，不然两条都会投出去。"""
     head = {r["id"]: r["id"] for r in rows}
 
@@ -125,7 +126,14 @@ def groups(rows: list[dict]) -> Callable[[dict], str]:
     def one_text(a: dict, b: dict) -> bool:
         if cannot_be(a, b):
             return False
-        return n >= NEARLY_ALL if (n := overlap(a, b)) is not None else bool(core(a)) and name_key(a["company"]) == name_key(b["company"])
+        if (n := overlap(a, b)) is None:
+            return bool(core(a)) and name_key(a["company"]) == name_key(b["company"])
+        return n >= NEARLY_ALL or n >= HALF and bool(core(a)) and by_name(a)[1] == by_name(b)[1] and (names(a, b) or names(b, a))
+
+    def names(a: dict, b: dict) -> bool:
+        """a 的公司名写在 b 的标题里，或者在 b 的正文里出现过两次以上。"""
+        who = plain(a["company"])
+        return len(who) >= 4 and (f" {who} " in f" {plain(b['title'])} " or f" {plain(b['jd'])} ".count(f" {who} ") >= 2)
 
     def one_key(a: dict, b: dict) -> bool:
         return rules.detect_ats(a["url"]) != rules.detect_ats(b["url"]) and not cannot_be(a, b)
