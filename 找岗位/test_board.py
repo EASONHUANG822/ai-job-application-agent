@@ -669,6 +669,22 @@ def test_a_login_page_never_replaces_a_jd_that_was_read(b):
     assert "undergraduates" in b.get(jid)["jd"] and not b.get(jid)["hard"]  # 整篇换了：核对完新的才会被挑去投
 
 
+def test_a_copy_without_the_requirements_never_replaces_the_full_jd(b):
+    """官网一时没读到，改读转载，转载少了“要求”那一段：在等本人定的岗位判成“符合”，自己投出去了。"""
+    duties = "As an intern you will help plan picnics, scavenger hunts and team building programs for corporate clients across the Midwest. Responsibilities: work with planners. " * 3
+    full = duties + "Requirements: daily access to a car. Strong communication skills. Duration of internship: Mid-May through Mid-September, 45 hours per week with nights and weekends."
+    asks = json.dumps({"verdict": "拿不准", "problems": [{"kind": "time", "sure": False, "quote": "Mid-May through Mid-September", "why": "九月才结束"}], "key": "k"}, ensure_ascii=False)
+    jid = job(b, "windycity", board.NEW)
+    b.conn.execute("UPDATE jobs SET jd = ?, hard = ? WHERE id = ?", (full, asks, jid))
+    b.add({**dict(b.get(jid)), "jd": duties})
+    assert b.get(jid)["jd"] == full and b.get(jid)["hard"] == asks
+    b.add({**dict(b.get(jid)), "jd": full.replace("Mid-September", "Mid-August")})  # 公司改了日期：换上新的
+    assert "Mid-August" in b.get(jid)["jd"]
+    b.conn.execute("UPDATE jobs SET jd = ?, hard = ? WHERE id = ?", (duties, PASSED, jid))
+    b.add({**dict(b.get(jid)), "jd": full})  # 反过来，多读到了要求：换上，重新核对
+    assert b.get(jid)["jd"] == full
+
+
 @pytest.mark.parametrize("page", [
     "Language English (US) View Profile " * 60 + "You can't view this job because it's not available at this time. Imprint",
     "Sign in Create Profile Back to Search This job is not available.",

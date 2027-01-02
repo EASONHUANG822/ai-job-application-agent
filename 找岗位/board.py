@@ -65,7 +65,13 @@ def lost(r, new: str) -> bool:
  盖掉了三十几份；没了正文，认不出 ERGO | 某公司 | MEAG 的两个就是投过的那两个，又去投了一次。"""
     kinds = lambda t: len({w.lower() for w in JD_WORDS.findall(t)})  # noqa: E731
     read = r["jd"] and r["hard"] and json.loads(r["hard"])["verdict"] != "没读到正文"  # gate.NOJD；这个文件也单独当网页跑，不读 gate
-    return bool(read) and kinds(new) < kinds(r["jd"]) and shared(r["jd"], new) < 0.3
+    return bool(read) and (kinds(new) < kinds(r["jd"]) and shared(r["jd"], new) < 0.3 or _shrunk(r["jd"], new))
+
+
+def _shrunk(old: str, new: str) -> bool:
+    """新读到的只是原来正文的一部分：几乎每一句原来都有，字少了一成五以上。官网一时没读到，改读公开转载，转载少了“要求”那一段；
+    Windy City Fieldhouse 写着做到九月中、每天要有车，原来在等本人定，少了这几句就判成“符合”，自己投出去了。"""
+    return len(new) < len(old) * 0.85 and shared(new, old) >= 0.9
 
 
 SCHEMA = """
