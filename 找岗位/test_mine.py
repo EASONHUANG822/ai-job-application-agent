@@ -32,14 +32,14 @@ def test_only_jobs_he_can_send_and_the_program_cannot(b, more, listed):  # noqa:
 def test_a_site_that_turned_the_program_away(b, monkeypatch):  # noqa: F811
     """某公司、霍尼韦尔、高盛：拒绝过程序的网址上，没试过的岗位还停在“新找到”，也只有本人能投。别家的 Oracle 程序自己会投。"""
     site = "https://{}.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/job/{}"
-    put(b, "tried", ats="oracle", company="Shutco", url=site.format("shut", 1), status=board.MANUAL, reason="这家网站拒绝程序（403），只能自己投")
-    fresh = put(b, "fresh", ats="oracle", company="Shutco", url=site.format("shut", 2))
-    put(b, "paper", ats="oracle", company="Shutco", url=site.format("shut", 3), reason="没填完，没有提交：必须填推荐人")
+    put(b, "tried", ats="oracle", company="Shutco", title="Data Intern A", url=site.format("shut", 1), status=board.MANUAL, reason="这家网站拒绝程序（403），只能自己投")
+    fresh = put(b, "fresh", ats="oracle", company="Shutco", title="Data Intern B", url=site.format("shut", 2))
+    put(b, "paper", ats="oracle", company="Shutco", title="Data Intern C", url=site.format("shut", 3), reason="没填完，没有提交：必须填推荐人")
     other = put(b, "other", ats="oracle", company="Openco", url=site.format("open", 4))
     monkeypatch.setattr(mine.manager, "doors", lambda _: ({mine.manager.host(b.get(fresh))}, set()))
     shown = [r["id"] for r in mine.rows(b)]
     assert fresh in shown and other not in shown and len(shown) == 2
-    unsure = put(b, "unsure", ats="oracle", company="Shutco", url=site.format("shut", 5), hard=NO)
+    unsure = put(b, "unsure", ats="oracle", company="Shutco", title="Data Intern E", url=site.format("shut", 5), hard=NO)
     assert unsure not in [r["id"] for r in mine.rows(b)]
     plan = mine.manager.load_plan()
     monkeypatch.setattr(mine.manager, "load_plan", lambda: plan | {"拿不准也投的岗位": [unsure]})
