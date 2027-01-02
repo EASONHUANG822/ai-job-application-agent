@@ -1,11 +1,13 @@
 """Taleo Enterprise's application pages, once signed in (ats_taleo.py): six or seven steps, each saved by "Save and Continue". A red star in the label is all that says a box is required."""
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import json
-import os
 import logging
+import mimetypes
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -24,14 +26,15 @@ log = logging.getLogger("jobagent")
 _FILES_JS = r"""() => [...document.querySelectorAll('table.list')].filter((t) => /relevant files/i.test((t.tHead || t).innerText)).flatMap((t) =>
   [...t.querySelectorAll('tbody tr')].map((r) => [...r.cells].slice(0, 3).map((c) => c.innerText.trim())))"""
 # the same list where it can still be changed: every file ever sent to this employer, two check boxes each. Only the asked one of the
-# applicant's own resumes stays ticked; other files are left as they are. Gives back the ids of the boxes that stand wrong
-_TICKS_JS = r"""(want) => {
+# applicant's own resumes stays ticked; other files are left as they are. `own`: the names this resume went up under, whatever they begin with.
+# Gives back the ids of the boxes that stand wrong
+_TICKS_JS = r"""([want, own]) => {
   const rows = [...document.querySelectorAll('table')].filter((t) => !t.querySelector('table') && /relevant files/i.test((t.tHead || t).innerText))
     .flatMap((t) => [...t.querySelectorAll('tr')]).map((r) => ({
       boxes: [...r.querySelectorAll('input[type="checkbox"]')], name: ((r.cells[2] || {}).innerText || '').trim() })).filter((r) => r.boxes.length && r.name);
   const ours = rows.find((r) => r.name.replace(/\.[^.]*$/, '') === want);
   if (!ours) return [];
-  return rows.filter((r) => r === ours || /^resume/i.test(r.name)).flatMap((r) => r.boxes.filter((b) => b.checked !== (r === ours))).map((b) => b.id);
+  return rows.filter((r) => r === ours || /^resume/i.test(r.name) || own.includes(r.name)).flatMap((r) => r.boxes.filter((b) => b.checked !== (r === ours))).map((b) => b.id);
 }"""
 # the bar over the form: every step's name, which one is open, the link to it
 _STEPS_JS = r"""() => [...document.querySelectorAll('ul.datatrain-t li')].map((li) => ({
@@ -55,6 +58,16 @@ _UNTIED_JS = r"""() => {
   return loose.length > 0;
 }"""
 TOO_LONG = re.compile(r'field "([^"]{2,120})" exceeds the maximum length allowed \((\d+)\)')
+# one name is taken six times by one employer, for all its jobs together
+FULL = re.compile(r'(?i)cannot update the file ["“]([^"”]{1,200})["”] because you have already reached the maximum number of updates')
+NO_UPLOAD = re.compile(r"(?i)^\W*(i do not want to upload|no,? thanks)\b")
+_OPEN_BOX = 'input[type="file"]:visible:enabled'
+_IN_BOXES_JS = """() => [...document.querySelectorAll('input[type="file"]')].flatMap((e) => [...e.files].map((f) => f.name))"""
+_ADDS_JS = r"""() => [...document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')].filter((e) => e.getClientRects().length)
+  .map((e) => (e.innerText || e.value || '').trim()).filter((t) => /^add\b/i.test(t) && t.length < 60)"""
+ITS_RESUME = re.compile(r"(?i)\b(resume|résumé|cv)\b")  # "No thanks" is an answer to other questions as well
+SECTIONS = {"education": re.compile(r"(?i)\b(education|schools?|degrees?)\b"), "work experience": re.compile(r"(?i)\b(experience|work history|employment history|employers?)\b")}  # not "Add to My Job Cart" (HDR)
+FILES_STEP, RESUME_STEP = re.compile(r"(?i)attach|files?\b|documents?\b"), re.compile(r"(?i)resume|\bcv\b")
 
 
 class TaleoForm(TidyAdapter):
@@ -175,6 +188,15 @@ class TaleoForm(TidyAdapter):
         super().__init__()
         self._leave: set[str] = set()  # optional boxes whose text the site found too long
         self._opened: list[str] = []  # the steps of the form this visit has been on
+        self._as = ""  # the name this visit gave the resume, when its own isn't taken any more
+        self._chosen = ""  # the name that stood in an upload box when Next was pressed; known to be there once that step is behind
+        self._full: set[str] = set()  # names the site has refused during this visit
+        self._no_upload = False  # the site has this very file: nothing is sent, the step for files ticks it
+        self._mine: set[str] = set()  # the boxes of the upload step that are answered here and not by the planner
+        self._put_at = ""  # the step where this resume lay in an upload box: not up before that step is behind
+        self._was: str | None = None  # what the record said about this job before this visit changed it
+        self._unread = False  # nothing was sent, and this draft never had this resume: has it any schools and jobs?
+        self._adds: set[str] = set()  # "Add Education", "Add Work Experience": the links seen on the way
 
     @staticmethod
     def _steps(page: Page) -> list[dict]:
@@ -206,13 +228,25 @@ class TaleoForm(TidyAdapter):
     def relevant(self, f: dict) -> bool:
         if f["kind"].startswith("checkbox") and re.search(r"(^|— )(Relevant Files|Resume) — \S", f.get("label") or ""):
             return False
+        if self._no_upload and f["kind"] == "file" and f.get("label") in self._mine:
+            return False
         return f.get("label") not in self._leave and super().relevant(f)
+
+    def filled(self, f: dict) -> bool:
+        return f.get("label") in self._mine or super().filled(f)
 
     def save(self, page: Page, ctx) -> None:
         """HDR keeps every resume it was ever sent: the second application there would have gone out with the first one's,
         or with none. A click can draw the list anew, so it is read again after each."""
+        self._adds |= set(page.evaluate(_ADDS_JS))
+        here = self._where(page, ctx)
+        if self._in_a_box(page, ctx):
+            self._chosen = self._as or ctx.resume_pdf.name
+        elif here and here == self._put_at:
+            self._chosen = ""  # the site gave the step back, and nothing lies in its box now
+        called = self._called(page, ctx) if ctx.resume_pdf is not None else ""
         for _ in range(12):
-            wrong = page.evaluate(_TICKS_JS, ctx.resume_pdf.stem) if ctx.resume_pdf is not None else []
+            wrong = page.evaluate(_TICKS_JS, [Path(called).stem, [*self._on_site(page, ctx), ctx.resume_pdf.name]]) if called else []
             if not wrong:
                 return
             page.locator(f'[id="{wrong[0]}"]').first.click(timeout=5000)
@@ -222,8 +256,8 @@ class TaleoForm(TidyAdapter):
     def prepare(self, page: Page, ctx) -> bool:
         """References come as an open, empty entry whose boxes are required: with none demanded the entry is removed. Horton's got the
         applicant's own name and address."""
-        if self._opened and (steps := self._steps(page)):  # noted once the step that took it is behind; without a bar nothing tells where this is
-            self._sent_up(page, ctx, past=not any(x["here"] and re.search(r"(?i)resume|\bcv\b", x["name"]) for x in steps))
+        if self._opened and self._steps(page):  # noted once the step that took it is behind; without a bar nothing tells where this is
+            self._sent_up(page, ctx, past=self._behind(page, ctx))
         gone = page.locator('a[id$="cmdRemoveReference"]:visible')
         if gone.count():
             if WANTS_PEOPLE.search(" ".join(page.locator("body").inner_text(timeout=5000).split())):
@@ -238,6 +272,22 @@ class TaleoForm(TidyAdapter):
         if self._no_certificate(page, ctx):
             return True
         return super().prepare(page, ctx)
+
+    def _in_a_box(self, page: Page, ctx) -> bool:
+        return getattr(ctx, "resume_pdf", None) is not None and (self._as or ctx.resume_pdf.name) in page.evaluate(_IN_BOXES_JS)
+
+    def _where(self, page: Page, ctx) -> str:
+        """The step that is open, noted when this resume lies in one of its boxes."""
+        here = next((x["name"] for x in self._steps(page) if x["here"]), "")
+        if here and self._in_a_box(page, ctx):
+            self._put_at = here
+        return here
+
+    def _behind(self, page: Page, ctx) -> bool:
+        """Whether the step that takes the resume is done. Not while that step is open: "could not be uploaded" would leave the older file of that
+        name there, noted as this one, and the next visit would tick it."""
+        here = self._where(page, ctx)
+        return not (here and here == self._put_at) and not RESUME_STEP.search(here)
 
     def _no_certificate(self, page: Page, ctx) -> bool:
         """"Certification 1" stands open and empty on a step of its own, no star on it. The resume has no
@@ -320,9 +370,16 @@ class TaleoForm(TidyAdapter):
 
     def check_before_submit(self, page: Page, ctx) -> list[str]:
         """The review page lists the files. A draft opens again after its first step, so the upload may have been an earlier visit's."""
-        want = ctx.resume_pdf.stem if ctx.resume_pdf is not None else ""
-        said = super().check_before_submit(page, ctx)  # first: the file added to ctx.qa below is nothing anybody has read
         steps = self._steps(page)
+        if steps and ctx.resume_pdf is not None and self._chosen:  # it went up in the last step before this one, and no box in between asked prepare()
+            self._sent_up(page, ctx, past=self._behind(page, ctx))
+        want = Path(called := self._called(page, ctx)).stem if ctx.resume_pdf is not None else ""
+        there = self._on_site(page, ctx).get(ctx.resume_pdf.name, {}).get("sha") if want else None
+        said = super().check_before_submit(page, ctx)  # first: the file added to ctx.qa below is nothing anybody has read
+        if self._unread and not (unread := self._not_read(page, ctx)):
+            self._unread = False
+        elif self._unread:
+            said += unread
         if not steps:  # an employer whose pages are built differently: then nothing tells whether the draft opened on its last page
             said.append("提交页上看不到步骤条，没法确认前面每一步这一次都看过")
         elif unread := [s["name"] for s in steps if not s["here"] and s["name"] not in self._opened]:
@@ -336,49 +393,187 @@ class TaleoForm(TidyAdapter):
                 ctx.qa.append({"label": "Resume Upload（上一次来的时候传的）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
         elif want not in [Path(n).stem for n in on]:
             said.append(f"提交页列出的附件里没有这次的简历（{'、'.join(on)[:120] or '一个都没有'}）")
+            if self._no_upload and called not in [r[2] for r in rows]:  # the record was wrong, or somebody deleted the file there: it goes up at the next visit
+                self._note(lambda known: (known.pop(f"{urlsplit(page.url).hostname} {ctx.row['id']}", None), known.setdefault(
+                    f"{urlsplit(page.url).hostname} files", {}).update({called: {**self._on_site(page, ctx).get(called, {}), "sha": ""}})))
         elif not any(q["kind"] == "file" and q["value"] == "resume" and not q.get("error") for q in ctx.qa):
             ctx.qa.append({"label": "Relevant Files（草稿里已经有的文件）", "kind": "file", "value": "resume", "basis": "kept", "error": None, "nth": 0})
-        others = [n for n in on if re.match(r"(?i)resume", n) and Path(n).stem != want]
+        if want and there is not None and called == ctx.resume_pdf.name and there != self._sha(ctx) and not getattr(ctx, "letter_inside", False):
+            said.append(f"网站上的 {called} 是改过以前的旧简历，这次的没有传上去" if there else f"说不准网站上的 {called} 是不是这一份，这次的没有传上去")
+        if want and called != ctx.resume_pdf.name:  # the record keeps the file's own name; whoever checks the form finds the other one on the page
+            for q in ctx.qa:
+                if q["kind"] == "file" and q["value"] == "resume" and not q.get("error") and called not in q["label"]:
+                    q["label"] += f"（网站上的名字：{called}）"
+        mine = {ctx.resume_pdf.name, *self._on_site(page, ctx)} if want else set()
+        others = [n for n in on if (re.match(r"(?i)resume", n) or n in mine) and Path(n).stem != want]
         return said + [f"还挂着另一份简历：{n}" for n in others]
+
+    def _not_read(self, page: Page, ctx) -> list[str]:
+        """The site reads schools and jobs out of the file it is sent. This time none was sent, for a draft that never had it: whether the site brings
+        them along from the last application nobody has seen yet. Every one of them has to be there, or
+        the person is asked. A form that has no such section is as it always was (HDR)."""
+        from ..resume import structured
+        data, out = structured(ctx.row["resume"]) or {}, []
+        said = forms.norm(page.locator("body").inner_text(timeout=5000))
+        asked = [*(s["name"] for s in self._steps(page)), *self._adds]
+        for where, key, name, title, box in (("education", "education", "school", "学历", "school|university|college|institution"),
+                                             ("work experience", "experience", "company", "工作经历", r"employer|company|organi[sz]ation")):
+            # the company's box is only called "Employer", Trinity's for the school "Name of School"
+            shown = {str(f.get("value") or "").strip() for f in ctx.seen if re.match(rf"(?i)({where} \d+ — )?(name of )?(the )?({box})\b", f.get("label") or "")} - {""}
+            rows = any(re.match(rf"(?i){where} \d+ — ", f.get("label") or "") for f in ctx.seen)
+            if not rows and not any(SECTIONS[where].search(x) for x in asked):
+                continue
+            there = lambda x: any(forms.best_option(x, [v], fuzzy=False) or key == "education" and forms.same_school(x, [v]) for v in shown) or forms.norm(x) in said  # noqa: E731
+            missing = [x for e in data.get(key) or [] if (x := re.split(r"\s+[—-]\s+", e.get(name) or "")[0] if key == "experience" else e.get(name) or "") and not there(x)]
+            if key == "education":
+                missing = missing[sum(forms.is_unlisted_school(v) for v in shown):]  # "Other": the school isn't in this employer's list
+            if missing:
+                out.append(f"这次没有传简历，网站也就没有读它：{title}里没有 {'、'.join(missing)}，请手动投")
+        return out
 
     @staticmethod
     def _takes_one_file_only(page: Page, steps: list[dict]) -> bool:
         """Lockton takes the resume in its very first step, "Resume Upload", and has neither a step for files nor a list of them on
         the review page. That step is gone from the bar once it is done."""
-        return bool(steps) and not any(re.search(r"(?i)attach|files?\b|documents?\b", s["name"]) for s in steps) and not re.search(
+        return bool(steps) and not any(FILES_STEP.search(s["name"]) for s in steps) and not re.search(
             r"(?i)relevant files|\battach(ed|ments?)\b", page.locator("body").inner_text(timeout=5000))
 
     @staticmethod
     def _this(ctx) -> str:
         """The resume's name and its content: a corrected one keeps its name, and the draft would still hold the old one."""
+        return f"{ctx.resume_pdf.stem} {TaleoForm._sha(ctx)}".strip()
+
+    @staticmethod
+    def _sha(ctx) -> str:
         try:
-            return f"{ctx.resume_pdf.stem} {hashlib.sha256(ctx.resume_pdf.read_bytes()).hexdigest()[:16]}"
+            return hashlib.sha256(ctx.resume_pdf.read_bytes()).hexdigest()[:16]
         except OSError:
-            return ctx.resume_pdf.stem
+            return ""
+
+    @staticmethod
+    def _noted() -> dict:
+        try:
+            known = json.loads((config.DATA_DIR / "taleo_resumes.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        sound = lambda k, v: isinstance(v, dict) and all(isinstance(f, dict) for f in v.values()) if k.endswith(" files") else isinstance(v, str)  # noqa: E731
+        return {k: v for k, v in known.items() if sound(k, v)} if isinstance(known, dict) else {}
+
+    @classmethod
+    def _note(cls, change) -> dict:
+        """The record after `change` was made to it; several applications run at once."""
+        path = config.DATA_DIR / "taleo_resumes.json"
+        with path.with_suffix(".lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            known = cls._noted()
+            change(known)
+            part = path.with_suffix(f".{os.getpid()}.tmp")
+            part.write_text(json.dumps(known, ensure_ascii=False, indent=0), encoding="utf-8")
+            part.replace(path)
+        return known
+
+    def _on_site(self, page: Page, ctx) -> dict[str, dict]:
+        """What this employer's site has under each name: the content that went up last ("sha"), and whether it takes that name again ("full")."""
+        known, host, own = self._noted(), urlsplit(page.url).hostname, ctx.resume_pdf
+        files = {n: dict(f) for n, f in (known.get(f"{host} files") or {}).items()}
+        if "sha" not in files.get(own.name, {}):  # sent before names were noted: every job's upload there has to say the same
+            said = {v.rpartition(" ")[2] for k, v in known.items() if k.startswith(f"{host} ") and isinstance(v, str) and v.rpartition(" ")[0] == own.stem}
+            if len(said) == 1:
+                files.setdefault(own.name, {})["sha"] = said.pop()
+        return files
+
+    def _held(self, page: Page, ctx) -> str:
+        """The name under which the site has this very resume, word for word; "" when that isn't certain."""
+        files, this = self._on_site(page, ctx), self._sha(ctx)
+        return next((n for n in (ctx.resume_pdf.name, *files) if this and files.get(n, {}).get("sha") == this), "")
+
+    def _called(self, page: Page, ctx) -> str:
+        return self._as or self._held(page, ctx) or ctx.resume_pdf.name
+
+    def once_is_enough(self, page: Page, snap: Snapshot, ctx) -> bool:
+        """"You cannot update the file … A file can be updated a maximum of 5 times": every visit to every job
+        there had sent the resume anew, and the seventh time both jobs still open stood at their first step for good. The site keeps the file
+        for all its jobs, and a draft keeps the schools and jobs read from it. So where files have a step of their own, which ticks this one by its
+        name (save(), check_before_submit()), it isn't sent again for a draft that has had it, nor once the name is used up. What the site has under
+        that name must be this very file; otherwise, and where that first step is the only place for a resume, it goes up under another name."""
+        if getattr(ctx, "resume_pdf", None) is None or getattr(ctx, "letter_inside", False):
+            return False
+        own, sending = ctx.resume_pdf.name, self._as or ctx.resume_pdf.name
+        said = {m.strip() for m in FULL.findall(" ".join(" ".join([*snap.errors, snap.text]).split()))}
+        refused = sending in said and sending not in self._full
+        ask = next((f for f in snap.fields if f["kind"] == "radio" and any(NO_UPLOAD.match(o) for o in f.get("options") or [])
+                    and ITS_RESUME.search(" ".join([f.get("label") or "", *f["options"]]))), None)
+        if not refused and (ask is None or self._as or self._no_upload):
+            return False
+        if refused:
+            self._full.add(sending)
+            self._chosen, self._no_upload = "", False
+            if self._was is not None:  # noted during this visit, for the very upload that is refused now
+                key, was, self._was = f"{urlsplit(page.url).hostname} {ctx.row['id']}", self._was, None
+                self._note(lambda known: known.update({key: was}) if was else known.pop(key, None))
+            had = self._on_site(page, ctx).get(sending, {}).get("sha", "")
+            self._note(lambda known: known.setdefault(f"{urlsplit(page.url).hostname} files", {}).update({sending: {"sha": had, "full": True}}))
+            for q in ctx.qa:  # or it would pass for sent
+                if q["kind"] == "file" and q["value"] == "resume" and not q.get("error") and q.get("basis") != "kept":
+                    q.update(kind="note", value=f"（网站没有收：{sending} 这个名字传满次数了）")
+        files, held = self._on_site(page, ctx), self._held(page, ctx)
+        used_up = files.get(own, {}).get("full", False)
+        a_step_for_files = any(FILES_STEP.search(s["name"]) for s in self._steps(page))
+        had_it = self._noted().get(f"{urlsplit(page.url).hostname} {ctx.row['id']}") == self._this(ctx)
+        if ask is not None and held and a_step_for_files and (used_up or had_it):
+            self._answer_upload(page, ctx, ask, want=False)
+            self._as, self._no_upload, self._unread = "", True, not had_it
+            said = f"网站上已经有这份简历（{held}），没有再传一次，到附件那一步勾上它"
+            ctx.seen.append({"label": "Resume Upload", "kind": "note", "value": f"（{said}）", "nth": 0, "required": False, "note": "", "options": []})  # the last check reads "I do not want to upload a resume"
+            log.info("   %s", said)
+            return True
+        if not used_up:
+            return False
+        new = [f for n, f in files.items() if re.fullmatch(rf"{re.escape(ctx.resume_pdf.stem)}_\d+{re.escape(ctx.resume_pdf.suffix)}", n)]
+        if sum(bool(f.get("full")) and not f.get("sha") for f in new) > 1:  # refused the first time already: then it isn't the name
+            raise Blocked(f"{own} 这个名字在这家传满次数了，换了两个名字也不收，请手动投")
+        name = next(n for i in range(2, 100) if not files.get(n := f"{ctx.resume_pdf.stem}_{i}{ctx.resume_pdf.suffix}", {}).get("full"))
+        if ask is not None:
+            self._answer_upload(page, ctx, ask, want=True)
+        box = page.locator(_OPEN_BOX)
+        if box.count() != 1:
+            raise Blocked(f"{own} 这个名字在这家传满次数了，换个名字也找不到上传的格子，请手动投")
+        box.set_input_files({"name": name, "mimeType": mimetypes.guess_type(name)[0] or "application/octet-stream", "buffer": ctx.resume_pdf.read_bytes()}, timeout=15000)
+        self._as, label = name, next((f["label"] for f in forms.snapshot(page, self.root).fields if f["kind"] == "file"), "Resume Upload")
+        self._mine.add(label)
+        ctx.qa.append({"label": label, "kind": "file", "value": "resume", "basis": "resume", "error": None, "nth": 0})
+        log.info("   %s 这个名字在这家传满次数了，同一份简历改名 %s 上传", own, name)
+        return True
+
+    def _answer_upload(self, page: Page, ctx, ask: dict, want: bool) -> None:
+        """Upload a resume or not. Both boxes of that question are then out of the planner's hands: it would choose the file once more."""
+        option = next((o for o in ask["options"] if (re.search(r"(?i)upload|\bfile\b", o) and not NO_UPLOAD.match(o) if want else NO_UPLOAD.match(o))), None)
+        if option is None or (err := forms.fill_field(page, ask, option, lambda v: None)):
+            raise Blocked(f"第一步的“传不传简历”选不上（{option or '没有这一项'}），请手动投")
+        settle(page, 1500)
+        with contextlib.suppress(PlaywrightError):  # the click sends the page off, and the box is grey until the new one is there
+            page.locator(_OPEN_BOX).first.wait_for(state="visible" if want else "hidden", timeout=10000 if want else 5000)
+        self._mine |= {ask["label"], *(f["label"] for f in forms.snapshot(page, self.root).fields
+                                       if f["kind"] == "file" and f["label"] and not re.search(r"(?i)letter|transcript|certificat", f["label"]))}
+        ctx.qa.append({"label": ask["label"], "kind": ask["kind"], "value": option, "basis": "resume", "error": None, "nth": ask.get("nth", 0)})
 
     def _sent_up(self, page: Page, ctx, past: bool = True) -> str:
         """The resume that went up for this job, this time or on an earlier visit: a draft opens behind the step that took it. `past`: that
         step is done. Before that, one just chosen only crosses off another one noted earlier: nobody knows yet which of them the site keeps."""
-        path, key = config.DATA_DIR / "taleo_resumes.json", f"{urlsplit(page.url).hostname} {ctx.row['id']}"
-
-        def noted() -> dict:
-            try:
-                return json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return {}
-        known = noted()
+        host, known = urlsplit(page.url).hostname, self._noted()
+        key = f"{host} {ctx.row['id']}"
+        if past and (name := self._chosen):
+            self._chosen = ""
+            # with this job's letter behind it, it has the resume's own name all the same: nothing for another job
+            known = self._note(lambda k: k.setdefault(f"{host} files", {}).update({name: {"sha": "" if getattr(ctx, "letter_inside", False) else self._sha(ctx)}}))
         if getattr(ctx, "resume_pdf", None) is not None and any(q["kind"] == "file" and q["value"] == "resume" and not q.get("error") and q.get("basis") != "kept" for q in getattr(ctx, "qa", ())):
-            if (this := self._this(ctx)) != known.get(key) and (past or key in known):
-                with path.with_suffix(".lock").open("w") as lock:  # several applications run at once
-                    fcntl.flock(lock, fcntl.LOCK_EX)
-                    known = noted()
-                    if past:
-                        known[key] = this
-                    else:
-                        known.pop(key, None)
-                    part = path.with_suffix(f".{os.getpid()}.tmp")
-                    part.write_text(json.dumps(known, ensure_ascii=False, indent=0), encoding="utf-8")
-                    part.replace(path)
+            files = self._on_site(page, ctx)
+            # a file of that name in the list of a later step passes for sent; when it is known to be an older one, it wasn't
+            old = files.get(ctx.resume_pdf.name, {}).get("sha") and not self._held(page, ctx) and any(FILES_STEP.search(s["name"]) for s in self._steps(page))
+            if (this := self._this(ctx)) != known.get(key) and (past and not old and not self._unread or key in known):
+                if self._was is None:
+                    self._was = known.get(key, "")
+                known = self._note(lambda k: k.update({key: this}) if past and not old and not self._unread else k.pop(key, None))
         return known.get(key, "")
 
     def too_long(self, page: Page, snap: Snapshot) -> bool:
