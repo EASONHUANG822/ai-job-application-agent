@@ -74,6 +74,12 @@ def test_an_eightfold_job_on_the_employers_own_address_is_marked():
     assert got == [urls[0] + "?ats=eightfold", urls[1]] and {rules.detect_ats(u) for u in got} == {"eightfold"}
 
 
+def test_isolved_hire_is_applicantpro():
+    """同一套系统换了个名字，数据集里单独一个文件，原来没读。"""
+    url = "https://acme.isolvedhire.com/jobs/1910312"
+    assert "isolved_hire" in d.SYSTEMS and d.posting("isolved_hire", row(url=url), "2026-12-23")["ats"] == "applicantpro" == rules.detect_ats(url)
+
+
 def test_no_employer_gets_more_than_its_share_and_2027_goes_first():
     new = [{"company": "Acme, Inc.", "title": t, "url": f"https://x.example/{t}"} for t in ("A Intern", "B Intern", "C Intern 2027")]
     had = [{"company": "Acme", "url": "https://x.example/0", "status": s, "ats": "workday"} for s in (board.DONE, board.DROPPED)]
