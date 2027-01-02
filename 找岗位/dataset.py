@@ -32,8 +32,9 @@ import sponsor
 from jobagent import jd, rules
 
 DATA = "https://storage.stapply.ai/jobs/v1/{}/jobs.parquet"
-SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "applicantpro", "clearcompany", "eightfold", "bamboohr", "jazzhr", "dayforce", "taleo", "crelate", "greenhouse", "ashby")  # 程序会投的，其中三个最后要本人点一下（together.CLICK）
+SYSTEMS = ("workday", "successfactors", "oracle", "avature", "paylocity", "breezy", "paycor", "cornerstone", "pinpoint", "teamtailor", "applicantpro", "isolved_hire", "clearcompany", "eightfold", "bamboohr", "jazzhr", "dayforce", "taleo", "crelate", "greenhouse", "ashby")  # 程序会投的，其中三个最后要本人点一下（together.CLICK）
 FILE = {"taleo": "taleo_enterprise"}  # 数据集里的文件名不一样的；它叫 taleo 的那份是 Taleo Business Edition，另一个系统
+SAME_AS = {"isolved_hire": "applicantpro"}  # 同一套招聘系统换了个名字，数据集里单独一个文件：3.2 万个岗位，第一次读多出 10 个能自动投的
 SHELL = "talentbrew"  # Radancy 做的公司官网，只是外壳：只拿网址（fronts.py 要），不当成岗位
 LISTED = ("workday", "greenhouse", "ashby")  # 招聘页名单.json 里收的系统
 PARTIAL = ("cornerstone",)  # 数据集里的正文只有半截，“只收本科生”“要美国公民”常常不在里面
@@ -82,7 +83,7 @@ def posting(system: str, row: dict, oldest: str, homes: frozenset | set = frozen
     unmarked = system == "teamtailor" and not re.search(r"(?i)^https?://[^/?#]*\bteamtailor\.com(?=[/?#]|$)|[?&]ats=teamtailor\b", url)  # 网址的样子认得出也照旧加：不加，同一个岗位换了编号，会再进来一次
     if unmarked or system in ("teamtailor", "eightfold") and rules.detect_ats(url) != system:  # 挂在公司自己的网址上（careers.robot.com/jobs/619654-…、www.careers.teva/careers/job/…），光看网址认不出是哪种系统
         url += ("&" if "?" in url else "?") + f"ats={system}"
-    return {"ats": system, "company": _ENTRY.sub("", (row["company"] or "").strip()), "title": title, "url": url, "location": place, "posted": str(row["posted_at"] or ""), "us": True,
+    return {"ats": SAME_AS.get(system, system), "company": _ENTRY.sub("", (row["company"] or "").strip()), "title": title, "url": url, "location": place, "posted": str(row["posted_at"] or ""), "us": True,
             "from": f"公开职位数据集 stapply（{date.today()}）", "text": row["description"] or ""} | ({} if by_name else {"intern": True})
 
 
