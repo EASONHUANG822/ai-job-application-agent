@@ -41,7 +41,7 @@ NEW, QUEUED, APPLYING, DONE, UNSURE, FAILED, MANUAL, BY_HAND, DROPPED, CLOSED = 
     "新找到", "待投", "投递中", "投递成功", "没确认", "没投成", "需手动投", "已手动投", "不投", "已关闭")
 # 本人能做的改动：现在的状态 → {改成: 按钮上的字}
 USER_MOVES = {
-    NEW: {QUEUED: "要投", DROPPED: "不投"},
+    NEW: {QUEUED: "要投", BY_HAND: "我自己投了", DROPPED: "不投"},  # 中间那个只在 /mine 上有：程序投不了的，投完点一下
     QUEUED: {NEW: "先不投"},
     UNSURE: {DONE: "确认投成功了", QUEUED: "没投成，再投一次"},
     FAILED: {QUEUED: "再投一次", BY_HAND: "我自己投了", DROPPED: "不投"},
@@ -347,8 +347,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._live(team.data, "team.html")
         if self.path == "/sent" or self.path.startswith(("/sent/", "/sent.")):  # 已投的岗位（sent.py），只读
             return self._sent()
+        if self.path == "/mine":  # 程序投不了、要本人自己投的（mine.py）
+            return self._send((HERE / "mine.html").read_text(encoding="utf-8").replace("__TOKEN__", self.token), "text/html")
         with closing(Board()) as b:
-            if self.path == "/":
+            if self.path == "/mine/data":
+                import mine
+                self._send(json.dumps(mine.rows(b), ensure_ascii=False))
+            elif self.path == "/":
                 self._send((HERE / "board.html").read_text(encoding="utf-8").replace("__TOKEN__", self.token), "text/html")
             elif self.path == "/rows":
                 self._send(json.dumps({"statuses": STATUSES, "rows": page_rows(b), "ammo": b.ammo(), "low": low_water()}, ensure_ascii=False))

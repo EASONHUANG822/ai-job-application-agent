@@ -1,0 +1,38 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>要你自己投的岗位</title><style>
+:root{color-scheme:light dark;--bg:#f6f7f8;--card:#fff;--fg:#1c1f23;--dim:#5d6670;--line:#dfe3e7;--acc:#0b5cad;--on:#fff;--good:#1b7a3d;--bad:#b3261e;--warn:#8a5300}
+@media(prefers-color-scheme:dark){:root{--bg:#16181b;--card:#1e2125;--fg:#e8eaed;--dim:#a0a8b1;--line:#33383e;--acc:#7db8f5;--on:#10233a;--good:#79cf96;--bad:#f2978f;--warn:#e5b567}}
+*{box-sizing:border-box}body{margin:0 auto;max-width:900px;padding:16px 14px 60px;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,"PingFang SC",sans-serif;overflow-wrap:anywhere}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:6px 14px;flex-wrap:wrap}h1{font-size:21px;margin:0}p{margin:0}
+.d{color:var(--dim);font-size:13.5px}a{color:var(--acc)}.bar{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 8px}
+button,input,.go{font:inherit;font-size:14px;padding:5px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:inherit}
+input{flex:1 1 220px;min-width:0}button{cursor:pointer;white-space:nowrap}button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}button:disabled{opacity:.5}
+.go{background:var(--acc);border-color:var(--acc);color:var(--on);text-decoration:none;white-space:nowrap}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.job{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 13px;margin-bottom:6px}
+.co{font-weight:600}.acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.tag{font-size:13px;font-weight:600}.good{color:var(--good)}.warn{color:var(--warn)}
+#undo{position:sticky;bottom:12px;display:none;justify-content:space-between;align-items:center;gap:12px;background:var(--fg);color:var(--bg);border-radius:10px;padding:8px 13px;margin-top:10px}#undo.on{display:flex}#undo button{background:transparent;border-color:currentColor}
+@media(max-width:600px){.job{grid-template-columns:1fr}.acts{justify-content:flex-start}}
+</style></head><body><header><h1>要你自己投的岗位</h1><span class="d"><a href="/room">作战室</a> · <a href="/sent">已投的岗位</a></span></header>
+<p class="d">这些网站不让程序投，条件都核对过，你符合。点“去投”打开官网，投完回来点“我投了”。</p>
+<div class="bar" id="tabs" role="group" aria-label="看哪些"></div><div class="bar"><input id="q" type="search" placeholder="搜公司、岗位、地点" aria-label="搜公司、岗位、地点"></div>
+<p class="d" id="msg" role="status">正在读……</p><main id="list"></main><div class="bar" id="more"></div><div id="undo" role="status"><span></span></div><script>
+const T="__TOKEN__",$=id=>document.getElementById(id),el=(t,c,...kids)=>{const e=document.createElement(t);if(c)e.className=c;kids.flat().forEach(k=>k!=null&&k!==""&&e.append(k));return e};
+const DATA=["数据分析与数据科学","AI 与机器学习"],MONEY=["量化","风险与信贷","金融与财务"],BIZ=["商业分析","产品"];
+const soon=r=>{if(!r.deadline)return false;const d=new Date();d.setDate(d.getDate()+14);return r.deadline<=d.toLocaleDateString("sv")};
+const TABS={all:["全部",()=>true],soon:["两周内截止",soon],data:["数据、AI",r=>DATA.includes(r.category)],money:["金融、量化",r=>MONEY.includes(r.category)],biz:["商业分析、产品",r=>BIZ.includes(r.category)],other:["其他",r=>![...DATA,...MONEY,...BIZ].includes(r.category)]};
+const SPON={A:"常给留学生办担保",B:"办过不少担保",C:"办过担保",D:"很少办担保",E:"不办担保"};
+let rows=[],tab="all",shown=20,last="",busy=false;
+async function move(r,to,said){if(busy)return;busy=true;const x=await fetch("/move",{method:"POST",headers:{"Content-Type":"application/json","X-Token":T},body:JSON.stringify({ids:[r.id],to})}).catch(()=>null);busy=false;
+const u=$("undo");u.className="on";u.firstChild.textContent=x&&x.ok?`${r.company}：${said}`:"没记下来，刷新页面再点一次。";last="";await load()}
+function card(r){const go=el("a","go","去投");go.href=/^https?:/.test(r.url)?r.url:"#";go.target="_blank";go.rel="noopener noreferrer";go.setAttribute("aria-label",`去投 ${r.company} ${r.title}`);
+const did=el("button","","我投了"),no=el("button","","不投");did.onclick=()=>{did.disabled=true;move(r,"已手动投","记成你自己投了")};no.onclick=()=>{no.disabled=true;move(r,"不投","不投了")};
+return el("div","job",el("div","",el("div","co",r.company),el("div","",r.title),el("div","d",[r.location,r.system,r.resume&&`用“${r.resume}”简历`].filter(Boolean).join(" · ")),
+el("div","",SPON[r.sponsor]&&el("span","tag "+("AB".includes(r.sponsor)?"good":"d"),SPON[r.sponsor]),r.deadline?el("span","tag "+(soon(r)?"warn":"d"),`${SPON[r.sponsor]?"　":""}${r.deadline} 截止`):null)),el("div","acts",go,did,no))}
+function draw(){const q=$("q").value.trim().toLowerCase();
+$("tabs").replaceChildren(...Object.keys(TABS).map(k=>{const b=el("button","",`${TABS[k][0]} ${rows.filter(TABS[k][1]).length}`);b.setAttribute("aria-pressed",k===tab);b.onclick=()=>{tab=k;shown=20;draw()};return b}));
+const hit=rows.filter(r=>TABS[tab][1](r)&&(!q||(r.company+" "+r.title+" "+r.location).toLowerCase().includes(q)));
+$("list").replaceChildren(...hit.slice(0,shown).map(card));$("msg").textContent=hit.length?`共 ${hit.length} 个，最值得先投的在最前面。`:"没有符合的。";
+const m=el("button","","再看 20 个");m.onclick=()=>{shown+=20;draw()};$("more").replaceChildren(...hit.length>shown?[m]:[])}
+async function load(){if(busy)return;try{const x=await(await fetch("/mine/data")).text();if(x===last)return;last=x;rows=JSON.parse(x);draw()}catch{$("msg").textContent="没连上，过一会儿自己会再试。"}}
+$("q").oninput=()=>{shown=20;draw()};load();setInterval(load,15000);
+</script></body></html>
