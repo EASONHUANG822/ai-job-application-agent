@@ -37,7 +37,8 @@ class Employer:
         self.words_on_signin = ""
         self.inactive, self.resent = False, 0  # the account's activation link hasn't been opened
         self.refuse = ""  # what the registration page answers instead of making the account
-        self.forgets = False  # which job it was about: after signing in it shows the search
+        self.forgets = False  # which job it was about: after signing in it shows the search, or the address given here
+        self.lists, self.drops = 0, False  # visits to the employer's own list of jobs, and whether one is signed out there
 
     def signin(self):
         jump = "onblur=\"document.getElementById('need').style.height='60px'\"" if self.jump else ""
@@ -75,6 +76,9 @@ class Employer:
         show = lambda body: route.fulfill(content_type="text/html; charset=utf-8", body=f"<body>{body}</body>")  # noqa: E731
         # not a 302: Playwright doesn't route where a redirect leads, so it would go out to the real site
         go = lambda to: show(f'<script>location.replace("{to}")</script>')  # noqa: E731
+        if u.hostname == "jobs.acme.example" and u.path == "/search/":
+            self.lists, self.user = self.lists + 1, "" if self.drops else self.user
+            return show('<title>All jobs</title><input aria-label="Search by keyword"><a href="/job/2">Another job</a>')
         if u.hostname == "jobs.acme.example":
             return show(f'<input aria-label="Search by keyword"><h1>Intern</h1><a href="{SF}">Apply now »</a>')
         if u.hostname == "www.google.com":
@@ -83,7 +87,7 @@ class Employer:
             return route.abort()
         if u.path == "/search":
             return show("<title>Career Opportunities</title><h2>Search for Openings</h2><label for=k>Keywords</label><input id=k><button>Search</button>")
-        after = SF if not self.forgets else "https://career5.successfactors.eu/search?career_ns=job_listing_summary"
+        after = SF if not self.forgets else self.forgets if isinstance(self.forgets, str) else "https://career5.successfactors.eu/search?career_ns=job_listing_summary"
         if data:
             self.seen.append((u.path, data))
             if self.slow:
@@ -613,6 +617,23 @@ def test_a_site_that_forgets_the_job_while_signing_in_is_led_back_to_it(page, ac
         acme.users[MAIL] = SECRET
     go(page, job())
     assert acme.user == MAIL and page.url == SF and page.title().endswith("Intern (1)") and acme.applied == 0
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_an_employer_s_own_list_of_jobs_after_signing_in_leads_back_to_the_job(page, acme, known):
+    """Belden: the account was made, careers.belden.com/search/?q= came up, and "no next or submit button" was the end."""
+    acme.forgets = "https://jobs.acme.example/search/?q="
+    if known:
+        acme.users[MAIL] = SECRET
+    go(page, job())
+    assert acme.user == MAIL and page.url == SF and page.title().endswith("Intern (1)") and (acme.lists, acme.applied) == (1, 0)
+
+
+def test_the_job_is_opened_again_only_once(page, acme):
+    acme.forgets, acme.drops = "https://jobs.acme.example/search/?q=", True  # the account is made, signed out at once, and the next sign-in ends there too
+    with pytest.raises(Failed, match="两次把人带回公司自己的岗位列表"):
+        go(page, job())
+    assert acme.lists == 2 and acme.applied == 0
 
 
 HEADER = '''<form><a href="#top" id=head>Sign In</a><label for=u>Email</label><input id=u name=username><label for=p>%s</label><input id=p type=password name=pw>

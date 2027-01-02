@@ -23,6 +23,18 @@ def test_the_shape_counts_only_where_nothing_else_tells(url, ats):
     assert detect_ats(url) == ats
 
 
+@pytest.mark.parametrize("host", ["wellfound.com", "www.wellfound.com", "angel.co", "builtin.com", "www.builtinnyc.com", "www.builtinchicago.org", "himalayas.app", "remoteok.com", "remoteok.io",
+                                  "weworkremotely.com", "www.simplyhired.com", "www.ziprecruiter.com", "www.ziprecruiter.co.uk", "www.glassdoor.com", "www.glassdoor.co.uk", "uk.indeed.com", "www.linkedin.com"])
+def test_a_board_with_the_same_shape_is_no_employer(host):
+    """13 postings of wellfound.com counted as Teamtailor, and two of them were tried."""
+    assert detect_ats(f"https://{host}/jobs/5147924-software-engineer-intern") == "other"
+
+
+@pytest.mark.parametrize("host", ["careers.angel.com", "jobs.mywellfound.com", "careers.indeedflex.com", "indeed.acme.com", "careers.linkedin-partners.com", "careers.himalayas-foods.com"])
+def test_an_employer_with_a_name_like_a_boards_is_one(host):
+    assert detect_ats(f"https://{host}/jobs/619654-analyst-intern") == "teamtailor"
+
+
 def test_an_error_in_between_is_still_no(leave_out, quick, monkeypatch, caplog):  # noqa: F811
     real, n = forms._mark_options, []
 

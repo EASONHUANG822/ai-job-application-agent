@@ -2401,21 +2401,26 @@ def _upload_tile(page: Page, icon, path: Path) -> str | None:
 
 def _upload_by_link(page: Page, link, path: Path) -> str | None:
     """SuccessFactors' older form: the dialog has a button of its own that sends the file, says "File is
-    uploaded successfully" and closes. The form then says "<name>'s Resume (pdf)", whatever the file is called."""
-    box = link.locator('xpath=ancestor::*[starts-with(@id, "upload")][1]').get_attribute("id", timeout=5000)
+    uploaded successfully" and closes. The form then says "<name>'s Resume (pdf)", whatever the file is called.
+    On the profile before it all of this gets new ids once the site has read the file, and a new profile opens with the window up."""
+    profile = link.evaluate("e => e.closest('.candProfileUpperRight') ? (e.getAttribute('aria-label') || e.innerText).trim() : ''", timeout=5000)
+    what = re.sub(r"(?i)^(upload|update|click here to attach your)\s+", "", profile)
+    box = f'.candProfileUpperRight .candidate_summary:has([aria-label="Upload {what}"], [aria-label="Update {what}"])' if profile else \
+        f"""[id="{link.locator('xpath=ancestor::*[starts-with(@id, "upload")][1]').get_attribute("id", timeout=5000)}"]"""
     # every file has a number of its own there; the words stay the same, also over the one an earlier application left
-    holds = lambda: page.locator(f'[id="{box}"]').evaluate("""e => { const f = e.querySelector('.resume_exists');  // noqa: E731
+    holds = lambda: page.locator(box).evaluate("""e => { const f = e.querySelector('.resume_exists');  // noqa: E731
         return f ? [...f.innerHTML.matchAll(/attachmentId=(\\d+)/g)].map((m) => m[1]).join() || 'a file' : ''; }""", timeout=5000)
     before = holds()
-    link.click(timeout=8000)
     dialog = page.locator('[role="dialog"]').filter(has=page.locator('input[type="file"]')).locator("visible=true")
+    if not (profile and dialog.count()):
+        link.click(timeout=8000)
     dialog.last.locator('input[type="file"]').set_input_files(str(path), timeout=15000)
     dialog.last.get_by_role("button", name=re.compile(r"^\W*upload\W*$", re.I)).click(timeout=8000)
     said = ""
     for _ in range(60):
         page.wait_for_timeout(500)
         if not dialog.count():
-            for _ in range(10):
+            for _ in range(90 if profile else 10):  # the profile shows the file when the site has read it
                 page.wait_for_timeout(500)
                 if (now := holds()) and now != before:
                     return None

@@ -124,6 +124,10 @@ _HOSTS = {
 # Without the finder's mark: /jobs/<5 to 8 digits>-<title>, last in the address. All 17 employers with that shape were Teamtailor
 # (MacLean-Fogg, Numberly, Prenetics); three of them had been left as unknown and never tried. Only where nothing else tells the system
 _TEAMTAILOR = re.compile(r"(?i)^https?://[^/?#]+(/[a-z]{2}(-[a-z]{2})?)?/jobs/\d{5,8}-(?=[\w-]*[a-z])[a-z0-9][\w-]*/?([?#]|$)")
+# Boards number their postings the same way: 13 of wellfound.com's passed for Teamtailor, and the program went to two forms that aren't there.
+# The name of the site, whatever stands before it and whichever country's address it is (uk.indeed.com, glassdoor.co.uk, builtinnyc.com)
+_BOARDS = re.compile(r"(^|\.)(angel\.co|(wellfound|builtin[a-z]*|himalayas|remoteok|weworkremotely|simplyhired|ziprecruiter|glassdoor|indeed|linkedin)"
+                     r"\.(com|org|net|app|io|[a-z]{2}|com?\.[a-z]{2}))$")
 
 
 def detect_ats(url: str) -> str:
@@ -131,7 +135,8 @@ def detect_ats(url: str) -> str:
         if re.search(pattern, url, re.I):
             return name
     host = (urlsplit(url).hostname or "").lower()
-    return next((name for name, hosts in _HOSTS.items() if any(host == h or host.endswith("." + h) for h in hosts)), "teamtailor" if _TEAMTAILOR.search(url) else "other")
+    shape = "teamtailor" if _TEAMTAILOR.search(url) and not _BOARDS.search(host) else "other"
+    return next((name for name, hosts in _HOSTS.items() if any(host == h or host.endswith("." + h) for h in hosts)), shape)
 
 
 # ---------------------------------------------------------------- location

@@ -506,6 +506,28 @@ def pay_band(f: dict, profile: dict) -> str:
     return fits[0] if len(fits) == 1 else ""  # on the line between two, or between "$59,999" and "$60,000": the planner decides
 
 
+_PERIOD = re.compile(r"(?i)^\W*(?:(?:pay|salary|wage|compensation|rate) )?(?:frequency|period|basis)\W*(?:required\W*)?$")
+_BY_THE_YEAR = re.compile(r"(?i)^\W*(?:per |an? )?(?:annual(?:ly)?|year(?:ly)?|annum)\W*$")
+
+
+def _pay_by_the_year(out: Plan, fields: list[dict], profile: dict) -> None:
+    """"Desired Pay Rate", "Currency" and "Frequency", which offers no "Hourly": beside "Annual" the model wrote 66560 one time
+    and 32, the pay by the hour, the next. Only the very figure by the hour is changed, and only when nothing but a currency stands between the two."""
+    pay = expected_pay(profile)
+    if pay.get("per") != "hour":
+        return
+    said = {it.field["id"]: it.value for it in out.items + out.kept}
+    for it in out.items:
+        f = it.field
+        if f["kind"] not in ("text", "number") or not _WANTS_PAY.search(f.get("label") or "") or re.search(r"(?i)\bhour", f["label"]) \
+                or not re.fullmatch(r"\d+(\.\d+)?", str(it.value).strip()) or float(it.value) != float(pay["amount"]):
+            continue
+        at = next((i for i, o in enumerate(fields) if o["id"] == f["id"]), len(fields))
+        after = next((o for o in fields[at + 1:at + 3] if not re.match(r"(?i)\W*(?:(?:pay|salary) )?currency\b", o.get("label") or "")), None)
+        if after and after["kind"] in CHOICE_KINDS and _PERIOD.match(after.get("label") or "") and _BY_THE_YEAR.match(str(said.get(after["id"], after.get("value")) or "")):
+            it.value = pay_number("annual pay", (profile.get("defaults") or {}).get("salary_expectation"), profile) or it.value
+
+
 def _pay_wanted(p: dict) -> str:
     """What the planner and both checks are told about pay expectations."""
     said, own = p.get("posted_pay"), p["defaults"].get("salary_if_number") or {}
@@ -743,7 +765,7 @@ def first_offered(text: str, options: list[str]) -> str | None:
     for part in re.split(r"[;；,，/]|\bor\b", text or ""):
         core = re.sub(r"\(.*?\)|（.*?）|[–—-].*$", "", part).strip()
         if core and not options:
-            return core
+            return core if len(core.split()) <= 4 else None  # "The applicant's languages are Chinese" is no entry of any list
         if core and (hit := best_option(core, options, fuzzy=False)):
             return hit
     return None
@@ -3284,7 +3306,9 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                 # one language box: the first language of your answer the list offers (answers.yaml: "English –
                 # Fluent; Chinese … （只能填一种语言时选 English）"; 某公司 lists only English / Spanish)
                 rule = next(iter(rules_for(label, employer)), None)
-                value = first_offered(rule or str(value), f.get("options") or []) or value
+                value = first_offered(rule or str(value), f.get("options") or []) or first_offered(str(value), f.get("options") or []) or value
+                if not f.get("options") and len(str(value).split()) > 6:
+                    value = UNKNOWN  # a whole sentence, for a list nobody could read: left open, or asked when it is required
             if isinstance(value, list) and UNKNOWN in value:
                 # An employer's "on-site, hybrid and/or remote?" boxes came back ["__UNKNOWN__"] and were "ticked": a failure
                 # instead of a question for you
@@ -3352,6 +3376,7 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
     _set_names_used(out, fields, profile, page)
     _set_sponsorship_kind(out, fields, page)
     _one_source(out, page or fields, profile)
+    _pay_by_the_year(out, page or fields, profile)
     _keep_quiet(out, profile)
     for it in out.items:
         it.value = _own_day(it.field, it.value)

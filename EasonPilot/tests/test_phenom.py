@@ -6,7 +6,7 @@ from test_site_forms import browser, job, site  # noqa: F401
 
 from jobagent import config
 from jobagent.apply import forms
-from jobagent.apply.adapters import Stalled, adapter_for
+from jobagent.apply.adapters import Failed, Stalled, adapter_for
 from jobagent.apply.ats_applicantstack import ApplicantStack
 from jobagent.apply.ats_phenom import Phenom
 from jobagent.rules import detect_ats
@@ -52,6 +52,29 @@ def test_the_link_of_this_job_and_no_other(site):  # noqa: F811
         Phenom().form_url(page, ROW)
 
 
+SHORT = {**ROW, "url": "https://jobs.example.test/global/en/job/36382?ats=phenom"}
+DATA = """<script>var phApp = { ddo: { jobDetail: { data: { job: { jobSeqNo: "EXABOUGLOBAL36382EXTERNALENGLOBAL", jobId: "36382", reqId: "36382" } } } } };</script>"""
+SIMILAR = '<a href="/global/en/apply?jobSeqNo=EXABOUGLOBAL36383EXTERNALENGLOBAL">Apply Now</a>'
+OWN = '<a href="/global/en/apply?jobSeqNo=EXABOUGLOBAL36382EXTERNALENGLOBAL&ats=phenom">Apply now</a>'
+
+
+@pytest.mark.parametrize("body, found", [
+    (DATA + SIMILAR + OWN, True),
+    (DATA + SIMILAR, False),
+    (DATA.replace("36382", "36383") + SIMILAR + OWN, False),  # the page is another job's
+    (DATA.replace("36382", "136382") + OWN.replace("36382", "136382"), False),
+    (SIMILAR + OWN, False),  # the page doesn't say which one is its own
+    ("<script>var phApp = {}</script>" + OWN, False)])
+def test_the_link_goes_by_the_long_number(site, body, found):  # noqa: F811
+    """Bouygues: /job/36382 in the address, jobSeqNo=…36382EXTERNALENGLOBAL in the link."""
+    page = site(body)
+    if found:
+        assert Phenom().form_url(page, SHORT) == "https://jobs.example.test/global/en/apply?jobSeqNo=EXABOUGLOBAL36382EXTERNALENGLOBAL&ats=phenom"
+    else:
+        with pytest.raises(Stalled):
+            Phenom().form_url(page, SHORT)
+
+
 def test_the_names_of_the_boxes(site):  # noqa: F811
     """The resume's box was called after LinkedIn's script, and both check boxes after the whole step."""
     page, a = site(form(more=True)), Phenom()
@@ -63,6 +86,90 @@ def test_the_names_of_the_boxes(site):  # noqa: F811
     ticks = {f["label"]: f["required"] for f in snap.fields if f["kind"] == "checkbox_single"}
     assert ticks == {"Application Form — I agree to the terms": True, "Application Form — Send me marketing messages": False}
     assert "How Did You Hear About Us? — Source" in [f["label"] for f in snap.fields]
+
+
+PART = '<div class="form-group field field-string step-title"><div><div class="markdown">%s</div></div></div>'
+BOXES = """<div class="phenom-form-container"><form class="rjsf"><fieldset aria-labelledby="__title"><legend id="__title" aria-hidden="true">You are applying for</legend>
+<div class="field field-string"><div class="markdown"><p>Fields marked with an asterisk (*) are mandatory</p></div></div>""" + PART % "<h2>Consent Management</h2>" + """
+<div class="field field-string"><label class="control-label" for="share">How may we use your data?<span class="required">*</span></label><div class="field-radio-group" id="share" role="radiogroup">
+<div class="radio"><label><input type="radio" name="share" value="2">Only for this vacancy</label></div><div class="radio"><label><input type="radio" name="share" value="1">For all our companies</label></div></div></div>
+""" + PART % "<h2>Privacy</h2>" + """<div class="field field-boolean"><div class="checkbox"><label><input type="checkbox" id="ok" required><span class="required">*</span><span>I acknowledge the statement above and agree</span></label></div></div>
+<div class="field field-string"><div class="checkbox"><label><input type="checkbox" id="news" aria-required="false"><span>I agree to receive marketing messages</span></label></div></div>
+</fieldset><button type="submit">Submit</button></form></div>"""
+
+
+def test_the_box_of_the_notice_and_the_one_for_marketing_are_two(site):  # noqa: F811
+    """Bouygues: together they were one required question, and each was named after the note about the asterisk."""
+    page, a = site(BOXES), Phenom()
+    assert a.tidy(page) and not a.tidy(page)  # the second look changes nothing, or the step would never be finished
+    assert not page.evaluate("window.__jaTidyError || ''")
+    snap = forms.snapshot(page, a.root)
+    assert [(f["label"], f["required"]) for f in snap.fields] == [
+        ("How may we use your data?", True), ("Privacy — I acknowledge the statement above and agree", True), ("Privacy — I agree to receive marketing messages", False)]
+    assert a.submit_button(snap) and not a.next_button(snap)  # one page: what the last check reads is this one
+
+
+LONG = """<div class="phenom-form-container"><div class="resume-section"><div class="resume-upload-wrapper"><input type="file"><button type="button">Upload Resume</button></div>
+<p>Upload either DOC, DOCX, PDF, RTF or TXT file types (4MB max)</p>INSIDE</div>FILE<form class="rjsf">
+<div class="field field-string"><label class="control-label" for="why">Why do you  want to work here?<span>*</span></label><textarea id="why" required></textarea>SAID</div>
+<div class="field field-string"><label class="control-label" for="where">Which location do you prefer?</label><input type="text" id="where"></div>
+<button type="submit">Submit</button></form></div>"""
+ASKS = DATA.replace('reqId: "36382"', """reqId: "36382", jobsPreScreeningQuestions: { results: [{ questionName: "Why do you want to  work here? ", maxLength: "500" },
+  { questionName: "Which location do you prefer?", maxLength: "200" }, { questionName: "Do you have a license?", maxLength: null }] }""")
+
+
+def test_the_length_an_answer_may_have_comes_from_the_posting(site):  # noqa: F811
+    """Bouygues: the form takes 500 characters, says nothing before that, and then "Max length allowed is 200 characters."."""
+    page, a = site(ASKS + OWN), Phenom()
+    a.form_url(page, SHORT)
+    page.set_content(LONG.replace("INSIDE", "").replace("FILE", "").replace("SAID", ""))
+    assert a.tidy(page) and not a.tidy(page)
+    assert {f["label"]: f.get("maxlength") for f in forms.snapshot(page, a.root).fields if f["kind"] != "file"} == {"Why do you want to work here?": 500, "Which location do you prefer?": 200}
+
+
+TOO_LONG = '<div class="error-detail">Max length allowed is 200 characters.</div>'
+
+
+@pytest.mark.parametrize("file, said, wrong", [
+    ("", "", []),
+    ("", TOO_LONG, ["写得太长"]),
+    ("", TOO_LONG.replace("<div", "<div hidden"), []),
+    ("", "<p>Maximum length of your answer: as long as you like</p>", []),
+    ("<div><span>Unable to upload resume</span></div>", "", ["简历没有传上去"]),
+    ("<p>Unable to upload the resume. Please choose another one.</p>", "", ["简历没有传上去"]),
+    ("<div>Failed to upload resume</div>", TOO_LONG, ["写得太长", "简历没有传上去"]),
+    ("<a>Resume_Alex_Rivera.pdf</a>", "", []),
+    ("<a>Resume_Alex_Rivera.pdf</a><div>Unable to upload resume</div>", "", [])])  # the second try went through
+@pytest.mark.parametrize("inside", [True, False])
+def test_what_the_site_refused_is_seen_before_submit(site, tmp_path, file, said, wrong, inside):  # noqa: F811
+    """"Unable to upload the resume. Please choose another one." stood on the page, the box itself still held the file, and nobody looked: the
+    application to the University of Maryland Medical System went out without one."""
+    page, a = site(LONG.replace("INSIDE", file if inside else "").replace("FILE", "" if inside else file).replace("SAID", said)), Phenom()
+    (resume := tmp_path / "Resume_Alex_Rivera.pdf").write_bytes(b"%PDF-1.4")
+    page.set_input_files("input[type=file]", str(resume))
+    got = a.check(page, forms.snapshot(page, a.root), job(row=ROW))
+    assert len(got) == len(wrong) and all(w in g for w, g in zip(wrong, got))
+    held = page.evaluate("document.querySelector('input[type=file]').files.length")
+    assert held == (0 if "简历没有传上去" in wrong else 1)  # an empty box is filled again in the next round
+
+
+DOWN = """<script>var phApp = { ddo: { response: { status: 404, error: "Error in WS call" } } };</script><nav><a href="/">Home</a></nav>"""
+
+
+def test_a_form_the_server_did_not_get_is_asked_for_once_more(site, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("jobagent.apply.ats_phenom.settle", lambda page, ms=0: None)
+    page, a = site(DOWN), Phenom()
+    monkeypatch.setattr(page, "wait_for_timeout", lambda ms: None)
+    assert a.recover(page, forms.snapshot(page, a.root)) is True
+    with pytest.raises(Failed, match="^网站在维护"):
+        a.recover(page, forms.snapshot(page, a.root))
+
+
+@pytest.mark.parametrize("body", [form(), "<h1>Access denied</h1>", "<script>var phApp = { ddo: { response: { STATUS: 'success', response: { status: 'x' } } } };</script>"])
+def test_any_other_page_is_not_opened_again(site, body):  # noqa: F811
+    page, a = site(body), Phenom()
+    page.evaluate("window.still = 1")
+    assert a.recover(page, forms.snapshot(page, a.root)) is False and page.evaluate("window.still") == 1
 
 
 @pytest.mark.parametrize("first, second, want", [

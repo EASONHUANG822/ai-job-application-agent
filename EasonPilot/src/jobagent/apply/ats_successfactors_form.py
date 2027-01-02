@@ -20,6 +20,7 @@ from playwright.sync_api import Page
 
 from .. import config
 from . import answers, forms
+from . import ats_successfactors_profile as profile
 from . import ats_successfactors_wizard as wizard
 from .adapters import Adapter, Failed, entry_problems, resume_targets, settle
 from .forms import Snapshot
@@ -108,7 +109,7 @@ def _broke(page: Page) -> bool:
         return False
 
 
-_READING = re.compile(r"/upload\?|ControllerProxy\.getJobApplication\.dwr")
+_READING = re.compile(r"/upload(\?|$)|ControllerProxy\.(getJobApplication|getCandidateProfileByParsingResume)\.dwr")
 
 
 @contextlib.contextmanager
@@ -243,7 +244,7 @@ class SuccessFactorsForm(Adapter):
         return opened
 
     def filled(self, f: dict) -> bool:
-        return wizard.filled(f)
+        return bool(f.get("profile") and f.get("value")) or wizard.filled(f)  # a second upload would have the site write the profile's rows anew
 
     def check_before_submit(self, page: Page, ctx) -> list[str]:
         return wizard.check_review(page, ctx) if forms.snapshot(page, self.root).wizard else super().check_before_submit(page, ctx)
@@ -251,10 +252,38 @@ class SuccessFactorsForm(Adapter):
     def prepare(self, page: Page, ctx) -> bool:
         if (snap := forms.snapshot(page, self.root)).wizard:
             return wizard.prepare(page, snap, ctx, self.root)
+        if profile.box(snap) is not None:
+            return self._profile(page, profile.box(snap), ctx)
         changed = self.unfold(page)
         changed = self._resume_first(page, ctx) or changed
         changed = self._own_rows(page, ctx) or changed
         return self.unfold(page) or changed
+
+    def _profile(self, page: Page, box: dict, ctx) -> bool:
+        """The profile before the older form, where it insists on a resume (ats_successfactors_profile.py): the resume if it has none, then its rows."""
+        first = getattr(ctx, "_sf_profile", None) != ctx.row["id"]
+        if first and not box["value"] and getattr(ctx, "resume_pdf", None) is not None:
+            for last in (False, True):
+                with _until_read(page):
+                    err = forms.fill_field(page, box, "resume", lambda v: ctx.resume_pdf)
+                _still(page)
+                for _ in range(3):  # a new profile opens with the window for the file up; one that is left would lie over the rows
+                    if not page.locator('[role="dialog"]:visible').count():
+                        break
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(500)
+                box = profile.box(forms.snapshot(page, self.root)) or box
+                if not err or box["value"]:
+                    break
+                if last:
+                    raise Failed(f"个人资料页的简历没传上去：{err}")
+                log.info("   个人资料页的简历第一次没传上，再传一次：%s", err)
+            log.info("   个人资料页先传了简历，网站按它写了几段经历，再改成简历上的")
+        changed = profile.own_rows(page, ctx)
+        if first:
+            self._blank_rows(page, ctx)
+            ctx._sf_profile = ctx.row["id"]
+        return changed or first
 
     def _resume_first(self, page: Page, ctx) -> bool:
         if getattr(ctx, "resume_pdf", None) is None or getattr(ctx, "dialog_upload", False):
@@ -434,5 +463,6 @@ class SuccessFactorsForm(Adapter):
         made_up = self._own_skills(page, ctx) if getattr(ctx, "resume_pdf", None) is not None else []
         refused = self._refused(page, snap, ctx)
         folded = [" ".join(t.split()) for t in page.locator(FOLDED).all_inner_texts()]
-        return super().check(page, snap, ctx) + refused + entry_problems(snap, ctx) + ([f"这几节还折叠着，里面的题没看到：{'、'.join(folded[:5])}"] if folded else []) + (
+        on_profile = profile.problems(snap, ctx) if profile.box(snap) is not None else []
+        return super().check(page, snap, ctx) + refused + entry_problems(snap, ctx) + on_profile + ([f"这几节还折叠着，里面的题没看到：{'、'.join(folded[:5])}"] if folded else []) + (
             [f"网站从简历里猜的技能，简历上没写，也去不掉：{'、'.join(made_up[:5])}"] if made_up else [])

@@ -40,10 +40,10 @@ _BROKEN = re.compile(r"(?i)an error occurred while processing your request")
 
 FORM_WAIT = 90  # seconds the form gets to appear after signing in
 
-# "loading": the grey cover over the whole page. "form": the form's own button, with the cover gone
+# "loading": the grey cover over the whole page. "form": the form's own button, or the older portal's profile before it, with the cover gone
 _STAGE_JS = """() => { const seen = (q) => [...document.querySelectorAll(q)].some((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'; });
-  return seen('.sfloadingIcon') ? 'loading' : seen('[id$="_submitBtn"], #fbqa_apply, #fbja_apply, input[type="password"], [ui5-wizard-step]') ? 'form' : ''; }"""
+  return seen('.sfloadingIcon') ? 'loading' : seen('[id$="_submitBtn"], #fbqa_apply, #fbja_apply, input[type="password"], [ui5-wizard-step], .candProfileUpperRight') ? 'form' : ''; }"""
 
 
 def _stage(page: Page) -> str:
@@ -60,7 +60,7 @@ def wait_for_form(page: Page) -> None:
         waited = time.monotonic() - began
         if stage == "loading" and waited > FORM_WAIT:
             raise Failed(f"SuccessFactors 的申请表 {FORM_WAIT} 秒还停在 Loading，没有打开，请稍后再试")
-        if not stage and waited > min(15, FORM_WAIT):
+        if not stage and waited > min(15 if at_successfactors(page.url) else 5, FORM_WAIT):
             return  # another kind of page (closed, already applied): the runner reads what it says
         page.wait_for_timeout(500)
 
@@ -235,6 +235,12 @@ class SuccessFactors(SuccessFactorsForm):
         wait_for_form(page)
         if _job_forgotten(page):
             log.info("   登录后网站停在找岗位的页面，重新打开这个岗位")
+            super().open(page, ctx.row, ctx, forms.snapshot)
+        elif not at_successfactors(page.url):  # The account was made, and its own site showed the list of all its jobs
+            if getattr(ctx, "_sf_reopened", None) == ctx.row["id"]:
+                raise Failed("登录以后，网站两次把人带回公司自己的岗位列表，没有进到申请表，什么都没填")
+            ctx._sf_reopened = ctx.row["id"]
+            log.info("   登录后网站把人带回了公司自己的岗位列表，重新打开这个岗位")
             super().open(page, ctx.row, ctx, forms.snapshot)
         return True
 

@@ -40,7 +40,18 @@
     if (s.display === 'none' || s.visibility === 'hidden') return false;
     const r = el.getBoundingClientRect();
     // parked outside the page (left: -9999px): nobody can see it, so it isn't a question (BambooHR, Breezy)
-    return r.width > 1 && r.height > 1 && r.right + W.scrollX > 0 && r.bottom + W.scrollY > 0;
+    if (r.width <= 1 || r.height <= 1 || r.right + W.scrollX <= 0) return false;
+    let low = r.bottom + W.scrollY;
+    // not parked, only scrolled past in a pane of its own: the first rows of Belden's profile were left out once the last ones had been
+    // opened, and the site's own words stayed in them. `top: -9999px` in such a pane stays out
+    // and so does one that doesn't move with the pane: `position: absolute` in a pane that is not positioned itself, `position: fixed` in any
+    for (let a = el.parentElement, how = s.position; low <= 0 && a && a !== W.document.scrollingElement; a = a.parentElement) {
+      const t = getComputedStyle(a);
+      if ((how === 'fixed' || how === 'absolute' && t.position === 'static') && t.transform === 'none') continue;
+      low += a.scrollTop;
+      how = t.position;
+    }
+    return low > 0;
   };
   // An employer's gender question: "Choose not to disclose" is an answer; "Choose…" and "Select one" are the empty list's prompt
   const DECLINED = /^\W*(choose|select)\s+(not\b|to\s+(not|decline)\b)/i;
@@ -313,6 +324,14 @@
     fields.push({ id: tagId(link), kind: 'file', label: stripMarks(label), required: /[*✱]/.test(label) || link.getAttribute('aria-required') === 'true', tile: true,
                   accept: '', value: has ? text(has.querySelector('.openAttach')) || 'file' : '' });
   }
+  // The profile before that form, at employers that want a resume there as well. Where it isn't
+  // required (Freeman) the site would only write a profile from the file, and it stays as it is
+  for (const w of root.querySelectorAll('.candProfileUpperRight .candidate_summary')) {
+    const link = w.querySelector('[id$=":_uploadButton"][aria-required="true"]'), has = w.querySelector('.resume_exists');
+    const what = link && visible(link) && /(?:^(?:upload|update)|attach your)\s+(.+)$/i.exec(clean(link.getAttribute('aria-label')) || text(link));
+    if (what) fields.push({ id: tagId(link), kind: 'file', label: what[1], required: true, tile: true, profile: true, accept: '',
+                            value: has ? text(has.querySelector('.openAttach')) || 'file' : '' });
+  }
 
   // Workday date pickers (MM/YYYY, MM/DD/YYYY, YYYY): one hidden spinbutton input per part behind an "MM/YYYY"
   // display, so the loop below never sees them. Report each picker as one date_parts field with its format.
@@ -341,8 +360,17 @@
     const name = text(sec.querySelector('.rcmFormSectionTopBar span:not([id]):not([class])')) || text(sec.querySelector('.rcmFormSectionTitle'));
     return `${/education/i.test(name) ? 'Education' : /employment|work|experience/i.test(name) ? 'Work Experience' : name} ${n}`;
   };
+  // The profile's rows have no number, only "Entry 2 of 5", and say "Undo" once they are taken out
+  const takenOut = (row) => !!row.querySelector('.undo_button');
+  const profileRow = (row) => {
+    const sec = row.closest('.sfCollapse[role="region"]'), name = sec ? clean(sec.getAttribute('aria-label')) : '';
+    const n = sec ? Array.from(sec.querySelectorAll('.bg_info.bgElem')).filter((r) => !takenOut(r)).indexOf(row) + 1 : 0;
+    // the same lists as in ats_successfactors_profile.py: "Volunteer Experience" and "Work Permits" are not the resume's jobs
+    return n && name ? `${/education/i.test(name) ? 'Education' : /employment|work|experience/i.test(name) && !/volunt|permit|visa|authori[sz]|eligib|preference|language|licen[cs]|certif|referenc/i.test(name) ? 'Work Experience' : name} ${n}` : '';
+  };
   const entryName = (el) => {  // "Work Experience 2": which repeated block a From/To picker belongs to
     if (el.closest('.rcmFormSection')) return sfRow(el);
+    if (el.closest('.bg_info.bgElem')) return profileRow(el.closest('.bg_info.bgElem'));
     // Dayforce: in the ids only. Paylocity: a job's address ("State" after "Country" had no name of its own)
     const rec = (el.id || '').match(/_(educationHistory|workHistory|employmentHistory)_(\d+)_/) ||
       (el.id || '').match(/^public-candidate-(work-history|education)-(?:address|history)-(\d+)-/);
@@ -611,7 +639,7 @@
       }
     }
     const entry = el && entryName(el);
-    if (entry && /^(Education|Work Experience) /.test(entry) && el.closest('.rcmFormSection')) {
+    if (entry && /^(Education|Work Experience) /.test(entry) && el.closest('.rcmFormSection, .bg_info.bgElem')) {
       f.label = SF_NAMES[(f.label || '').toLowerCase()] || f.label;
       f.own_row = true;  // the n-th row is the resume's n-th entry: ats_successfactors_form.py made it so
     }
@@ -651,12 +679,13 @@
   // Controls of the site around the form (search box, site language, job alerts, map switch, "Link to This Job"): on a
   // company's own page they are not part of the application (Adapter.relevant)
   const SITE_PART = 'header, nav, footer, [role="banner"], [role="navigation"], [role="search"], [role="contentinfo"], ' +
-    '.rcmUserLangDropDown, [class*="jobalert" i], [class*="job-alert" i], [class*="savesearch" i], [id*="savesearch" i], [class*="subscribe" i]';
+    '.rcmUserLangDropDown, .rcmCareerLangDropDown, [class*="jobalert" i], [class*="job-alert" i], [class*="savesearch" i], [id*="savesearch" i], [class*="subscribe" i]';
   const SITE_LABEL = new RegExp('^(skip to main content\\W*)?(search( (for|jobs?|by( (key ?words?|location|job)\\b.*)?))?|key ?words?|show map|' +
     'link to this job|sort( by)?( and filter)?|select how often .* alert.*)$', 'i');
   for (const f of fields) {
     const el = at(f);
-    f.chrome = !!el && (!!el.closest(SITE_PART) || SITE_LABEL.test(f.label || '') ||
+    const row = el && el.closest('.bg_info.bgElem');
+    f.chrome = !!el && (!!el.closest(SITE_PART) || !!(row && takenOut(row)) || SITE_LABEL.test(f.label || '') ||
       /^lang(uage)?[-_]?(select|switch|pick|choose)/i.test(el.id || el.getAttribute('name') || '') ||
       (el.readOnly && /^https?:/.test(el.value || '') && location.href.startsWith(el.value)));
   }

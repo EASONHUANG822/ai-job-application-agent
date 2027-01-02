@@ -11,7 +11,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from .. import config
-from .adapters import Skip, Stalled, Unconfirmed, already_applied_reason, entry_problems, settle
+from .adapters import Failed, Skip, Stalled, Unconfirmed, already_applied_reason, entry_problems, settle
 from .answers import _PLACEHOLDER
 from .ats_tidy import TidyAdapter
 from .forms import Snapshot, close_calendars, norm, own_site_option
@@ -35,6 +35,34 @@ _SAYS = r"""e => {
     return { pattern: /should match pattern/i.test(n.textContent), sure: marked || e.getAttribute('aria-invalid') !== 'false' };
   }
   return null; }"""
+# the job the page shows, out of the page's own data: its numbers, first the one its form goes by, and how many characters each of its questions takes
+_JOB = """() => { const j = ((((window.phApp || {}).ddo || {}).jobDetail || {}).data || {}).job || {}, asks = (j.jobsPreScreeningQuestions || {}).results, most = {};
+  for (const q of Array.isArray(asks) ? asks : []) if (+q.maxLength > 0) most[String(q.questionName || '').replace(/\\s+/g, ' ').replace(/[\\s*]+$/, '').trim()] = +q.maxLength;
+  return { no: [j.jobSeqNo, j.jobId, j.reqId].map((x) => String(x || '').toUpperCase()), most }; }"""
+# What the site says went wrong with what stands in the form already. Its Submit does nothing while an answer is too long. A file it didn't keep is
+# taken out of its box, so that the next round sends it again
+_REFUSED = r"""sel => { const root = document.querySelector(sel), out = [], words = (e) => (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim();
+  // words kept ready for later, unseen: invisible, or in a fold of no height
+  const seen = (e) => { if (!e.getClientRects().length || getComputedStyle(e).visibility === 'hidden') return false;
+    for (let p = e; p; p = p.parentElement) { const s = getComputedStyle(p); if (+s.opacity === 0 || s.overflowY !== 'visible' && p.getBoundingClientRect().height < 2) return false; }
+    return true; };
+  const says = (re, top) => [...top.querySelectorAll('*')].filter((e) => re.test(words(e)) && ![...e.children].some((c) => re.test(words(c))) && seen(e));
+  // "Maximum characters allowed: 500" may stand there from the start (Phenom has those very words for it): a complaint only where it is marked as one
+  const red = (e) => { const c = (getComputedStyle(e).color.match(/[\d.]+/g) || []).map(Number); return !!e.closest('[class*="error" i], [role="alert"]') || c[0] > 140 && c[1] < 100 && c[2] < 100; };
+  for (const f of root ? root.querySelectorAll('form.rjsf .field') : []) {
+    const l = f.querySelector(':scope > label.control-label');
+    if (l && (says(/^max(imum)? (length|characters) (allowed is \d+|exceeded)\b.{0,40}$/i, f).length || says(/^max(imum)? (length|characters)( allowed)?\b.{0,40}$/i, f).some(red))) out.push(`${words(l).slice(0, 60)}（网站说写得太长）`);
+  }
+  // the words stand in the box's frame (University of Maryland) or under it, and the name of a file that is there beside them
+  const beside = (re) => root ? says(re, root).filter((e) => !e.closest('form')) : [], no = beside(/^(unable|failed) to upload\b.{0,80}$/i)[0];
+  const boxes = root ? [...root.querySelectorAll('.resume-upload-wrapper input[type="file"]')] : [], sent = boxes.filter((e) => e.files.length);
+  if (no && boxes.length && beside(/\w\.(pdf|docx?|rtf|txt)(\W.{0,20})?$/i).filter((e) => !no.contains(e)).length < Math.max(1, sent.length)) {
+    for (const e of sent) e.value = '';
+    out.push(`简历没有传上去（网站说“${words(no)}”）`);
+  }
+  return out; }"""
+# the apply page's own data when its server got no form: {status: 404, error: "Error in WS call"}, and no `response` in it
+_NO_ANSWER = "() => { const r = ((window.phApp || {}).ddo || {}).response; return r && !r.response && r.error ? String(r.error) : ''; }"
 _OPTIONS = "e => [...e.options].map((o) => o.value ? o.textContent.trim() : '')"  # each at its own place in the list
 
 
@@ -53,6 +81,8 @@ class Phenom(TidyAdapter):
     redraws_steps = True
     _mine: frozenset = frozenset()  # the two lists of the source, when they hold a true pair
     _none_true = None
+    _asked_again = False
+    _most: dict = {}  # question → how many characters it takes: only the posting's page says so
     NEXT = re.compile(r"(?i)^(next|continue|save (and|&) (continue|next))$")
     TIDY = r"""
       let did = false;
@@ -66,15 +96,21 @@ class Phenom(TidyAdapter):
         if (s.textContent !== name) s.textContent = name;
         did = set(e, 'aria-labelledby', id) || did;
       };
-      for (const c of form.querySelectorAll('.field-boolean')) {
+      for (const c of form.querySelectorAll('.field-boolean, .field-string')) {
         const ticks = c.querySelectorAll('input[type="checkbox"]');
+        // Bouygues' box for marketing messages is a "string": left out, it and the box of the privacy notice were one required question (2027-01-02)
+        if (!c.matches('.field-boolean') && (ticks.length !== 1 || c.querySelector('.field, label.control-label, legend'))) continue;
         for (const t of ticks) {
           const g = ticks.length === 1 ? c : t.closest('.checkbox, label');
           if (!g || g.querySelectorAll('input').length !== 1) continue;
           did = set(g, 'role', 'group') || did;
           const l = t.closest('label'), wrong = g.querySelector('.error-detail'), all = words(g).replace(wrong ? words(wrong) : '', '').replace(/\*/g, '').trim();
           // the words beside the label and not in it: the terms were called "Application Form", and their star was not seen
-          if (all && !(l && words(l).replace(/[\s*]/g, ''))) { if (!t.id) t.id = 'ja-tick-' + (++window.__jaMade); call(g, 'ja-says-' + t.id, all); }
+          // the part of the form it stands in ("Privacy"): Bouygues' boxes were called "Fields marked with an asterisk (*) are mandatory", the marketing one too
+          const part = [...form.querySelectorAll('.step-title')].filter((h) => h.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+          if (!t.id) t.id = 'ja-tick-' + (++window.__jaMade);
+          if (all && !(l && words(l).replace(/[\s*]/g, ''))) call(g, 'ja-says-' + t.id, all);
+          else if (part && words(part)) call(g, 'ja-part-' + t.id, words(part));
           if (/^\s*\*/.test(words(g)) || g.querySelector('.required')) did = set(t, 'aria-required', 'true') || did;
         }
       }
@@ -109,18 +145,52 @@ class Phenom(TidyAdapter):
         const other = says && (i || !/\b(resume|résumé|cv)\b/i.test(words(says))) && kind(says);
         if (other) call(w, 'ja-file-' + i, other); else call(w, 'ja-resume', 'Resume');
       });
+      // The form doesn't say how long an answer may be until it is too long, and then names another number (Bouygues: 500, "Max length allowed is 200")
+      for (const l of form.querySelectorAll('.field > label.control-label')) {
+        const most = (window.__jaMost || {})[words(l).replace(/[\s*]+$/, '')], e = most && l.parentElement.querySelector('textarea, input[type="text"]');
+        if (e) did = set(e, 'maxlength', String(most)) || did;
+      }
       // "Source": the second half of "How did you hear about us?"
       const more = form.querySelector('select#applicantSource'), first = form.querySelector('label[for="sourceType"]');
       if (more && first) call(more, 'ja-source', words(first).replace(/[\s*]+$/, '') + ' — Source');
       return did;"""
 
     def form_url(self, page: Page, row) -> str:
+        """The Apply link of this job and no similar one's. Where the posting's address has only the employer's number (Bouygues: /job/36382), the link
+        still goes by the long one (BOBBOUGLOBAL36382EXTERNALENGLOBAL), and "no Apply link" was said of a page that had it."""
         seq = SEQ.search(urlsplit(row["url"]).path)
-        links = [a.get_attribute("href") or "" for a in page.locator('a[href*="apply?jobSeqNo="]').all()]
-        mine = next((h for h in links if seq and f"jobSeqNo={seq[1]}" in h), None)
-        if not mine:
-            raise Stalled("岗位页上没有找到这个岗位的 Apply 链接")
-        return urljoin(page.url, mine)
+        mine = {seq[1].upper()} if seq else set()
+        job = page.evaluate(_JOB)
+        if job["no"][0] and mine & set(job["no"]):  # the page is this job's
+            mine.add(job["no"][0])
+            self._most = job["most"]
+        for a in page.locator('a[href*="apply?jobSeqNo="]').all():
+            href = a.get_attribute("href") or ""
+            if dict(parse_qsl(urlsplit(href).query)).get("jobSeqNo", "").upper() in mine:
+                return urljoin(page.url, href)
+        raise Stalled("岗位页上没有找到这个岗位的 Apply 链接")
+
+    def tidy(self, page: Page) -> bool:
+        if self._most:
+            try:
+                page.evaluate("most => { window.__jaMost = most }", self._most)
+            except PlaywrightError:  # on its way to another page
+                return False
+        return super().tidy(page)
+
+    def recover(self, page: Page, snap: Snapshot) -> bool:
+        """Bouygues' server sometimes can't get the form from its own back end: the page comes with
+        head and foot and nothing between them. Nothing is filled in then, so it is opened once more; after that the job waits a few hours."""
+        if snap.fields or not (said := page.evaluate(_NO_ANSWER)):
+            return super().recover(page, snap)
+        if self._asked_again:
+            raise Failed(f"网站在维护，申请表没有出来（{said[:60]}），过几个小时程序自己再试")  # manager.after_maintenance knows the first words
+        self._asked_again = True
+        log.info("   网站没给出申请表（%s），重新打开一次", said[:60])
+        page.wait_for_timeout(5000)
+        page.reload(wait_until="domcontentloaded", timeout=45000)
+        settle(page, 3000)
+        return True
 
     def drawn(self, page: Page) -> None:
         try:
@@ -243,6 +313,7 @@ class Phenom(TidyAdapter):
                     box.fill(f["value"])
                     box.press("Tab")
         numbered = any(re.match(r"(Work Experience|Education) \d+ — ", f.get("label") or "") for f in snap.fields)
+        wrong += page.evaluate(_REFUSED, self.root)
         return wrong + (entry_problems(snap, ctx) if numbered and "resume" in ctx.row.keys() else []) + super().check(page, snap, ctx)
 
     @staticmethod
