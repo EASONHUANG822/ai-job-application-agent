@@ -39,6 +39,10 @@ _STEPS_JS = r"""() => [...document.querySelectorAll('ul.datatrain-t li')].map((l
   here: !!li.querySelector('.datatrain-focus'), link: (li.querySelector('a[id$="dtGotoPageLink"]') || {}).id || ''}))"""
 # D.R. Horton: "You must specify 1 reference entry."
 WANTS_PEOPLE = re.compile(r"(?i)must (specify|provide|enter|add)( at least)? [\w() ]{1,12} references?( entr(y|ies))?\b")
+# how many, or an "entry": "You must provide all licenses that apply to you" or "a valid license if the position requires driving" is only said
+WANTS_PAPERS = re.compile(r"(?i)must (?:specify|provide|enter|add) (?:at least |a minimum of )?(?:"
+                          r"(?:\d{1,2}|one|two|three)(?: \(\d+\))? (?:(?!(?:of|for)\b)[\w/]+ ){0,2}?[\w/]*(?:certifications?|licen[cs]es?)\b(?! (?:numbers?|plates?)\b)|"
+                          r"[\w/() ]{1,40}?(?:certifications?|licen[cs]es?) entr(?:y|ies)\b)")
 # the posting's own button: Kaiser calls it "Submit", which is not read as the way in
 _WAY_IN_JS = r"""() => { for (const e of document.querySelectorAll('input[type="button"][id^="requisitionDescriptionInterface."][id*="APPLY_ON_REQ"]'))
   if (/^\s*submit\s*$/i.test(e.value)) e.value = 'Apply Online'; }"""
@@ -74,6 +78,10 @@ class TaleoForm(TidyAdapter):
       for (const star of root.querySelectorAll('label img.mandatory-img, label img.requiredimg')) {
         const l = star.closest('label'), box = l.htmlFor && document.getElementById(l.htmlFor);
         if (box && l.getClientRects().length && box.type !== 'hidden') did = set(box, 'aria-required', 'true') || did;
+        else if (!box && l.htmlFor) for (const end of ['.month', '.day', '.year']) {  // a date: its words point at nothing, its lists have ids of their own
+          const list = document.getElementById(l.htmlFor + end);
+          if (list && list.tagName === 'SELECT' && list.getClientRects().length) did = set(list, 'aria-required', 'true') || did;
+        }
       }
       for (const star of root.querySelectorAll('fieldset > legend .mandatory-img, fieldset > legend .requiredimg')) {
         const g = star.closest('fieldset');
@@ -95,6 +103,24 @@ class TaleoForm(TidyAdapter):
           if (n !== undefined && box) did = call(box, `Education ${+n + 1} — ${name}`) || did;
         }
       }
+      // A date is two lists called "Month" and "Year"; which date it is, and whose, stands above them. The certificate's got the months of graduation
+      // (Chicago Transit Authority, 2027-01-02), and "cannot be after the value in the field "Expiration Date"" came back for ever
+      const plain = (e) => { const c = e && e.cloneNode(true); if (c) c.querySelectorAll('.hidden-audible').forEach((x) => x.remove()); return words(c); };
+      const title = (id) => plain([...document.querySelectorAll('label')].find((x) => x.htmlFor === id));
+      const entry = (e) => {
+        const m = e.id.match(/-(efi|wei|certificationFragmentIter)-(\d+)-/);
+        if (m) return `${{efi: 'Education', wei: 'Work Experience'}[m[1]] || 'Certification'} ${+m[2] + 1}`;
+        for (let f = e.closest('fieldset'); f; f = f.parentElement.closest('fieldset')) {
+          const t = plain(f.querySelector(':scope > legend'));
+          if (/^[a-z][a-z ]{2,40} \d{1,2}$/i.test(t)) return t;
+        }
+        return '';
+      };
+      for (const e of root.querySelectorAll('select:is([id$=".month"], [id$=".day"], [id$=".year"])')) {
+        const [, whole, part] = e.id.match(/^(.*)\.(month|day|year)$/), said = title(whole);
+        if (said && e.getClientRects().length) did = call(e, [entry(e), said, part[0].toUpperCase() + part.slice(1)].filter(Boolean).join(' — ')) || did;
+      }
+      for (const e of root.querySelectorAll('input[type="text"][id*="certificationFragmentIter-"]')) if (title(e.id)) did = call(e, `${entry(e)} — ${title(e.id)}`) || did;
       for (const c of root.querySelectorAll('table.attachment-list > caption')) { c.remove(); did = true; }  // read as the name of every box in it
       // every file this employer was ever sent, two boxes each, all under one name: which are ticked isn't the planner's to say (save())
       for (const e of root.querySelectorAll('table tr input[type="checkbox"][id]')) {
@@ -209,7 +235,31 @@ class TaleoForm(TidyAdapter):
                 raise Blocked("推荐人那一栏的空表单去不掉，请手动投")
             log.info("   推荐人可以不填，去掉了空的那一条")
             return True
+        if self._no_certificate(page, ctx):
+            return True
         return super().prepare(page, ctx)
+
+    def _no_certificate(self, page: Page, ctx) -> bool:
+        """"Certification 1" stands open and empty on a step of its own, no star on it. The resume has no
+        certificate: every row goes, with whatever an earlier visit left in it. One that has to be filled is the person's."""
+        from ..resume import structured
+        if not page.locator('a[id*="Certification"]:visible').count() or any(re.match(r"(?i)certif|licen", k) for k in structured(ctx.row["resume"]) or {}):
+            return False
+        gone = page.locator('a[id$="cmdRemoveCertification"]:visible')
+        before = gone.count()
+        if WANTS_PAPERS.search(" ".join(page.locator("body").inner_text(timeout=5000).split())) or before and gone.evaluate_all(
+                """as => as.some((a) => (a.closest('fieldset') || a.parentElement).querySelector('.mandatory-img, .requiredimg, [aria-required="true"], [required]'))"""):
+            raise Blocked("这家必须填证书或执照，资料里没有，请手动投")
+        if not before:
+            return False
+        while before:  # all of them at once: with three, one still stood there when "Save and Continue" was pressed
+            gone.last.click(timeout=8000)
+            settle(page, 3000)
+            if (left := gone.count()) >= before:
+                raise Blocked("证书那一栏的空表单去不掉，请手动投")
+            before = left
+        log.info("   没有证书，去掉了空的那一条")
+        return True
 
     def _paper(self, page: Page, ctx) -> bool:
         """The government's form CC-305 as a sheet in a frame of its own, which the page around it doesn't show as boxes:

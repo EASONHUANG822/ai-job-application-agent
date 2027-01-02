@@ -3097,6 +3097,34 @@ def of_a_reference(fields: list[dict]) -> set[str]:
     return out
 
 
+# a certificate's, a licence's: "Certification 1 — Issue Date — Month", "License Expiration Date"; then its lists by themselves, and what may stand in between
+_CERT = r"(?:certificat(?:e|ion)s?|licen[cs](?:e|es|ure)|credentials?)"
+_WHEN = r"(?:issued?|issuing|expir\w+|received|obtained|earned|completed|completion|renewal|effective|valid)"
+# not "Degree/Certificate Completion Date": that is the school's; nor a bare "Certification Date", which may stand beside a signature
+_PAPER_DATE = re.compile(rf"^(?!.*\b(?:education|work experience|degrees?|diploma|graduat\w+|school|college|university)\b)(?:\w+ ){{0,3}}?{_CERT}(?: (?:or|and) {_CERT})? "
+                         rf"(?:\d+ (?:.* )?|{_WHEN} )(?:date|month|year|day)(?: (?:month|year|day))?$|^date (?:\w+ )?{_CERT} {_WHEN}$")
+_A_DATE = re.compile(r"^(?:date|month|year|day|(?:issued?|issuing|effective|expir\w+|valid (?:from|to|until))(?: (?:date|on))?(?: (?:month|year|day))?|date (?:issued|obtained|received))$")
+_OF_A_PAPER = re.compile(rf"^(?:{_CERT} )?(?:number(?: id)?|no|id(?: number)?|type|state|country|issued by|issuing (?:organi[sz]ation|authority|agency|body|state)|(?:current|still|in) valid(?:ity)?)$")
+_NAMES_A_PAPER = re.compile(rf"^{_CERT}(?: (?:or )?{_CERT})?(?: (?:name|title|type))?$|^issuing (?:organi[sz]ation|authority|agency|body)$")
+
+
+def of_a_certificate(fields: list[dict]) -> set[str]:
+    """Date boxes about a certificate or a licence. Their lists may only say "Month" and "Year": Chicago Transit Authority's got
+    the months of graduation. Then what stands above them decides, and only a box for the certificate itself or for who issued it counts."""
+    labels, out = [norm(f.get("label") or "") for f in fields], set()
+    for i, (f, x) in enumerate(zip(fields, labels)):
+        if f["kind"] in ("file", "textarea", "checkbox", "checkbox_single"):
+            continue
+        if _PAPER_DATE.match(x):
+            out.add(f["id"])
+        elif _A_DATE.match(x):
+            above = next((j for j in range(i - 1, -1, -1) if not (_A_DATE.match(labels[j]) or _OF_A_PAPER.match(labels[j]) and not _NAMES_A_PAPER.match(labels[j]))), None)
+            if above is not None and _NAMES_A_PAPER.match(labels[above]) and fields[above]["kind"] != "textarea" and not (
+                    fields[above]["kind"] in ("checkbox", "checkbox_single", "radio", "buttons") and re.match(r"(?:date|month|day|year)$", x)):
+                out.add(f["id"])  # "Certification: [ ] I certify that ..." and a "Date" below it: the day it is signed
+    return out
+
+
 _SUFFIX = re.compile(r"(?i)^\W*((legal )?name )?suffix\W*$")
 _TITLE_BEFORE = re.compile(r"(?i)^\W*(mr|mrs|ms|miss|dr)\b")
 
@@ -3116,11 +3144,18 @@ def plan(fields: list[dict], llm: LLM, profile: dict, row, resume_pdf: Path, cac
                    **_applied_details(fields, row, page)}
     home = of_hometown(fields if page is None else page)
     someone = of_a_reference(fields if page is None else page)
+    if (papers := of_a_certificate(fields if page is None else page)) and row is not None and any(
+            re.match(r"(?i)certif|licen", k) for k in structured_resume(dict(row).get("resume")) or {}):
+        papers = set()  # the resume has one: the planner knows its dates
     for f in fields:
         if _SUFFIX.search(f.get("label") or "") and not f.get("required"):
             if f["kind"] in TEXT_KINDS and isinstance(f.get("value"), str) and _TITLE_BEFORE.search(f["value"]):
                 out.items.append(Item(f, "", "clear"))
             continue  # Jr., III, MBA: he has none. An employer's list begins with "Mr"
+        if f["id"] in papers and not rules_for(f.get("label") or "", employer):
+            if f.get("required"):
+                out.unknown.append(f"{_asks(f)}（证书或执照的日期，资料里没有）")
+            continue  # never a date of the schools'
         if f["id"] in someone:
             if f.get("required"):
                 out.unknown.append(f"{_asks(f)}（要一位推荐人）")  # nobody is made up as a reference

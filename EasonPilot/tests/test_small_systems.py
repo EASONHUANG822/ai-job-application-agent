@@ -426,6 +426,59 @@ def test_teamtailor_list_with_several_picks_shows_them(page):
     assert named(forms.snapshot(page, t.root), "How did you hear")["value"] == "LinkedIn"
 
 
+def yes_no(name, said, knocks_out, picked=""):
+    radios = "".join(f'<label><input type="radio" name="{name}" value="{v}" required {"checked" if v == picked else ""} onchange="look()">{v}</label>' for v in ("Yes", "No"))
+    return f'<fieldset data-out="{knocks_out}"><legend>{said}<sup>*</sup></legend>{radios}</fieldset>'
+
+
+def who_may_apply(*questions, always=False):
+    """The first questions in a box of their own; an answer that doesn't do brings up the sentence, and everything below stays grey."""
+    return f"""<form id="job-application-form"><section id="first"><div>{"".join(questions)}</div><div id="note" {"" if always else "hidden"}><h3>You have to meet these requirements to be able to apply</h3>
+      <p>Even though this role is not a match, we would love to <a href="#">connect with you</a> for future opportunities.</p></div></section>
+      <fieldset id="rest" disabled><label for="mail">Email<sup>*</sup></label><input id="mail" type="email" required><label for="why">Why this role?</label><textarea id="why"></textarea></fieldset>
+      <button>Submit application</button></form><script>function look() {{ const all = [...document.querySelectorAll('#first fieldset')], given = all.map((f) => (f.querySelector(':checked') || {{}}).value);
+        const out = all.some((f, i) => given[i] === f.dataset.out), done = given.every(Boolean);
+        document.getElementById('note').hidden = !(out || {str(always).lower()} && !done); document.getElementById('rest').disabled = out || !done; }}
+        look();</script>"""
+
+
+AUTHORIZED, NEARBY = "Are you authorized to work in the United States?", "Are you currently based in the Springfield region?"
+
+
+def test_teamtailor_says_who_may_not_apply(page):
+    t, ctx = Teamtailor(), SimpleNamespace()
+    at(page, t, "https://acme.teamtailor.com/jobs/1/applications/new", who_may_apply(yes_no("a", AUTHORIZED, "No"), yes_no("b", NEARBY, "No")))
+    t.clear_way(page, ctx)  # hidden
+    page.get_by_label("Yes").first.check()
+    t.clear_way(page, ctx)
+    page.get_by_label("No", exact=True).last.check()
+    with pytest.raises(Skip, match="网站规定：「Are you authorized.*」答了 Yes、「Are you currently based in the Springfield region.*」答了 No，有一题不符合就不能申请"):
+        t.clear_way(page, ctx)
+    with pytest.raises(Skip):
+        t.check(page, forms.snapshot(page, t.root), ctx)
+
+
+def test_teamtailor_names_the_only_question(page):
+    t = Teamtailor()
+    at(page, t, "https://acme.teamtailor.com/jobs/1/applications/new", who_may_apply(yes_no("b", NEARBY, "No", picked="No")))
+    with pytest.raises(Skip, match="网站规定：「Are you currently based in the Springfield region.*」答了 No，不符合就不能申请"):
+        t.clear_way(page, SimpleNamespace())
+
+
+@pytest.mark.parametrize("body", [
+    who_may_apply(yes_no("a", AUTHORIZED, "No", picked="Yes"), yes_no("b", NEARBY, "No", picked="Yes")),     # all of them met
+    who_may_apply(yes_no("a", AUTHORIZED, "No"), yes_no("b", NEARBY, "No"), always=True),                    # said before anything is answered
+    who_may_apply(yes_no("a", AUTHORIZED, "No", picked="Yes"), yes_no("b", NEARBY, "No"), always=True),      # one still open
+    who_may_apply(yes_no("b", NEARBY, "No", picked="No")).replace("You have to meet these requirements to be able to apply", "We can't wait to hear from you"),
+    who_may_apply(yes_no("b", NEARBY, "", picked="No")) + "<p>You have to meet these requirements to be able to apply</p>",  # beside the form, in the posting
+    TEAMTAILOR.replace("<form id=\"job-application-form\">", "<form id=\"job-application-form\"><p>You have to meet these requirements to be able to apply</p>"),  # under no question
+])
+def test_teamtailor_goes_on_otherwise(page, body):
+    t = Teamtailor()
+    at(page, t, "https://acme.teamtailor.com/jobs/1/applications/new", body)
+    t.clear_way(page, SimpleNamespace())
+
+
 STREETS = ["310 S Maple Blvd, St Louis MO 63105, United States", "310 N Maple Blvd, St Louis MO 63101-4804, United States"]
 
 

@@ -16,9 +16,9 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from . import accounts
-from .adapters import Blocked, dismiss_cookies, settle
+from .adapters import Blocked, Skip, dismiss_cookies, settle
 from .ats_tidy import TidyAdapter
-from .forms import Snapshot, snapshot
+from .forms import Snapshot, is_empty, snapshot
 
 OTHER_JOBS = re.compile(r"(?i)\b(other|future|new|upcoming) (job|employment|career|position|role|opportunit|posting|vacanc)")
 POSTING = re.compile(r"(?i)^(https://[^/?#]+(?:/[a-z]{2}(?:-[a-z]{2})?)?/jobs/\d+[^/?#]*)")
@@ -27,6 +27,15 @@ HELD = re.compile(r"(?i)^https://([^/?#]+)(?:/[a-z]{2}(?:-[a-z]{2})?)?/jobs/(\d+
 # text, with or without the number
 SENT = re.compile(r"(?i)/applications/[0-9a-f-]{36}/thanks|/jobs/\d+[^/?#]*/surveys(?:\?(?:[^#]*&)?job_application_id=[0-9a-f-]{36}|"
                   r"/(?-i:(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z]))[\w-]{40,}/?(?:[?#]|$))")
+# the questions that decide who may apply, once their box says that the answers don't do and a box elsewhere can't be filled: what was numbered in it
+_BARRED_JS = r"""(root) => {
+  const form = document.querySelector(root), said = /^\W*you (?:have to|must) meet (?:these|the|all) requirements to be able to apply\b/i;
+  const note = form && [...form.querySelectorAll('*')].find((e) => [...e.childNodes].some((n) => n.nodeType === 3 && said.test(n.data)) && e.checkVisibility({visibilityProperty: true}));
+  let box = note;
+  while (box && box !== form && !box.querySelector('input:not([type="hidden"]), select, button[aria-controls]')) box = box.parentElement;
+  const shut = (e) => !box.contains(e) && (e.matches(':disabled') || e.readOnly || e.closest('[aria-disabled="true"], [inert]'));
+  return box && box !== form && [...form.querySelectorAll('input:not([type="hidden"]), select, textarea')].some(shut) ? [...box.querySelectorAll('[data-ja-id]')].map((e) => e.dataset.jaId) : null;
+}"""
 MAIL_WAIT = 90  # seconds; MacLean-Fogg's came within one
 
 
@@ -76,6 +85,26 @@ class Teamtailor(TidyAdapter):
     def relevant(self, f: dict) -> bool:
         """Being kept for other jobs is optional, and at an employer the same box also asks for e-mails about new postings: left alone."""
         return not (f["kind"] == "checkbox_single" and not f.get("required") and OTHER_JOBS.search(f.get("label") or "")) and super().relevant(f)
+
+    def clear_way(self, page: Page, ctx) -> None:
+        self._barred(page)
+        super().clear_way(page, ctx)
+
+    def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
+        self._barred(page, all_done=True)
+        return super().check(page, snap, ctx)
+
+    def _barred(self, page: Page, all_done: bool = False) -> None:
+        """"You have to meet these requirements to be able to apply" under the first questions, and all below them grey for good: each box was tried
+        for eight seconds, and that was called a failure to fill.
+        While one of these questions is still open the sentence may only be telling what they are for."""
+        if (inside := page.evaluate(_BARRED_JS, self.root)) is None:
+            return
+        asked = [f for f in snapshot(page, self.root).fields if {f["id"], *(f.get("option_ids") or [])} & set(inside)]
+        if all(is_empty(f) for f in asked) or not all_done and any(is_empty(f) for f in asked) or page.evaluate(_BARRED_JS, self.root) is None:
+            return
+        given = "、".join(f"「{f['label'][:120]}」答了 {'、'.join(f['value']) if isinstance(f['value'], list) else f['value']}" for f in asked if not is_empty(f))
+        raise Skip(f"网站规定：{given}，{'有一题' if len(asked) > 1 else ''}不符合就不能申请")
 
     def start_url(self, row) -> str:
         m = POSTING.match(row["url"])

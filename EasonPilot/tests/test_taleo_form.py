@@ -434,3 +434,71 @@ def test_a_box_the_site_did_not_refuse_is_left_alone(page):
     assert named(snap, "School or University")["kind"] == "combobox" and named(snap, "Field of Study")["kind"] == "text"
     _, snap = at(page, SUGGESTS % (REFUSED, "Lincoln University in St. Louis (Wash U)", "id-1", ""))  # one that was picked is good
     assert named(snap, "School or University")["value"] == "Lincoln University in St. Louis (Wash U)"
+
+
+# ---- dates, and certificates nobody has
+
+MONTHS = "".join(f"<option>{m}</option>" for m in ("Month", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"))
+YEARS = "".join(f"<option>{y}</option>" for y in ("Year", 2028, 2027, 2026, 2025, 2024))
+
+
+def day(i, said, star=""):
+    """The words point at an id nothing has; the two lists are called "Month" and "Year", for screen readers."""
+    return f"""<fieldset class="input-date-time"><legend><label for="{i}"><span>{star}{said}<span class="hidden-audible"> If it will be received in the future, enter the expected date.</span><span class="hidden-audible">&nbsp;</span></span></label></legend>
+      <label for="{i}.month" class="hidden-audible">Month</label><select id="{i}.month" title="Month">{MONTHS}</select>
+      <label for="{i}.year" class="hidden-audible">Year</label><select id="{i}.year" title="Year">{YEARS}</select><input type="hidden" id="{i}.day"></fieldset>"""
+
+
+def certificate(star="", words="Do not list expired certifications.", row=True, stuck=False):
+    i = "et-page_0-careerSectionCertificationForm-certificationFragmentIter-0"
+    box = lambda end, said: f'<label for="{i}-dv_cs_certification_{end}">{said}<span class="hidden-audible"> </span></label><input type="text" id="{i}-dv_cs_certification_{end}">'  # noqa: E731
+    return f"<p>{words}</p>" + (f"""<fieldset class="no-border" id="row"><legend><h2>Certification 1</h2></legend>{box("Certification", "Certification")}{box("organization", "Issuing Organization")}{box("numberId", "Number/ID")}
+      {day(i + "-dv_cs_certification_dateReceived", "Issue Date", star)}{day(i + "-dv_cs_certification_expirationDate", "Expiration Date")}
+      <a href="#" id="{i}-cmdRemoveCertification" onclick="{'' if stuck else "document.getElementById('row').remove();"} return false">Remove Certification</a></fieldset>""" if row else "") + \
+        '<a href="#" id="et-page_0-careerSectionCertificationForm-cmdAddCertification" onclick="return false">Add Certification</a>'
+
+
+def test_a_date_is_named_after_what_it_is_the_date_of(page):
+    _, snap = at(page, day("x-csef-efi-0-frm-dv_cs_education_startDate", "Start Date") + day("x-csef-efi-1-frm-dv_cs_education_graduationDate", "Graduation Date", STAR % "mandatory-img")
+                 + day("x-we-wei-2-frm-dv_cs_experience_EndDate", "End Date") + day("x-avail", "Date Available to Work")
+                 + f"<fieldset><legend>Military Service 1</legend>{day('x-mil-0-from', 'From')}</fieldset>" + certificate())
+    dates = [f for f in snap.fields if f["kind"] == "select"]
+    assert [f["label"] for f in dates] == [f"{x} — {part}" for x in (
+        "Education 1 — Start Date", "Education 2 — Graduation Date", "Work Experience 3 — End Date", "Date Available to Work", "Military Service 1 — From",
+        "Certification 1 — Issue Date", "Certification 1 — Expiration Date") for part in ("Month", "Year")]
+    assert [bool(f["required"]) for f in dates] == [False, False, True, True] + [False] * 10, "the star stands at the words above, which point at nothing"
+    assert [f["label"] for f in snap.fields if f["kind"] == "text"] == [f"Certification 1 — {x}" for x in ("Certification", "Issuing Organization", "Number/ID")]
+
+
+def with_resume(monkeypatch, **more):
+    from jobagent import resume
+    monkeypatch.setattr(resume, "structured", lambda kind: {"education": [], "experience": [], **more})
+    return SimpleNamespace(row={"id": "1", "resume": "X", "company": "Acme"}, qa=[])
+
+
+def test_the_empty_certificate_goes(page, monkeypatch):
+    """Also with the months of graduation an earlier visit had left in it."""
+    ctx = with_resume(monkeypatch)
+    a, snap = at(page, certificate())
+    page.locator("select").first.select_option("Dec")
+    assert a.prepare(page, ctx) and not forms.snapshot(page, None).fields
+    assert not a._no_certificate(page, ctx), "nothing left to take away"
+
+
+@pytest.mark.parametrize("kw", [{"star": STAR % "mandatory-img"}, {"words": "You must specify 1 certification entry."}, {"words": "You must add at least one (1) license.", "row": False}])
+def test_a_certificate_that_has_to_be_there_is_the_persons(page, monkeypatch, kw):
+    a, _ = at(page, certificate(**kw))
+    with pytest.raises(Blocked, match="必须填证书或执照"):
+        a.prepare(page, with_resume(monkeypatch))
+    assert page.locator("#row").count() == kw.get("row", 1)
+
+
+def test_a_certificate_row_that_stays_stops_the_job(page, monkeypatch):
+    a, _ = at(page, certificate(stuck=True))
+    with pytest.raises(Blocked, match="证书那一栏的空表单去不掉"):
+        a.prepare(page, with_resume(monkeypatch))
+
+
+def test_who_has_a_certificate_keeps_the_row(page, monkeypatch):
+    a, _ = at(page, certificate())
+    assert not a._no_certificate(page, with_resume(monkeypatch, certifications=[{"name": "CFA Level I"}])) and page.locator("#row").count() == 1

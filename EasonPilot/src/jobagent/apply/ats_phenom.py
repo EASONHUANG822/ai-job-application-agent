@@ -2,17 +2,19 @@
 seven steps, no account. Other employers' Phenom sites only lead to Workday or SuccessFactors; those links are followed when a job is found."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import time
+from dataclasses import replace
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from .. import config
-from . import reuse
-from .adapters import Failed, Skip, Stalled, Unconfirmed, already_applied_reason, entry_problems, settle
+from . import forms, reuse
+from .adapters import Failed, Skip, Stalled, Unconfirmed, already_applied_reason, entry_problems, resume_targets, settle
 from .answers import _PLACEHOLDER, bare_pay, pay_number
 from .ats_tidy import TidyAdapter
 from .audit import correction
@@ -81,6 +83,23 @@ _NO_ANSWER = "() => { const r = ((window.phApp || {}).ddo || {}).response; retur
 _READ_IN = """root => { const mail = [...document.querySelectorAll(root + ' form.rjsf .field')].filter((f) => { const l = f.querySelector(':scope > label.control-label'), e = f.querySelectorAll('input[type="text"], input[type="email"]');
     return l && /^\\W*(home |personal |primary |your )?e-?mail\\b/i.test(l.textContent) && e.length === 1; }).map((f) => f.querySelector('input[type="text"], input[type="email"]'));
   return mail.length ? mail.some((e) => e.value.includes('@')) : null; }"""
+# how many entries of schools the form has
+_SCHOOLS = """root => new Set([...document.querySelectorAll(root + ' [id^="educationData["]')].map((e) => e.id.match(/^educationData\\[(\\d+)\\]/)).filter(Boolean).map((m) => m[1])).size"""
+# Press the one button that takes this box's own entry away: Merz has a red "-" beside each, Acadia "[-] Remove Education". The entry reaches as far up as
+# no box of another one comes in; with no such button there, or two, nothing is pressed
+_REMOVE_ITS_ENTRY = """box => {
+  const id = (e) => (e.id.match(/^(experience|education)Data\\[\\d+\\]/) || [''])[0], mine = id(box);
+  const alone = (a) => [...a.querySelectorAll('[id^="educationData["], [id^="experienceData["]')].every((e) => !id(e) || id(e) === mine);
+  if (!mine) return false;
+  let entry = box;
+  while (entry.parentElement && entry.parentElement.tagName !== 'FORM' && alone(entry.parentElement)) entry = entry.parentElement;
+  const press = [...entry.querySelectorAll('button, a, [role="button"]')].filter((b) => b.getClientRects().length && !b.closest('.rbt, .react-datepicker-popper'))
+    .filter((b) => { const t = b.innerText.trim(), says = [b.getAttribute('aria-label'), b.title, b.getAttribute('class')].join(' ');
+      return /^([-\u2013\u2212\u00d7]|\\W*(remove|delete)( (this )?(education|school|entry))?\\W*)$/i.test(t) || !t && /\\b(remove|delete)\\b/i.test(says); });
+  return press.length === 1 && (press[0].click(), true); }"""
+# "Enter" in a box of this form can stand for "Next". The search needs none: it answers while one types
+_NO_ENTER = """box => { const stop = (k) => { if (k.key === 'Enter' && k.target === box) { k.preventDefault(); k.stopImmediatePropagation(); } };
+  window.addEventListener('keydown', stop, true); window.__jaEnterAgain = () => window.removeEventListener('keydown', stop, true); }"""
 # every mail address the form shows, in words or in a box
 _MAILS = """root => [...document.querySelectorAll(root)].flatMap((r) => (r.innerText + '\\n' + [...r.querySelectorAll('input, textarea')].map((e) => e.value).join('\\n')).toLowerCase().match(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/g) || [])"""
 _OPTIONS = "e => [...e.options].map((o) => o.value ? o.textContent.trim() : '')"  # each at its own place in the list
@@ -88,6 +107,10 @@ _OPTIONS = "e => [...e.options].map((o) => o.value ? o.textContent.trim() : '')"
 
 def _opt_in(f: dict) -> bool:
     return f["kind"] == "checkbox_single" and not f.get("required") and bool(_OPT_IN.search(f.get("label") or "")) and not _MORE_THAN_MESSAGES.search(f["label"])
+
+
+# "offline-success": taken, and handed on to the employer's own system later. "Thank you for your Application" and the job's name stand there
+_SENT = ("", "success", "offline-success")
 
 
 def _after(url: str) -> str | None:
@@ -305,6 +328,96 @@ class Phenom(TidyAdapter):
             out.append("最后一页上写的是你的另一个邮箱，不是填进去的那个")
         return out + super().check_before_submit(page, ctx)
 
+    def leave_out_school(self, page: Page, errors: dict, ctx) -> int:
+        """As on SuccessFactors (Fluor) and Workday (Jefferson Health): Merz' list has neither Nanjing University nor an "Other", and no entry goes without a
+        school. The last entry goes then, never the school the applicant is at; the resume file still says it."""
+        from ..resume import structured
+        from .resume_fill import home_country
+        schools = (structured(ctx.row["resume"]) or {}).get("education") or []
+        n = len(schools)
+        if n < 2 or page.evaluate(_SCHOOLS, self.root) != n or resume_targets(ctx)["edu"] != n:
+            return 0
+        name, school = schools[-1].get("school") or "", lambda k: rf"(?i)education {k} — .*\b(school|university|college)\b"  # noqa: E731
+        asked = next((key for key, said in errors.items() if f"：下拉框里找不到 {name!r}" in said and re.match(school(n), key[1] or "")), None)
+        fields = forms.snapshot(page, self.root).fields
+        box = next((f for f in fields if (f["kind"], f["label"], f.get("nth", 0)) == asked), None)
+        first = lambda fs: next((str(f.get("value") or "") for f in fs if f["kind"] == "combobox" and re.match(school(1), f["label"])), "")  # noqa: E731
+        listed = first(fields)
+        if box is None or not listed or not forms.own_school(schools[0].get("school") or "", [listed]):
+            return 0
+        if (told := next((s for s in self.printed(page).splitlines() if forms.says_what_to_pick(s)), "")):
+            log.info("   网页自己写了没有这所学校怎么办（%s），这一段不删", told.strip()[:120])
+            return 0
+        if not self._list_lacks(page, box, name, listed, lambda known: home_country(known) or home_country(schools[-1])) or not page.locator(f'[data-ja-id="{box["id"]}"]').first.evaluate(_REMOVE_ITS_ENTRY):
+            return 0
+        for _ in range(12):  # three seconds: one that comes back stays on the form, and the job stops
+            page.wait_for_timeout(250)
+            left = page.evaluate(_SCHOOLS, self.root)
+        self.tidy(page)
+        if left != n - 1 or first(forms.snapshot(page, self.root).fields) != listed:
+            log.info("   点了这一段的删除，现在是 %s 段，没删成", left)
+            return 0
+        ctx.unlisted.add(name)
+        note = {"label": "Education", "kind": "note", "value": f"（删掉一段以后，表上还有 {left} 段学历，第一段还在）", "nth": 0}
+        ctx.qa.append({**note, "basis": "resume", "error": None})
+        log.info("   学校列表里没有「%s」，也没有“其他”，这一段填不了，删掉（简历上有），表上还有 %s 段", name, left)
+        return n
+
+    def _list_lacks(self, page: Page, f: dict, name: str, listed: str, home_country) -> bool:
+        """`forms.prompt_lacks` in this form's search box. Two things are different here. The box keeps the answers it has had, so that the second look for the
+        other school would say nothing about the server: that one is searched for once more by words that weren't used. And "nothing found" may stand
+        there because the server failed, which the page doesn't say. "Other" was typed already when the box was filled, so that the box may answer it out of
+        its memory, with a failure nobody heard of: it is asked for once more as well, by a word that wasn't used."""
+        known = next((e for e in config.profile().get("education") or [] if e.get("school") == name), {})
+        box, heard = page.locator(f'[data-ja-id="{f["id"]}"]').first, []
+        mine = lambda r: r.resource_type in ("xhr", "fetch") and urlsplit(r.url).hostname == urlsplit(page.url).hostname  # noqa: E731
+        answer, lost = lambda r: mine(r.request) and heard.append(r), lambda r: mine(r) and heard.append(None)
+
+        def failed(r) -> bool:
+            """Also a failure told in an answer that came through: "no such school" is a failure to Merz too, NO_RECORD_FOUND_ERROR."""
+            if r is None or not r.ok:
+                return True
+            try:
+                said = r.json()["applyGetReferences"]
+                return said.get("status") != "success" and said.get("statusCode") != "NO_RECORD_FOUND_ERROR"
+            except (PlaywrightError, ValueError, AttributeError, KeyError, TypeError):
+                return "applyGetReferences" in (r.request.post_data or "")  # asked for schools, and that is no answer; else it is somebody else's
+        page.on("response", answer)
+        page.on("requestfailed", lost)
+        box.evaluate(_NO_ENTER)
+        try:
+            names = [name, *(known.get("aliases") or [])]
+            if not forms.prompt_lacks(page, f, [*names, *(re.sub(r"(?i)\buniversity\b", "Uni", n) for n in names)], listed, home_country(known) or "", a_school="International College"):
+                return False
+            before = len(heard)
+            box.fill("", timeout=5000)
+            forms._mark_options(page)
+            box.fill("Othe", timeout=5000)
+            shown = forms._until_answered(page, 8000, floor=4000)
+            hits = [t for t in (forms._whole_list(page, top=shown) if shown else []) if not forms._NO_OPTIONS.match(t)]
+            told = [t for t in hits if (forms._ANY_OTHER.search(t) or forms.is_unlisted_school(t)) and not forms._OTHER_HIGH_SCHOOL.match(t)]
+            if not shown or len(heard) == before or told or len(hits) >= 90 or any(re.match(r"(?i)(loading|searching)", t) for t in shown):
+                log.info("   学校列表里到底有没有，说不准（换个词再搜「Other」，%s），这一段不删", "有：" + "、".join(told[:3]) if told else "网站没答清楚")
+                return False
+            before = len(heard)
+            box.fill("", timeout=5000)
+            forms._mark_options(page)
+            box.fill(listed[:-2], timeout=5000)
+            there = norm(listed) in map(norm, forms._until_answered(page, 8000, floor=4000))
+            bad = any([failed(r) for r in heard])
+            if not there or len(heard) == before or bad:
+                log.info("   学校列表里到底有没有，说不准（%s），这一段不删", "查的时候网站出过错" if bad else f"最后换个词再搜「{listed}」，网站没答出来")
+            return there and len(heard) > before and not bad
+        except PlaywrightError:
+            return False
+        finally:
+            page.remove_listener("response", answer)
+            page.remove_listener("requestfailed", lost)
+            with contextlib.suppress(PlaywrightError):
+                box.fill("", timeout=5000)
+                forms.close_list(page)
+                page.evaluate("() => window.__jaEnterAgain()")
+
     def filled(self, f: dict) -> bool:
         """Not to be answered: the two lists of the source (one half answered anew empties the other), a second phone nobody insists on (the same number
         again is none; AFL), and a voluntary yes to emails and text messages. The planner ticked Acadia's, though it is told not to."""
@@ -415,7 +528,26 @@ class Phenom(TidyAdapter):
                     box.press("Tab")
         numbered = any(re.match(r"(Work Experience|Education) \d+ — ", f.get("label") or "") for f in snap.fields)
         wrong += page.evaluate(_REFUSED, self.root)
-        return wrong + (entry_problems(snap, ctx) + self._other_dates(snap, ctx) if numbered and "resume" in ctx.row.keys() else []) + super().check(page, snap, ctx)
+        if getattr(ctx, "unlisted", ()) and (now := page.evaluate(_SCHOOLS, self.root)) > (most := resume_targets(ctx)["edu"]):
+            wrong.append(f"删掉的那段学历又回来了（现在 {now} 段，应该是 {most} 段）")
+        if numbered and "resume" in ctx.row.keys():
+            named = self._as_in_the_resume(snap, ctx)
+            wrong += entry_problems(named, ctx) + self._other_dates(named, ctx)
+        return wrong + super().check(page, snap, ctx)
+
+    @staticmethod
+    def _as_in_the_resume(snap: Snapshot, ctx) -> Snapshot:
+        """The applicant's own schools by the resume's names, for comparing only: Merz' list writes "Saint Louis" where the resume has "St. Louis", and the
+        one school counted as two, one missing and one too many."""
+        from ..resume import structured
+        mine = [e["school"] for e in (structured(ctx.row["resume"]) or {}).get("education") or [] if e.get("school")]
+
+        def name(f: dict) -> dict:
+            if not re.match(r"(?i)education \d+ — school or university\W*$", f.get("label") or "") or not isinstance(f.get("value"), str) or not f["value"]:
+                return f
+            own = [s for s in mine if forms.own_school(s, [f["value"]])]
+            return {**f, "value": own[0]} if len(own) == 1 else f
+        return replace(snap, fields=[name(f) for f in snap.fields])
 
     @staticmethod
     def _other_dates(snap: Snapshot, ctx) -> list[str]:
@@ -484,7 +616,7 @@ class Phenom(TidyAdapter):
     def is_success(self, snap: Snapshot) -> bool:
         """On the page after Submit only its address counts: "status=" with any word but success stands over the same green tick and the same thanks."""
         said = _after(snap.url)
-        return super().is_success(snap) if said is None else said in ("", "success")
+        return super().is_success(snap) if said is None else said in _SENT
 
     def already_applied(self, snap: Snapshot) -> str | None:
         return "" if _after(snap.url) == "alreadyapplied" else super().already_applied(snap)
@@ -494,7 +626,7 @@ class Phenom(TidyAdapter):
         said = _after(page.url)
         if said == "alreadyapplied":
             raise Skip(already_applied_reason(""))
-        if said not in (None, "", "success"):
+        if said is not None and said not in _SENT:
             raise Unconfirmed(f"网站的结果页写的不是成功（{said[:40]}），不确定有没有交上，请查邮箱确认")
 
     def another_page(self, page: Page) -> bool:  # asked every two seconds after Submit

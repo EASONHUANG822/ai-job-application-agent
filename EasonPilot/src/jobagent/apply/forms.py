@@ -1860,11 +1860,12 @@ def says_what_to_pick(text: str) -> bool:
     return any(_WHAT_TO_PICK.search(s) for s in re.split(r"(?<=[.!?])\s|\n", text or "") if len(s) < 400)
 
 
-def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: str = "") -> bool:
+def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: str = "", a_school: str = "") -> bool:
     """Whether Workday's own search says that its list has neither this school, by any of its names, nor an "Other".
     Every word is searched for anew and has to be answered, with "No Items." or with other schools: a slow list looks like one without the school.
     `listed` is a school of the same list, chosen in another entry. It is looked up before and after: a search that doesn't work, or a server that is
-    down, has "No Items." for that one too."""
+    down, has "No Items." for that one too.
+    `a_school`: a name that reads like a way out and is a school in this system's lists, "International College" among 22 others with that word. It counts as one only beside five or more such others in the same answer; alone it stops the job like any other way out."""
     box, net = _loc(page, f["id"]), traffic(page)
     if not listed or _pill_count(page, f):
         log.info("   学校列表里到底有没有，没有去查（%s），这一段不删", "这一段里已经选了一所" if listed else "第一段的学校还没选好")
@@ -1899,6 +1900,11 @@ def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: st
     def way_out(t: str) -> bool:
         return bool(_ANY_OTHER.search(t) or is_unlisted_school(t)) and not (college and _OTHER_HIGH_SCHOOL.match(t))
 
+    def without_it(hits: list[str]) -> list[str]:
+        if a_school and len({norm(t) for t in hits if re.search(r"(?i)\binternational\b", t) and not way_out(t)}) >= 5:
+            return [t for t in hits if norm(t) != norm(a_school)]
+        return hits
+
     why = ""
     try:
         if not works():
@@ -1907,6 +1913,7 @@ def prompt_lacks(page: Page, f: dict, names: list[str], listed: str, country: st
         for word in dict.fromkeys([*(str(n).split()[0] for n in names if str(n).split()), "Other", *([f"Other {country}"] if country else []), "Not", "Foreign",
                                    "International", "Unlisted", "None", "Non", "Non-US", "N/A", "Unknown", "Outside"]):
             hits = look(word)
+            hits = hits and without_it(hits)
             if hits is None or any(map(way_out, hits)) or any(own_school(n, hits) or any(school_named(n, t) for t in hits) for n in names):
                 told = [t for t in hits or [] if way_out(t)] or hits or []
                 why = f"搜「{word}」{'网站没答清楚' if hits is None else '有：' + '、'.join(told[:3])}"

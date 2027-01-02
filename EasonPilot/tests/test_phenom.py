@@ -219,6 +219,8 @@ def test_a_phone_the_site_calls_invalid_is_written_until_it_is_taken(site, takes
 @pytest.mark.parametrize("url, sent, before", [
     ("https://careers.example.test/us/en/applythankyou?jobSeqNo=1&status=success", True, False),
     ("https://careers.example.test/us/en/applythankyou?jobSeqNo=1", True, False),
+    ("https://careers.example.test/us/en/applythankyou?status=offline-success&jobSeqNo=1&jobApplicationId=undefined", True, False),  # Acadia, AFL
+    ("https://careers.example.test/us/en/applythankyou?status=offline-apply&jobSeqNo=1", False, False),
     ("https://careers.example.test/us/en/applythankyou?status=alreadyApplied&jobSeqNo=1", False, True),
     ("https://careers.example.test/us/en/applythankyou?status=failure", False, False),
     ("https://careers.example.test/us/en/apply?jobSeqNo=1&step=2", False, False)])

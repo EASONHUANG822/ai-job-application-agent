@@ -187,5 +187,12 @@ Optional settings added in this version, described in `config/*.example.yaml`:
 - **Pay beside a frequency**: when "Annual" is chosen and the figure is exactly the pay by the hour, the program writes the yearly one (`answers._pay_by_the_year`).
 - **Job boards number their postings like Teamtailor**: `rules._BOARDS` keeps them out of that rule.
 - **isolved Hire** (`*.isolvedhire.com`) is ApplicantPro under another name: four sent.
+- **Phenom's result page can say `status=offline-success`**: taken, and handed on to the employer's own system later; AFL's mail came six minutes after. It counts as sent. Any other word still means unconfirmed.
+- **A Phenom site rewrites the mail address**: some seconds after the upload it puts the school address from the resume into "Email Address". The program waits for that, compares before every Next and before Submit, and stops when his own address doesn't stay (`Phenom._put_back`, `check_before_submit`). A resume printed in full on the last page would stop it as well.
+- **React's calendar over months or days** (AFL, Merz, Acadia): picked by clicking (`forms._pick_month`); the site's own guess from "2022 - 2026" was January. An entry whose dates differ from the resume's isn't sent.
+- **A Phenom list of schools without his bachelor's school**: neither the school nor an "Other", and no entry goes without one. The last entry is taken off as on SuccessFactors and Workday, only when the search is known to work (`Phenom.leave_out_school`), and the last check is told.
+- **Phenom in front of UKG or iCIMS**: when the page's data says `"externalApply":false`, the form is on the employer's own site, whatever stands behind it; `找岗位/fronts.py` then files the job with `?ats=phenom`.
+- **Taleo's empty "Certification 1"** got the months of graduation. The row is removed when the resume has no certificate; a required one is the person's. Dates of certificates and licences are never taken from the schools on any system (`answers.of_a_certificate`).
+- **Teamtailor's "You have to meet these requirements to be able to apply"** (SprintRay: must be in Los Angeles) ends the job, with the questions named (`Teamtailor._barred`; tried on an imitation only).
 
 When you fix one of these, add a test in `tests/`, and update this list and "Known issues" in both READMEs.
