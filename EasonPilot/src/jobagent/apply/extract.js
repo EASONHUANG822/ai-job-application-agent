@@ -565,6 +565,9 @@
       if (drawn && drawn !== el && !value) value = text(drawn.querySelector('[class*="single-value"]'));
       const ant = el.closest('.ant-select');  // Dayforce: the box is empty, the choice is drawn beside it
       if (ant && !value) value = Array.from(ant.querySelectorAll('.ant-select-selection-item')).map(text).join(', ');
+      // Phenom's "What is your work style?": read as empty, the pick beside the box was entered a second time, and its words stayed in the box
+      const several = el.closest('.rbt-input-multi');
+      if (several) value = Array.from(several.querySelectorAll('.rbt-token')).map((t) => clean(Array.from(t.childNodes).filter((n) => n.nodeType === 3 || n.nodeType === 1 && !n.matches('button, .close, .rbt-close, .sr-only, .visually-hidden')).map((n) => n.textContent).join(''))).filter(Boolean).join(', ');
       if (el.matches('.select2-selection--multiple')) value = Array.from(el.querySelectorAll('.select2-selection__choice')).map((c) => c.title || text(c)).join(', ');
       if (/^\W*(select|choose)(?!(s|n|d|ed|ing)\b)/i.test(value) && !DECLINED.test(value)) value = '';
       // a list that can only be picked from has a read-only input (Dayforce's "Preferred Contact Method")

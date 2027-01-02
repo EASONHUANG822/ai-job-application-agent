@@ -11,16 +11,19 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
 from .. import config
+from . import reuse
 from .adapters import Failed, Skip, Stalled, Unconfirmed, already_applied_reason, entry_problems, settle
-from .answers import _PLACEHOLDER
+from .answers import _PLACEHOLDER, bare_pay, pay_number
 from .ats_tidy import TidyAdapter
-from .forms import Snapshot, close_calendars, norm, own_site_option
+from .audit import correction
+from .forms import Snapshot, _another_date, _slashes, close_calendars, fill_field, norm, own_site_option, same_school
 
 log = logging.getLogger("jobagent")
 SEQ = re.compile(r"(?i)/job/([A-Z0-9]+)(?:/|$)")  # CUWCUPUS80863EXTERNALENUS
 # what the page says about this one box: not about the number next to it, no standing hint ("help-block", the label), not "this is a valid phone number"
-_SAYS = r"""e => {
-  const bad = /should match pattern|(?<!\bis an? )valid (phone|mobile|telephone) number|(phone|mobile|telephone) number (is (in|not )|isn.t |must be )valid/i;
+_SAYS = r"""(e, of) => {
+  const long = /max(imum)? length allowed is \d+ (digits|characters|numbers)|(number|phone) (should|must|can) ?not exceed (the )?max(imum)? length/i;  // AFL, Merz
+  const bad = of ? new RegExp(of, 'i') : new RegExp(/should match pattern|(?<!\bis an? )valid (phone|mobile|telephone) number|(phone|mobile|telephone) number (is (in|not )|isn.t |must be )valid/.source + '|' + long.source, 'i');
   const cls = (n) => (n && n.getAttribute && n.getAttribute('class')) || '';
   const other = (n) => [...n.querySelectorAll('input, textarea')].some((o) => o !== e && !/^(hidden|checkbox|radio|button|submit|file)$/.test(o.type) && o.labels && o.labels.length);
   let at = e;
@@ -32,9 +35,20 @@ _SAYS = r"""e => {
     let marked = red(n) || e.getAttribute('aria-invalid') === 'true';
     for (let p = n; p; p = p === at ? null : p.parentElement) marked = marked || /error|danger|invalid/i.test(cls(p)) || p.getAttribute('role') === 'alert';
     if (hint(n) && !marked) continue;
-    return { pattern: /should match pattern/i.test(n.textContent), sure: marked || e.getAttribute('aria-invalid') !== 'false' };
+    return { pattern: /should match pattern/i.test(n.textContent), long: long.test(n.textContent), sure: marked || e.getAttribute('aria-invalid') !== 'false' };
   }
   return null; }"""
+# One like "St. Paul" kept the whole step back
+_LETTERS = r"only (alphabets?|alphabetic(al)? characters|letters)( and (white ?)?spaces?)? (is|are) allowed"
+_FIGURES = r"(enter|use|only|must be) (a )?(numbers?|digits|numeric)( values?)?( only)?\b"
+_TOWN = re.compile(r"(?i)^\W*(?:(?:home|current|mailing) )?(?:city|town|city ?/ ?town)\W*$")
+# a phone beside the first one, for which there is no other number
+_SECOND_PHONE = re.compile(r"(?i)^(?:.* — )?\W*(?:secondary|second|alternate|alternative|other|additional)\b.{0,12}\b(?:phone|mobile|cell|telephone)\b(?: ?(?:number|no\.?|type|ext(?:ension)?\.?|country code))?\W*(?:\(.*\)\W*)?$"
+                           r"|^\W*(?:secondary|alternate|alternative) (?:contact )?number\W*$")
+# "I consent to receive emails and informational text messages … participation is voluntary" (Acadia): that agrees to be written to, and to the terms of it
+_MORE_THAN_MESSAGES = re.compile(r"(?i)\b(?:certif(?:y|ies)|attest|background (?:check|screen\w*|investigation)|(?:to process|process(?:ed|ing))\b.{0,60}\b(?:data|information|application)|"
+                                 r"(?:data|information)\b.{0,60}\bprocess(?:ed|ing)|(?:true|accurate|correct)\b.{0,40}\b(?:true|accurate|correct|complete))\b")
+_OPT_IN = re.compile(r"(?i)\b(?:receiv(?:e|ing)|send(?:ing)? me)\b.{0,80}?\b(?:e-?mails?|texts?|text messages?|sms|newsletters?|marketing|promotion\w*|job alerts?)\b")
 # the job the page shows, out of the page's own data: its numbers, first the one its form goes by, and how many characters each of its questions takes
 _JOB = """() => { const j = ((((window.phApp || {}).ddo || {}).jobDetail || {}).data || {}).job || {}, asks = (j.jobsPreScreeningQuestions || {}).results, most = {};
   for (const q of Array.isArray(asks) ? asks : []) if (+q.maxLength > 0) most[String(q.questionName || '').replace(/\\s+/g, ' ').replace(/[\\s*]+$/, '').trim()] = +q.maxLength;
@@ -63,7 +77,17 @@ _REFUSED = r"""sel => { const root = document.querySelector(sel), out = [], word
   return out; }"""
 # the apply page's own data when its server got no form: {status: 404, error: "Error in WS call"}, and no `response` in it
 _NO_ANSWER = "() => { const r = ((window.phApp || {}).ddo || {}).response; return r && !r.response && r.error ? String(r.error) : ''; }"
+# the boxes for the applicant's mail address on this page, and whether the site has read the resume into the form: null where there is no such box
+_READ_IN = """root => { const mail = [...document.querySelectorAll(root + ' form.rjsf .field')].filter((f) => { const l = f.querySelector(':scope > label.control-label'), e = f.querySelectorAll('input[type="text"], input[type="email"]');
+    return l && /^\\W*(home |personal |primary |your )?e-?mail\\b/i.test(l.textContent) && e.length === 1; }).map((f) => f.querySelector('input[type="text"], input[type="email"]'));
+  return mail.length ? mail.some((e) => e.value.includes('@')) : null; }"""
+# every mail address the form shows, in words or in a box
+_MAILS = """root => [...document.querySelectorAll(root)].flatMap((r) => (r.innerText + '\\n' + [...r.querySelectorAll('input, textarea')].map((e) => e.value).join('\\n')).toLowerCase().match(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/g) || [])"""
 _OPTIONS = "e => [...e.options].map((o) => o.value ? o.textContent.trim() : '')"  # each at its own place in the list
+
+
+def _opt_in(f: dict) -> bool:
+    return f["kind"] == "checkbox_single" and not f.get("required") and bool(_OPT_IN.search(f.get("label") or "")) and not _MORE_THAN_MESSAGES.search(f["label"])
 
 
 def _after(url: str) -> str | None:
@@ -111,7 +135,15 @@ class Phenom(TidyAdapter):
           if (!t.id) t.id = 'ja-tick-' + (++window.__jaMade);
           if (all && !(l && words(l).replace(/[\s*]/g, ''))) call(g, 'ja-says-' + t.id, all);
           else if (part && words(part)) call(g, 'ja-part-' + t.id, words(part));
-          if (/^\s*\*/.test(words(g)) || g.querySelector('.required')) did = set(t, 'aria-required', 'true') || did;
+          // Acadia calls its yes to emails and text messages required where only a program reads it, and hides the star: what the applicant sees says
+          // "participation is voluntary"
+          // once the page has called it required, it stays so: the words beside it go when it is ticked
+          const must = window.__jaMust = window.__jaMust || {};
+          if (all && wrong && wrong.getClientRects().length && /\brequired\b|must be (checked|selected|accepted)/i.test(words(wrong))) must[all] = true;
+          const star = [...g.querySelectorAll('.required')], unseen = !t.required && !star.some((e) => e.getClientRects().length);
+          if (must[all]) did = set(t, 'aria-required', 'true') || did;
+          else if (unseen && /\breceiv\w*\b.{0,80}\b(e-?mails?|texts?|text messages?|sms)\b/i.test(words(g)) && /\bvoluntary\b/i.test(words(g))) did = set(t, 'aria-required', 'false') || did;
+          else if (/^\s*\*/.test(words(g)) || star.length) did = set(t, 'aria-required', 'true') || did;
         }
       }
       // a question with several answers: all of them went by the name of the step ("Application Form"), and two lists of boxes were one question
@@ -215,8 +247,68 @@ class Phenom(TidyAdapter):
         changed = super().prepare(page, ctx) or late
         return self._where_from(page, ctx) or changed
 
+    def resume_read(self, page: Page, first: int = 0) -> None:
+        """Nothing on the page says that the site is still reading the resume. With the answers known from a trial run the boxes were filled 3.5 s after the
+        upload, and then the resume's school address came into "Email Address". So after an upload
+        its own mail address is waited for, eight seconds more at most: AFL's leaves the box empty."""
+        super().resume_read(page, first)
+        until = time.monotonic() + (8 if first else 0)
+        while page.evaluate(_READ_IN, self.root) is False and time.monotonic() < until:
+            page.wait_for_timeout(300)
+        page.wait_for_timeout(500 if first else 0)  # the other boxes come with it
+
+    @staticmethod
+    def _facts(ctx) -> dict:
+        """What was last entered in each box, where it was a fact of the profile. After a trial run such an answer may only say "as in the trial"
+        (Viega's "E-Mail"): it counts when it is one of the applicant's own contact data."""
+        plain, me = lambda v: re.sub(r"[\W_]", "", str(v or "")).lower(), getattr(ctx, "profile", None) or {}  # noqa: E731
+        contact = me.get("contact") or {}
+        own = {plain(v) for d in (me.get("name") or {}, contact, contact.get("address") or {}) for v in d.values() if isinstance(v, str)} - {""}
+        last = {(q.get("label"), q.get("nth", 0)): q for q in getattr(ctx, "qa", ())}
+        known = lambda q: (b := str(q.get("basis") or "")).startswith("fact") or b.startswith(reuse.BASIS) and plain(q.get("value")) in own  # noqa: E731
+        return {k: str(q["value"]) for k, q in last.items() if known(q) and not q.get("error") and re.search(r"[^\W_]", str(q.get("value") or ""))}
+
+    def _put_back(self, page: Page, snap: Snapshot, ctx) -> list[str]:
+        """A contact box that shows something else than was entered got it from the site, out of the resume: what was entered goes in again, twice at
+        most. Only where more than the punctuation differs. A mail address that doesn't stay stops the job; the last check sees to the other boxes."""
+        plain = lambda v: re.sub(r"[\W_]", "", str(v or "")).lower()  # noqa: E731
+        facts, wrong = self._facts(ctx), []
+        for f in snap.fields:
+            want = facts.get((f.get("label"), f.get("nth", 0)))
+            if f["kind"] not in ("text", "email", "tel") or not want or re.match(r"(Work Experience|Education) \d+ — ", f["label"]) or correction(ctx, f) is not None:
+                continue
+            box, mail = page.locator(f'[data-ja-id="{f["id"]}"]').first, "@" in want
+            there = lambda: (has := box.input_value().strip().lower()) == want.strip().lower() or not mail and (  # noqa: B023, E731
+                plain(has) == plain(want) or plain(has)[-10:] == plain(want)[-10:] and plain(want)[-10:].isdigit())  # a phone with or without the country's code
+            if there() or not f.get("required") and not box.input_value().strip():  # empty: the same words on a later page, left so on purpose
+                continue
+            for _ in range(2):
+                fill_field(page, f, want, lambda _: None)
+                box.press("Tab")
+                page.wait_for_timeout(1000)  # it may come back once the cursor has left the box
+                if there():
+                    break
+            f["value"] = box.input_value()
+            log.info("   网站把「%s」改成了别的，按资料重新填%s", f["label"][:40], "上" if there() else "，还是没填上")
+            if mail and not there():
+                wrong.append(f"{f['label'][:40]}（网站总把它改成别的邮箱）")
+        return wrong
+
+    def check_before_submit(self, page: Page, ctx) -> list[str]:
+        """Once more what each page showed when it was left, and what the last one shows now: never sent with another mail address than was entered."""
+        facts, same = self._facts(ctx), lambda a, b: str(a or "").strip().lower() == str(b or "").strip().lower()
+        left = {(s.get("label"), s.get("nth", 0)): s.get("value") for s in ctx.seen}
+        out = [f"「{k[0][:40]}」翻页时网页上不是填进去的那个邮箱" for k, v in left.items() if "@" in facts.get(k, "") and str(v or "").strip() and not same(v, facts[k])]
+        entered = {str(q.get("value") or "").strip().lower() for q in ctx.qa if "@" in str(q.get("value") or "")}
+        own = {str(a).strip().lower() for k in ("email", "school_email") if (a := (ctx.profile.get("contact") or {}).get(k))}
+        if entered and own & set(page.evaluate(_MAILS, self.root)) - entered:
+            out.append("最后一页上写的是你的另一个邮箱，不是填进去的那个")
+        return out + super().check_before_submit(page, ctx)
+
     def filled(self, f: dict) -> bool:
-        return f["id"] in self._mine  # one half answered anew empties the other
+        """Not to be answered: the two lists of the source (one half answered anew empties the other), a second phone nobody insists on (the same number
+        again is none; AFL), and a voluntary yes to emails and text messages. The planner ticked Acadia's, though it is told not to."""
+        return f["id"] in self._mine or _opt_in(f) or not f.get("required") and bool(_SECOND_PHONE.search(f.get("label") or ""))
 
     def _where_from(self, page: Page, ctx) -> bool:
         """Two lists for one question, the second one filled by the first: after "Social Media" Corning's offers Facebook, Instagram and WeChat, none
@@ -284,19 +376,28 @@ class Phenom(TidyAdapter):
     def check(self, page: Page, snap: Snapshot, ctx) -> list[str]:
         """Beside the phone it only says "should match pattern …", at Viega "Please enter a valid phone number": the same number as digits, or with
         the country's code. Viega's Submit did nothing while that stood there, and the job counted as unconfirmed."""
-        wrong = []
         close_calendars(page)
+        for f in snap.fields:
+            if _opt_in(f) and f.get("value") and norm(f["label"]) not in getattr(ctx, "insists", ()):  # ticked by the site, or in an earlier visit
+                fill_field(page, f, False, lambda _: None)
+        self._only_figures(page, snap, ctx)
+        wrong, first = self._put_back(page, snap, ctx) + self._only_letters(page, snap), set()
         for f in snap.fields:
             digits = re.sub(r"^1(?=\d{10}$)", "", re.sub(r"\D", "", str(f.get("value") or "")))  # the country's code has a list of its own
             if f["kind"] not in ("text", "tel") or len(digits) != 10 or not re.search(r"(?i)\b((tele|cell)?phone|mobile|cell(ular)?)\b", f.get("label") or "") \
                     or re.match(r"\s*\+(?!1)", str(f["value"])):  # another country's
                 continue
             box = page.locator(f'[data-ja-id="{f["id"]}"]').first
+            if _SECOND_PHONE.search(f["label"]) and not f.get("required") and digits in first:
+                box.fill("")  # put there by the site, out of the resume
+                box.press("Tab")
+                continue
+            first.add(digits)
             says = box.evaluate(_SAYS)
             if not says:
                 continue
             whole = f["value"]
-            for new in (digits,) if says["pattern"] else (digits, f"+1{digits}", f"+1 {digits}"):  # digits please every pattern of theirs
+            for new in (digits,) if says["pattern"] or says["long"] else (digits, f"+1{digits}", f"+1 {digits}"):  # digits please every pattern of theirs
                 box.fill(new)
                 if re.sub(r"\D", "", box.input_value())[-10:] != digits:  # a box for eleven characters cuts the last digit off: another number
                     box.fill(whole)
@@ -314,14 +415,67 @@ class Phenom(TidyAdapter):
                     box.press("Tab")
         numbered = any(re.match(r"(Work Experience|Education) \d+ — ", f.get("label") or "") for f in snap.fields)
         wrong += page.evaluate(_REFUSED, self.root)
-        return wrong + (entry_problems(snap, ctx) if numbered and "resume" in ctx.row.keys() else []) + super().check(page, snap, ctx)
+        return wrong + (entry_problems(snap, ctx) + self._other_dates(snap, ctx) if numbered and "resume" in ctx.row.keys() else []) + super().check(page, snap, ctx)
 
     @staticmethod
-    def _taken(page: Page, box) -> bool:
+    def _other_dates(snap: Snapshot, ctx) -> list[str]:
+        """The resume has only the years of a school, and the site wrote January for them ("2022 - 2026": 01/2026). Typing didn't change that, and it
+        was to be sent."""
+        from ..resume import structured
+        rows, out, first = {}, [], lambda v: norm(re.split(r"\s+[—-]\s+", v or "")[0])
+        for f in snap.fields:
+            if m := re.match(r"(?i)^((?:work experience|education) \d+) — (company|school or university|from|to|start date|end date)\W*$", f.get("label") or ""):
+                rows.setdefault(m[1], {})[{"from": "start", "start date": "start", "to": "end", "end date": "end"}.get(m[2].lower(), "name")] = str(f.get("value") or "")
+        data = structured(ctx.row["resume"]) or {}
+        for row, has in rows.items():
+            own = [e for e in data.get("experience") or [] if first(e.get("company")) == first(has.get("name"))] if row.lower().startswith("work") else \
+                [e for e in data.get("education") or [] if has.get("name") and same_school(e.get("school") or "", [has["name"]])]
+            if len(own) == 1:  # twice at one place: which of the two isn't known here
+                out += [f"{row} 的{said}日期是 {has[k]}，简历上是 {own[0][k]}" for k, said in (("start", "开始"), ("end", "结束")) if _another_date(_slashes(has.get(k, "")), str(own[0].get(k) or ""))]
+        return out
+
+    def _only_figures(self, page: Page, snap: Snapshot, ctx) -> None:
+        """"What is your minimum acceptable salary?" takes no "Negotiable" at Acadia: "Please enter numbers only". The figure of the
+        applicant's own goes in, and the record gets what the box shows now."""
+        for f in snap.fields:
+            if f["kind"] != "text" or not re.search(r"(?i)\b(salary|pay|wages?|compensation|rate)\b", f.get("label") or "") \
+                    or re.search(r"(?i)\b(current(ly)?|present|existing|recent|history|past|former|last|previous|prior)\b", f["label"]) \
+                    or not (pay := pay_number(f["label"], f.get("value"), ctx.profile) or bare_pay(f["label"], f.get("value"))):
+                continue
+            box = page.locator(f'[data-ja-id="{f["id"]}"]').first
+            if not box.evaluate(_SAYS, _FIGURES) or fill_field(page, f, pay, lambda _: None):
+                continue
+            box.press("Tab")
+            log.info("   「%s」只收数字，填了 %s", f["label"][:50], pay)
+            for q in (*ctx.qa, *getattr(ctx, "seen", ())):
+                if q.get("label") == f["label"] and q.get("nth", 0) == f.get("nth", 0):
+                    q["value"] = pay
+
+    def _only_letters(self, page: Page, snap: Snapshot) -> list[str]:
+        """Acadia takes no "St. Paul": "Only alphabets and space are allowed." The town is written without its dot, and only where the site says so. Any
+        other box it says this of stops the job: a name is never changed, and what may be left out of an address or a school isn't known."""
+        wrong = []
+        for f in snap.fields:
+            if f["kind"] != "text" or not re.search(r"[^A-Za-z ]", str(f.get("value") or "").strip()):
+                continue
+            box = page.locator(f'[data-ja-id="{f["id"]}"]').first
+            if not box.evaluate(_SAYS, _LETTERS):
+                continue
+            if _TOWN.match(f.get("label") or ""):
+                box.fill(new := " ".join(re.sub(r"[-–/,]", " ", re.sub(r"[.'’]", "", str(f["value"]))).split()))
+                box.press("Tab")
+                log.info("   网站的城市名只收字母和空格，去掉了标点")
+                if self._taken(page, box, _LETTERS) and box.input_value() == new:
+                    continue
+            wrong.append(f"{f['label'][:40]}（网站说只能写字母和空格）")
+        return wrong
+
+    @staticmethod
+    def _taken(page: Page, box, of: str | None = None) -> bool:
         """The complaint is gone and stays away for a second: typing takes it off, leaving the box may bring it back."""
         until, quiet = time.monotonic() + 2.5, None
         while (now := time.monotonic()) < until:
-            quiet = None if box.evaluate(_SAYS) else quiet or now
+            quiet = None if box.evaluate(_SAYS, of) else quiet or now
             if quiet and now - quiet >= 1:
                 return True
             page.wait_for_timeout(150)

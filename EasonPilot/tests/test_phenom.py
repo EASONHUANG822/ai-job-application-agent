@@ -1,4 +1,6 @@
 """Phenom's own form on the employer's address (?ats=phenom), and ApplicantStack's red list after Submit. Local pages and a fictional applicant only."""
+import re
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -316,3 +318,307 @@ def test_the_end_of_a_job_is_no_pay_range():
     assert of("07/2026") is None and of("Jul 2026") is None and of("2026") is None
     assert of("Negotiable") is None or of("Negotiable").basis == "clear"
     assert of("60000").basis == "clear"
+
+
+def complains(page, box, takes, says):
+    """The site's own check of one box, a moment after the cursor left it."""
+    page.evaluate("""([box, takes, says]) => { const c = document.querySelector(box), s = document.createElement('div'); s.className = 'error-detail'; c.closest('.field').append(s);
+      const look = () => { s.textContent = new RegExp(takes).test(c.value) ? '' : says; }; c.addEventListener('blur', () => setTimeout(look, 300)); look(); }""", [box, takes, says])
+
+
+PHONES = """<div class="phenom-form-container"><form class="rjsf">
+<div class="field field-string"><label class="control-label" for="one">Primary Phone<span class="required">*</span></label><input id="one" type="text" required value="(314) 555-0142"></div>
+<div class="field field-string"><label class="control-label" for="two">Secondary Phone</label><input id="two" type="text" value="SECOND"></div><button type="button">Next</button></form></div>"""
+
+
+@pytest.mark.parametrize("says", ["Max length allowed is 10 digits.", "Phone number should not exceed maximum length"])  # AFL, Merz
+@pytest.mark.parametrize("takes, want, wrong", [(r"^\d{10}$", "3145550142", False), (r"^\d{7}$", "3145550142", True)])
+def test_a_phone_that_is_too_long_is_written_as_digits(site, says, takes, want, wrong):  # noqa: F811
+    page, a = site(PHONES.replace("SECOND", "")), Phenom()
+    complains(page, "#one", takes, says)
+    said = a.check(page, forms.snapshot(page, a.root), job(row=ROW))
+    assert page.input_value("#one") == want and bool(said) is wrong and all("Primary Phone" in x for x in said)
+
+
+@pytest.mark.parametrize("second, left", [("(314) 555-0142", ""), ("314 555 0199", "314 555 0199"), ("", "")])
+def test_the_same_number_is_no_second_phone(site, second, left):  # noqa: F811
+    """AFL: the optional box got the first number once more. One he has to fill in is filled in."""
+    page, a = site(PHONES.replace("SECOND", second)), Phenom()
+    snap = forms.snapshot(page, a.root)
+    assert [a.filled(f) for f in snap.fields] == [False, True] and not a.filled({**snap.fields[1], "required": True})
+    assert not a.check(page, snap, job(row=ROW))
+    assert page.input_value("#one") == "(314) 555-0142" and page.input_value("#two") == left
+
+
+NAMES = """<div class="phenom-form-container"><form class="rjsf">
+<div class="field field-string"><label class="control-label" for="last">Legal Last Name<span class="required">*</span></label><input id="last" type="text" required value="O'Neil-Rivera"></div>
+<div class="field field-string"><label class="control-label" for="city">City<span class="required">*</span></label><input id="city" type="text" required value="TOWN"></div>
+<button type="button">Continue</button></form></div>"""
+ONLY = "Only alphabets and space are allowed."
+
+
+@pytest.mark.parametrize("town, want", [("St. Paul", "St Paul"), ("Winston-Salem", "Winston Salem"), ("O'Fallon", "OFallon")])
+def test_the_town_without_its_dot_only_where_the_site_says_so(site, town, want):  # noqa: F811
+    """Acadia: a town like "St. Paul" kept the whole step back."""
+    page, a = site(NAMES.replace("TOWN", town)), Phenom()
+    assert not a.check(page, forms.snapshot(page, a.root), job(row=ROW)) and page.input_value("#city") == town
+    complains(page, "#city", "^[A-Za-z ]*$", ONLY)
+    assert not a.check(page, forms.snapshot(page, a.root), job(row=ROW))
+    assert page.input_value("#city") == want and page.input_value("#last") == "O'Neil-Rivera"
+
+
+def test_a_name_is_never_changed_and_a_town_that_is_still_refused_stops(site):  # noqa: F811
+    page, a = site(NAMES.replace("TOWN", "St. Paul 2")), Phenom()
+    complains(page, "#last", "^[A-Za-z ]*$", ONLY)
+    complains(page, "#city", "^[A-Za-z ]*$", ONLY)
+    said = a.check(page, forms.snapshot(page, a.root), job(row=ROW))
+    assert [x.split("（")[0].rstrip("*") for x in said] == ["Legal Last Name", "City"] and page.input_value("#last") == "O'Neil-Rivera"
+
+
+VOLUNTARY = """By checking this box, I consent to receive emails and informational text messages from Example regarding job opportunities and career-related news. I
+understand participation is voluntary and I can unsubscribe at any time. By checking this box, I also accept the Terms of Service and Privacy Policy."""
+
+
+@pytest.mark.parametrize("words, star, opt_in", [
+    (VOLUNTARY, "", True),
+    ("By Checking this box, I consent to receive transactional and marketing text messages regarding employment opportunities.", "", True),
+    (VOLUNTARY, '<span class="required">*</span>', False),  # the site insists: the planner's to answer, as before
+    ("I certify that what I entered is true", "", False), ("Willing to Relocate", "", False)])
+def test_a_voluntary_yes_to_messages_is_not_given(site, words, star, opt_in):  # noqa: F811
+    """Acadia: the planner ticked it. One that is ticked already is cleared, unless the page wouldn't go on without it."""
+    page, a = site(f"""<div class="phenom-form-container"><form class="rjsf">{PART % "<h2>Personal Information</h2>"}<div class="field field-boolean"><div class="checkbox">
+      <label><input type="checkbox" id="news" checked>{star}<span>{words}</span></label></div></div><button type="button">Continue</button></form></div>"""), Phenom()
+    a.tidy(page)
+    snap = forms.snapshot(page, a.root)
+    assert a.filled(snap.fields[0]) is opt_in
+    insisted = job(row=ROW)
+    insisted.insists = {forms.norm(snap.fields[0]["label"])}
+    a.check(page, snap, insisted)
+    assert page.is_checked("#news")
+    a.check(page, snap, job(row=ROW))
+    assert page.is_checked("#news") is not opt_in
+
+
+# The calendar's head is a list of years, with one of months beside it over the days. What is typed is
+# thrown away when it closes: what was there before comes back. This one draws itself anew after each choice, as React does.
+HEADED = """<script>
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function openIt(e) { const w = e.closest('.react-datepicker-wrapper'), days = e.dataset.days; if (w.nextElementSibling) return; let y = 2027, m = 0;
+  const two = (n) => String(n).padStart(2, '0'), p = document.createElement('div'); p.className = 'react-datepicker-popper'; w.after(p);
+  p.style = 'position:absolute;z-index:9;background:#fff;width:300px;height:300px';
+  const years = [2021, 2022, 2023, 2024, 2025, 2026, 2027].map((x) => `<option value="${x}">${x}</option>`).join(''), list = '<select class="range-select">';
+  const pick = (v) => { e.value = e.dataset.held = v; p.remove(); };
+  const draw = () => { const off = (d) => days && e.dataset.last && `${y}-${two(m + 1)}-${two(d)}` > e.dataset.last ? ' react-datepicker__day--disabled' : '';
+    const day = (d, n, out) => `<div class="react-datepicker__day react-datepicker__day--0${two(d)}${out}${off(d)}" aria-label="Choose Monday, ${MONTHS[(n + 12) % 12]} ${d}th, ${n < 0 ? y - 1 : y}">${d}</div>`;
+    p.innerHTML = `<div class="react-datepicker"><div class="react-datepicker__header react-datepicker__header--custom"><button type="button">&lt;</button>${list}${years}</select>`
+      + (days ? list + MONTHS.map((x) => `<option value="${x}">${x}</option>`).join('') + '</select>' : '') + '</div>'
+      + (days ? day(30, m - 1, ' react-datepicker__day--outside-month') + [...Array(30).keys()].map((d) => day(d + 1, m, '')).join('')
+        : MONTHS.map((x, n) => `<div class="react-datepicker__month-text react-datepicker__month-${n}" aria-label="Choose ${x} ${y}">${x.slice(0, 3)}</div>`).join('')) + '</div>';
+    const [a, b] = p.querySelectorAll('select'); a.value = y; a.onchange = () => { y = +a.value; draw(); };
+    if (b) { b.value = MONTHS[m]; b.onchange = () => { m = MONTHS.indexOf(b.value); draw(); }; }
+    p.querySelectorAll('[aria-label^="Choose"]').forEach((c) => { c.onclick = () => { if (/disabled/.test(c.className)) return;
+      const n = MONTHS.findIndex((x) => c.getAttribute('aria-label').includes(x)); pick(days ? `${two(n + 1)}-${two(+c.textContent)}-${y}` : `${two(n + 1)}/${y}`); }; }); };
+  draw(); }
+document.addEventListener('mousedown', (ev) => { if (ev.target === document.body) document.querySelectorAll('.react-datepicker-popper').forEach((p) => { p.previousElementSibling.querySelector('input').value =
+  p.previousElementSibling.querySelector('input').dataset.held || ''; p.remove(); }); });
+</script>"""
+
+
+def headed(days=""):
+    def box(n, key, label, value):
+        name = f"educationData[{n}].{key}"
+        at = CALENDAR.replace("YEARS", "") % (name, value, name) if "fromTo" in key else f'<input type="text" id="{name}" value="{value}">'
+        return f'<div class="field"><label for="{name}">{label}</label>{at.replace("<input ", f"<input data-held={chr(34)}{value}{chr(34)} data-days={chr(34)}{days}{chr(34)} ", 1)}</div>'
+    names, old = ("Start Date", "End Date") if days else ("From", "To"), "01-01-2026" if days else "01/2026"
+    rows = "".join(box(n, "schoolName", "School", s) + box(n, "fromTo.startDate", names[0], "") + box(n, "fromTo.endDate", names[1], old if n else "")
+                   for n, s in enumerate(["UNIVERSITY OF MICHIGAN", "University of Toronto"]))
+    return f'<div class="phenom-form-container"><form class="rjsf"><fieldset id="educationData"><legend>Education</legend>{rows}</fieldset><button type="button">Next</button></form></div>{HEADED}'
+
+
+@pytest.mark.parametrize("days, box, want, now, wrong", [
+    ("", "1 — From", "09/2022", "09/2022", ""), ("", "2 — To", "06/2026", "06/2026", ""),  # there was "01/2026", made of the resume's "2022 - 2026"
+    ("", "1 — From", "09/2019", "", "空"), ("", "2 — To", "05/2028", "01/2026", "01/2026"),  # years it doesn't offer
+    ("1", "1 — Start Date", "09-01-2022", "09-01-2022", ""), ("1", "2 — End Date", "06-30-2026", "06-30-2026", ""), ("1", "2 — End Date", "06/2026", "06-15-2026", ""),
+    ("1", "2 — End Date", "05-31-2028", "01-01-2026", "01-01-2026")])
+def test_a_calendar_with_lists_in_its_head_is_clicked(site, days, box, want, now, wrong):  # noqa: F811
+    page, a = site(headed(days)), Phenom()
+    a.tidy(page)
+    f = next(f for f in forms.snapshot(page, a.root).fields if f["label"] == f"Education {box}")
+    said = forms.fill_field(page, f, want, lambda v: None)
+    assert (wrong in said) if wrong else said is None
+    assert page.locator(f'[data-ja-id="{f["id"]}"]').input_value() == now
+
+
+def test_a_day_that_cannot_be_picked_is_not_clicked(site):  # noqa: F811
+    page, a = site(headed("1")), Phenom()
+    a.tidy(page)
+    page.evaluate("() => document.querySelectorAll('input').forEach((e) => { e.dataset.last = '2027-01-02'; })")  # no day after today, for the first day
+    f = next(f for f in forms.snapshot(page, a.root).fields if f["label"] == "Education 1 — Start Date")
+    assert "空" in forms.fill_field(page, f, "05-01-2027", lambda v: None) and not page.input_value('[id="educationData[0].fromTo.startDate"]')
+
+
+@pytest.mark.parametrize("days", ["", "1"])
+def test_a_month_the_resume_does_not_have_stops_the_step(site, days):  # noqa: F811
+    """Acadia: a degree that ended in June stood there as "01-01-2026", and the step was left."""
+    page, a = site(headed(days)), Phenom()
+    a.tidy(page)
+    ctx = job(row={**ROW, "resume": "SDE"})
+    ends = [x for x in a.check(page, forms.snapshot(page, a.root), ctx) if "结束日期" in x]
+    assert len(ends) == 1 and ends[0].startswith("Education 2 ") and "2026-06" in ends[0]
+    f = next(f for f in forms.snapshot(page, a.root).fields if re.search("Education 2 — (To|End Date)", f["label"]))
+    assert forms.fill_field(page, f, "06-30-2026" if days else "06/2026", lambda v: None) is None
+    assert not [x for x in a.check(page, forms.snapshot(page, a.root), ctx) if "日期" in x]
+
+
+PAY = """<div class="phenom-form-container"><form class="rjsf">
+<div class="field field-string"><label class="control-label" for="pay">What is your minimum acceptable salary?<span class="required">*</span></label><input id="pay" type="text" required value="VALUE"></div>
+<div class="field field-string"><label class="control-label" for="dates">Dates of earlier employment here<span class="required">*</span></label><input id="dates" type="text" required value="N/A"></div>
+<button type="button">Continue</button></form></div>"""
+
+
+@pytest.mark.parametrize("value, complaint, now", [("Negotiable", "Please enter numbers only", "25"), ("$23 per hour", "Please enter numbers only", "23"), ("Negotiable", "", "Negotiable"),
+                                                   ("Flexible", "Please enter numbers only", "Flexible")])  # not his word: nothing is made up
+def test_the_figure_where_the_site_takes_numbers_only(site, monkeypatch, value, complaint, now):  # noqa: F811
+    """Acadia."""
+    page, a = site(PAY.replace("VALUE", value)), Phenom()
+    me = {**config.profile(), "defaults": {**config.profile()["defaults"], "salary_expectation": "Negotiable", "salary_if_number": {"hour": 25}}}
+    for box in ("#pay", "#dates"):
+        complains(page, box, r"^\d+$" if complaint else "", complaint)
+    record = [{"label": "What is your minimum acceptable salary?", "kind": "text", "value": value}]
+    a.check(page, forms.snapshot(page, a.root), job(row=ROW, profile=me, qa=record))
+    assert page.input_value("#pay") == now == record[0]["value"] and page.input_value("#dates") == "N/A"
+
+
+def test_acadias_voluntary_box_is_not_required(site):  # noqa: F811
+    """Its aria-required says so and its star is hidden, so that the applicant sees none: the planner ticked it with the consents."""
+    page, a = site(f"""<div class="phenom-form-container"><form class="rjsf"><div class="field field-boolean"><div class="checkbox"><label><input type="checkbox" id="news" aria-required="true"><span>{VOLUNTARY}<span class="required" style="display:none">*</span></span></label></div></div>
+      <div class="field field-boolean"><div class="checkbox"><label><input type="checkbox" id="ok" aria-required="true"><span>I consent to receive text messages about my interviews</span></label></div></div>
+      <div class="field field-boolean"><div class="checkbox"><label><input type="checkbox" id="star" aria-required="true"><span class="required">*</span><span>{VOLUNTARY}</span></label></div></div>
+      <button type="button">Continue</button></form></div>"""), Phenom()
+    a.tidy(page)
+    assert not a.tidy(page) and not page.evaluate("window.__jaTidyError || ''")
+    snap = forms.snapshot(page, a.root)
+    assert [f["required"] for f in snap.fields] == [False, True, True] and [a.filled(f) for f in snap.fields] == [True, False, False]
+
+
+def test_a_list_of_several_is_read_by_its_picks(site):  # noqa: F811
+    """AFL's work style: what was picked stands beside the box, and the box is empty again."""
+    token = '<div class="rbt-token rbt-token-removeable" tabindex="0">%s<button class="close rbt-close" type="button"><span aria-hidden="true">×</span><span class="sr-only">Remove</span></button></div>'
+    box = """<div class="field field-array"><label class="control-label" for="%s">%s</label><div class="rbt"><div class="rbt-input-multi form-control rbt-input"><div class="rbt-input-wrapper">%s
+      <input type="text" id="%s" aria-autocomplete="list" aria-haspopup="listbox" class="rbt-input-main" value="%s"></div></div></div></div>"""
+    page, a = site('<div class="phenom-form-container"><form class="rjsf">' + box % ("how", "Behaviors", token % "Detail Oriented" + token % "Loyal", "how", "") + box % ("why", "Motivations", "", "why", "Gro")
+                   + '<button type="button">Next</button></form></div>'), Phenom()
+    a.tidy(page)
+    assert [(f["kind"], f["value"]) for f in forms.snapshot(page, a.root).fields] == [("combobox", "Detail Oriented, Loyal"), ("combobox", "")]
+
+
+@pytest.mark.parametrize("label, more, want", [("Education 2 — Major", ["Other/Major Not Listed"], "Other/Major Not Listed"), ("Education 2 — Major", ["Mathematics", "Other/Major Not Listed"], "Mathematics"),
+                                               ("Education 2 — Major", [], ""), ("Education 2 — Major", ["Other"], "")])
+def test_acadias_word_for_a_major_it_does_not_list(site, monkeypatch, label, more, want):  # noqa: F811
+    """No mathematics among its fifty, no star on the box, and the job stopped at the last page."""
+    me = config.profile()
+    me = {**me, "education": [me["education"][0], {**me["education"][1], "degree": "B.S. in Mathematics and Applied Mathematics"}]}
+    monkeypatch.setattr(config, "profile", lambda: me)
+    offered = ["Biology", "Computer Science", "Data Science / Analytics", "Finance", *more]
+    page = site('<select data-ja-id="m"><option value="">Please Select</option>' + "".join(f"<option>{o}</option>" for o in offered) + "</select>")
+    f = {"id": "m", "kind": "select", "label": label, "options": offered, "required": False}
+    err = forms.fill_field(page, f, "Mathematics and Applied Mathematics", lambda v: None)
+    assert page.input_value("select") == want and bool(err) is not bool(want)
+    assert f.get("picked") == (want if "Other" in want else None), "the record says what the page shows"
+
+
+@pytest.mark.parametrize("after, err", [(600, False), (60000, True)])
+def test_a_list_that_comes_with_the_country_is_read_when_it_is_there(site, after, err):  # noqa: F811
+    """The state of a school: the list was empty when the page was read, and so the job stopped at the last page."""
+    page = site('<select data-ja-id="s"><option value="">Please Select</option></select>')
+    page.evaluate("(ms) => setTimeout(() => { document.querySelector('select').innerHTML += '<option value=\"D1\"> Michigan </option><option value=\"D2\"> Minnesota </option>'; }, ms)", after)
+    said = forms.fill_field(page, {"id": "s", "kind": "select", "label": "Education 1 — State", "options": [], "required": False}, "Michigan", lambda v: None)
+    assert bool(said) is err and page.input_value("select") == ("" if err else "D1")
+
+
+CONTACT = """<div class="phenom-form-container"><form class="rjsf">
+<div class="field field-string"><label class="control-label" for="mail">Email Address<span class="required">*</span></label><input id="mail" type="text" required value="MAIL"></div>
+<div class="field field-string"><label class="control-label" for="tel">Phone Number</label><input id="tel" type="text" value="(415) 555-0142"></div>
+<div class="field field-string"><label class="control-label" for="city">City</label><input id="city" type="text" value="St Paul"></div>
+<div class="field field-string"><label class="control-label" for="job">Current Job Title</label><input id="job" type="text" value="Analyst"></div><button type="button">Continue</button></form></div>"""
+
+
+@pytest.mark.parametrize("after, least, most", [(900, 0.9, 5), (None, 7.5, 13)])
+def test_the_sites_reading_of_the_resume_is_waited_for(site, after, least, most):  # noqa: F811
+    """Acadia: the answers were known from the trial run and typed in at once, then the resume's school address came into the box."""
+    page, a = site(CONTACT.replace("MAIL", "")), Phenom()
+    if after:
+        page.evaluate("ms => setTimeout(() => { document.querySelector('#mail').value = 'alex@example.edu'; }, ms)", after)
+    began = time.monotonic()
+    a.resume_read(page, 1)
+    assert least <= time.monotonic() - began <= most and bool(page.input_value("#mail")) is bool(after)
+
+
+def test_a_form_without_a_mail_box_or_with_a_filled_one_isnt_waited_for(site):  # noqa: F811
+    for form in (CONTACT.replace("MAIL", "alex@example.com"), CONTACT.replace("Email Address", "Reference")):
+        page, began = site(form), time.monotonic()
+        Phenom().resume_read(page, 1)
+        assert time.monotonic() - began < 4
+    page, began = site(CONTACT.replace("MAIL", "")), time.monotonic()
+    Phenom().resume_read(page)  # the look before Submit: nothing was uploaded
+    assert time.monotonic() - began < 4
+
+
+@pytest.mark.parametrize("basis, fixes, want", [
+    ("fact", {}, "alex.rivera@example.com"), ("fact（页面上已填好）", {}, "alex.rivera@example.com"),
+    ("llm", {}, "alex@example.edu"), ("fact", {("email address", None): "x"}, "alex@example.edu")])  # a guess isn't put back, nor what the last check has corrected
+def test_a_contact_box_the_site_wrote_over_gets_the_applicants_own_again(site, basis, fixes, want):  # noqa: F811
+    page, a = site(CONTACT.replace("MAIL", "alex@example.edu")), Phenom()
+    said = lambda label, value, basis="fact": {"label": label, "kind": "text", "value": value, "basis": basis, "error": None, "nth": 0}  # noqa: E731
+    snap = forms.snapshot(page, a.root)
+    mail = next(f["label"] for f in snap.fields if f["label"].startswith("Email"))
+    record = [said(mail, "alex.rivera@example.com", basis), said("Phone Number", "+1 415-555-0142"), said("City", "St. Paul"), said("Current Job Title", "Intern", "resume")]
+    fixes = {(forms.norm(mail), None): v for v in fixes.values()}
+    assert not a.check(page, snap, job(row=ROW, qa=record, corrections=fixes))
+    assert page.input_value("#mail") == want
+    # the same number and town written another way stay as they are
+    assert [page.input_value(x) for x in ("#tel", "#city", "#job")] == ["(415) 555-0142", "St Paul", "Analyst"]
+
+
+@pytest.mark.parametrize("times, stays", [(1, True), (9, False)])
+def test_a_mail_address_that_comes_back_stops_the_job(site, times, stays):  # noqa: F811
+    """The site may write its own again once the cursor has left the box: entered twice, then the job stops."""
+    page, a = site(CONTACT.replace("MAIL", "alex@example.edu")), Phenom()
+    page.evaluate("""times => { const e = document.querySelector('#mail'); e.addEventListener('blur', () => { if (times-- > 0) setTimeout(() => { e.value = 'alex@example.edu'; }, 200); }); }""", times)
+    snap = forms.snapshot(page, a.root)
+    mail = next(f["label"] for f in snap.fields if f["label"].startswith("Email"))
+    said = a.check(page, snap, job(row=ROW, qa=[{"label": mail, "kind": "text", "value": "alex.rivera@example.com", "basis": "fact", "error": None, "nth": 0}], corrections={}))
+    assert (said == []) is stays and (page.input_value("#mail") == "alex.rivera@example.com") is stays
+    assert stays or "邮箱" in said[0] and "@" not in said[0]
+
+
+REVIEW = """<div class="phenom-form-container"><form class="rjsf"><h2>Review</h2><p>Email Address</p><p>MAIL</p>BOX<button type="submit">Submit</button></form></div><footer>alex@example.edu</footer>"""
+
+
+@pytest.mark.parametrize("left, shows, box, school, stops", [
+    ("alex.rivera@example.com", "Alex.Rivera@example.com", "", False, 0), ("alex@example.edu", "", "", False, 1), ("alex.rivera@example.com", "alex@example.edu", "", False, 1),
+    ("alex.rivera@example.com", "", '<input type="text" disabled value="alex@example.edu">', False, 1),
+    ("alex.rivera@example.com", "alex@example.edu", "", True, 0)])  # a form that asks for the school's address as well
+def test_nothing_is_sent_with_another_mail_address_than_was_entered(site, left, shows, box, school, stops):  # noqa: F811
+    page, a = site(REVIEW.replace("MAIL", shows).replace("BOX", box)), Phenom()
+    said = lambda label, value: {"label": label, "kind": "text", "value": value, "basis": "fact", "error": None, "nth": 0}  # noqa: E731
+    qa = [said("Email Address", "alex.rivera@example.com"), said("City", "St. Paul")] + ([said("University Email", "alex@example.edu")] if school else [])
+    me = {**config.profile(), "contact": {**config.profile()["contact"], "email": "alex.rivera@example.com", "school_email": "alex@example.edu"}}
+    seen = [{"label": "Email Address", "nth": 0, "value": "alex@example.edu"}, {"label": "Email Address", "nth": 0, "value": left}, {"label": "City", "nth": 0, "value": "St Paul"}]
+    out = a.check_before_submit(page, job(row=ROW, qa=qa, seen=seen, profile=me))
+    assert len(out) == stops and not any("@" in x for x in out)
+
+
+@pytest.mark.parametrize("keeps_on", [False, True])
+def test_the_site_changes_the_mail_address_after_it_was_filled_in(site, keeps_on):  # noqa: F811
+    """The live run of 08:29: entered right, and the resume's own address stood there when the page was left. Found and entered again; one that won't stay stops the job."""
+    page, a = site(CONTACT.replace("MAIL", "")), Phenom()
+    snap = forms.snapshot(page, a.root)
+    mail = next(f for f in snap.fields if f["label"].startswith("Email"))
+    assert forms.fill_field(page, mail, "alex.rivera@example.com", lambda v: None) is None and page.input_value("#mail") == "alex.rivera@example.com"
+    page.evaluate("""again => { const put = () => { document.querySelector('#mail').value = 'alex@example.edu'; }; setTimeout(put, 400); if (again) setInterval(put, 300); }""", keeps_on)
+    page.wait_for_timeout(700)
+    assert page.input_value("#mail") == "alex@example.edu"
+    record = [{"label": mail["label"], "kind": "text", "value": "alex.rivera@example.com", "basis": "fact", "error": None, "nth": 0}]
+    said = a.check(page, forms.snapshot(page, a.root), job(row=ROW, qa=record, corrections={}))
+    assert bool(said) is keeps_on and (keeps_on or page.input_value("#mail") == "alex.rivera@example.com")

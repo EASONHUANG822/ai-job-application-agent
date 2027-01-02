@@ -1,6 +1,7 @@
 """Form snapshots (extract.js), dropdown option discovery, and filling single fields."""
 from __future__ import annotations
 
+import calendar
 import contextlib
 import difflib
 import json
@@ -915,7 +916,7 @@ _NO_SUBJECT = set("and or of in the for a an with to general gen other others re
                   "program programs concentration emphasis bachelor bachelors master masters undergraduate graduate not listed please specify any all".split())
 _SAME_WORD = {"math": "mathematics", "maths": "mathematics", "mathematical": "mathematics"}
 _COMPUTING_WORDS = set("computer computers computing information systems technology software artificial intelligence machine learning robotics ai".split())
-_OTHER_MAJOR = re.compile(r"(?i)^(\d+ ?[-–.] ?)?(others?( (major|field|field of study|area of study|discipline))?( ?[-–(] ?((please )?specify|not listed)\)?)?|"
+_OTHER_MAJOR = re.compile(r"(?i)^(\d+ ?[-–.] ?)?(others?( (major|field|field of study|area of study|discipline))?( ?[-–(/] ?((please )?specify|(major )?not listed)\)?)?|"
                           r"((major|field of study|discipline|my major is) )?not listed)$")
 
 
@@ -1136,7 +1137,9 @@ def _own_picks(f: dict, value: str, merged: bool = True) -> list[tuple[str, Call
         picks += [(a, lambda texts, a=a: major_option(value, texts) or named_together(a, texts)) for a in two]
         if "mathematics" in _major_words(value):  # a search for "Mathematics" doesn't bring up "Math/Science"
             picks.append(("Math", picks[0][1]))
-        if merged and f.get("required"):  # like a school that isn't in the list. ACCIONA's has no mathematics at all, and the job stopped
+        # like a school that isn't in the list. ACCIONA's has no mathematics at all, and the job stopped. A box without a star gets
+        # only what says so itself: Acadia's "Other/Major Not Listed", where the job stopped at the last page
+        if merged and (f.get("required") or any(_OTHER_MAJOR.match(o.strip()) and "not listed" in o.lower() for o in f.get("options") or [])):
             picks.append(("Other", lambda texts: next((o for o in texts if _OTHER_MAJOR.match(o.strip())), None)))
         return picks
     return []
@@ -2121,8 +2124,11 @@ def _another_date(shown: str, value: str) -> bool:
 def _pick_in_calendar(page: Page, loc, value: str) -> None:
     """A calendar of years that takes no typing: "Start Year" in Phenom's education entries. Twelve years at a time."""
     year = re.fullmatch(r"\s*((?:19|20)\d\d)\s*", value)
-    if not year or not loc.evaluate("e => !!e.closest('.react-datepicker-wrapper')"):
+    if not loc.evaluate("e => !!e.closest('.react-datepicker-wrapper')"):
         return
+    if not year:
+        _pick_month(page, loc, value)
+        return close_calendars(page)  # one that doesn't offer the month is still open, over the boxes and the button below it
     close_calendars(page)  # the one of the box before lay over the years of this one
     loc.click(timeout=5000)
     years = page.locator(".react-datepicker__year-text:visible")
@@ -2141,6 +2147,37 @@ def _pick_in_calendar(page: Page, loc, value: str) -> None:
         if not turn.count() or "--disabled" in (turn.first.get_attribute("class") or ""):
             return
         turn.first.click(timeout=5000)
+
+
+def _slashes(v: str) -> str:
+    return re.sub(r"^\s*(\d\d)-(\d\d)-(\d{4})\s*$", r"\1/\2/\3", v)  # Acadia's calendar writes 06-30-2026
+
+
+def _pick_month(page: Page, loc, value: str) -> None:
+    """The same calendar with a list of years in its head, over twelve months (AFL, Merz) or, beside a list of months, over the days. It takes no typing either: the site's own guess from the resume stayed, "01/2026" for June. A month it doesn't offer isn't picked."""
+    day = iso_date(_slashes(value), "date")
+    if not day:
+        return
+    year, month, date = (int(x) for x in day.split("-"))
+    close_calendars(page)
+    loc.click(timeout=5000)
+    open_one = page.locator(".react-datepicker-popper:visible")
+    if not open_one.count():
+        page.wait_for_timeout(300)
+    lists = open_one.locator(".react-datepicker__header select")
+    for i in range(lists.count()):
+        names = [n.strip() for n in lists.nth(i).evaluate("e => [...e.options].map((o) => o.textContent)")]
+        want = str(year) if all(re.fullmatch(r"\d{4}", n) for n in names) else calendar.month_name[month]
+        if want not in names:
+            return
+        lists.nth(i).select_option(label=want, timeout=5000)
+        page.wait_for_timeout(200)
+    cell = open_one.locator(f".react-datepicker__month-text.react-datepicker__month-{month - 1}")
+    if not cell.count():
+        cell = open_one.locator(f".react-datepicker__day--{date:03d}:not(.react-datepicker__day--outside-month)")
+    says = (cell.first.get_attribute("aria-label") or "") if cell.count() else ""
+    if calendar.month_name[month] in says and str(year) in says and "--disabled" not in (cell.first.get_attribute("class") or ""):
+        cell.first.click(timeout=5000)
 
 
 def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | None]) -> str | None:
@@ -2187,15 +2224,20 @@ def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | 
                 loc.blur()
                 if not loc.input_value():
                     return "填了但网页上还是空的"
-            elif picker and _another_date(had := loc.input_value(), str(value)):  # the date that stood there came back
+            elif picker and _another_date(_slashes(had := loc.input_value()), _slashes(str(value))):  # the date that stood there came back
                 _pick_in_calendar(page, loc, str(value))
-                if re.fullmatch(r"\d\d/\d{4}", had) and (month := iso_date(str(value), "month")):
+                if re.fullmatch(r"\d\d/\d{4}", had) and _another_date(loc.input_value(), str(value)) and (month := iso_date(str(value), "month")):
                     loc.click(timeout=5000)
                     loc.fill(f"{month[5:]}/{month[:4]}", timeout=8000)  # "April 2026" where the box writes 04/2026
                     close_calendars(page)
-                if _another_date(loc.input_value(), str(value)):
+                if _another_date(_slashes(loc.input_value()), _slashes(str(value))):
                     return f"日历里选不到 {value}（网页上是 {loc.input_value()}）"
         elif kind == "select":
+            for _ in range(10):  # the states come once the country is picked, from the site's server: read as an empty list before that
+                if f.get("options"):
+                    break
+                page.wait_for_timeout(300)
+                f["options"] = loc.evaluate("e => [...e.options].filter((o) => o.value).map((o) => o.textContent.replace(/\\s+/g, ' ').trim())", timeout=5000)
             listed, opt = major_pick(f, value, f.get("options") or [])
             if not listed:
                 own = asks_school(f.get("label") or "") and norm(re.sub(r"(?i)^the\s+", "", str(value))) in _own_schools()
@@ -2205,6 +2247,8 @@ def fill_field(page: Page, f: dict, value, resolve_file: Callable[[str], Path | 
             if opt is None:
                 return f"找不到选项 {value!r}"
             loc.select_option(label=opt, timeout=8000)
+            if listed and _OTHER_MAJOR.match(opt.strip()):
+                f["picked"] = opt  # the record says what the page shows
         elif kind in ("radio", "buttons"):
             listed, opt = major_pick(f, value, f["options"])
             if not listed:
