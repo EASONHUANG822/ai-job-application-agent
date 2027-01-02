@@ -38,3 +38,19 @@ def test_the_best_come_first_and_the_same_job_only_once(b):  # noqa: F811
 def test_he_marks_it_as_sent(b):  # noqa: F811
     jid = put(b, "acme")
     assert b.user_move(jid, board.BY_HAND) and b.get(jid)["status"] == board.BY_HAND and mine.rows(b) == []
+
+
+@pytest.mark.parametrize("one, other, same", [
+    (("Susquehanna International Group", "Machine Learning Engineering Internship: Summer 2027"), ("Susquehanna International Group, LLP", "Machine Learning Engineering Internship: Summer 2027"), True),
+    (("BioMarin", "AI Data Scientist Intern"), ("BioMarin Pharmaceutical Inc.", "Intern, AI Data Scientist"), True),
+    (("Medpace", "Business Systems Analyst Internship - Summer 2027"), ("Medpace, Inc.", "Business Intelligence Internship - Summer 2027"), False),
+    (("Susquehanna International Group", "Quantitative Research Internship"), ("Shamrock Foods", "Quantitative Research Internship"), False)])
+def test_one_job_under_two_names(one, other, same):
+    assert (mine.same({"company": one[0], "title": one[1]}) == mine.same({"company": other[0], "title": other[1]})) is same
+
+
+def test_no_more_than_the_limit_under_two_names(b, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(mine.manager, "load_plan", lambda: {"不投的公司": [], "同一家公司一共最多": 2})
+    for i, (firm, title) in enumerate([("Topco", "Alpha Intern"), ("Topco Group, LLP", "Beta Intern"), ("Topco Inc", "Gamma Intern")]):
+        put(b, f"t{i}", company=firm, title=title)
+    assert len(mine.rows(b)) == 2
