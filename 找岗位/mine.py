@@ -24,11 +24,12 @@ _TAIL = re.compile(r"\b(?:the|inc|llc|llp|lp|ltd|corp|corporation|co|company|gro
 CLOSE = {"数据分析与数据科学": 0, "商业分析": 0, "量化": 0, "AI 与机器学习": 0, "风险与信贷": 0, "金融与财务": 0, "产品": 1}
 
 
-def only_he_can(r) -> bool:
-    if r["status"] == board.MANUAL and NOT_ENOUGH.search(r["reason"] or ""):
+def only_he_can(r, shut=frozenset()) -> bool:
+    """`shut`：拒绝过程序的网址（manager.doors）。这些岗位程序不会再去，一直停在“新找到”，以前这一页上看不到。"""
+    if NOT_ENOUGH.search(r["reason"] or ""):
         return False
     if r["ats"] in manager.CAN_REHEARSE:
-        return r["status"] == board.MANUAL and bool(REFUSED.search(r["reason"] or ""))
+        return r["status"] == board.MANUAL and bool(REFUSED.search(r["reason"] or "")) or r["ats"] in manager.ONE_BY_ONE and manager.host(r) in shut
     return r["ats"] not in together.CLICK
 
 
@@ -48,8 +49,9 @@ def rows(b: board.Board) -> list[dict]:
         key = same(r)
         sent.update(manager.employer(r) | {key[0]})
         had.add(key)
+    shut, let = manager.doors(b)[0], {str(i) for i in plan.get("拿不准也投的岗位") or []}
     good = [r for r in map(dict, b.rows(board.NEW, board.MANUAL))
-            if only_he_can(r) and gate.verdict(r) == gate.PASS and r["advice"] != "不建议投" and not (r["deadline"] and r["deadline"] < today)
+            if only_he_can(r, shut) and (gate.verdict(r) == gate.PASS or r["id"] in let) and r["advice"] != "不建议投" and not (r["deadline"] and r["deadline"] < today)
             and manager.name_key(r["company"]) not in no]
     good.sort(key=lambda r: (GRADE.get(r["sponsor"], 3), CLOSE.get(r["category"], 2), "2027" not in r["title"], r["deadline"] or "9999", r["company"]))
     for r in good:
