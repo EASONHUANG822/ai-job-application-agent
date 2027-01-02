@@ -30,6 +30,11 @@ def quick(monkeypatch, tmp_path):
     ('<a class="apply" href="https://acme.taleo.net/careersection/2/jobapply.ftl?job=77&src=JB-1&lang=en">Apply</a>', "https://acme.taleo.net/careersection/2/jobapply.ftl?job=77&lang=en"),
     ('{"applyUrl":"https://api4.successfactors.com/odata/v2/JobApplication"}', "https://careers.acme.example/us/en/job/ACUS1EXTERNALENUS/Data-Intern?ats=phenom"),
     ('{"externalApply":false}', "https://careers.acme.example/us/en/job/ACUS1EXTERNALENUS/Data-Intern?ats=phenom"),
+    # 背后是程序投不了的系统：官网写明在本站投的走官网的表，写明去外面投的照旧是那个链接
+    ('{"externalApply":false,"applyUrl":"https://recruiting.ultipro.com/ACM1/JobBoard/1/OpportunityDetail?opportunityId=9"}', "https://careers.acme.example/us/en/job/ACUS1EXTERNALENUS/Data-Intern?ats=phenom"),
+    ('{"externalApply":true,"applyUrl":"https://recruiting.ultipro.com/ACM1/JobBoard/1/OpportunityDetail?opportunityId=9"}',
+     "https://recruiting.ultipro.com/ACM1/JobBoard/1/OpportunityDetail?opportunityId=9"),
+    ('{"externalApply":false,"applyUrl":"https:\\u002F\\u002Facme.wd5.myworkdayjobs.com\\u002FCareers\\u002Fjob\\u002FBoston-MA\\u002FData-Intern_R1\\u002Fapply"}', WD),
     ('<a class="apply" href="https://performancemanager.successfactors.eu/doc/custom/speig/Simon2025.png">Apply</a>', ""),  # 图片
     ('{"applyUrl":"https://career8preview.sapsf.com/career?company=acmeT1&career_job_req_id=149481"}', ""),  # 公司自己试用的站
     ("<p>Apply by post</p>", "")])

@@ -112,9 +112,11 @@ def behind(page: str, url: str, title: str = "", place: str = "") -> tuple[str, 
     one = lambda some: len({frozenset(_ids(x)) or x for x in some}) == 1  # 同一个岗位的 jobdetail 和 jobapply 算一个  # noqa: E731
     if best >= 0 and not one(first) and (city := _words(place.split(",")[0])):  # 同名的岗位在几个城市
         first = [x for x in first if city <= _words(x)]
-    if best >= 0 and one(first):
+    here = set(_FLAG.findall(t)) == {"false"}
+    # 背后是程序投不了的系统（UKG、iCIMS），官网写明在本站投：走官网自己的表
+    if best >= 0 and one(first) and not (here and rules.detect_ats(first[0]) not in ready()):
         return first[0], who
-    if not links and (own or set(_FLAG.findall(t)) == {"false"}):
+    if here or not links and own:
         return url.split("?")[0] + "?ats=phenom", who
     return "", who
 
